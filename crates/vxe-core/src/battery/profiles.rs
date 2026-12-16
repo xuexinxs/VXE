@@ -11785,6 +11785,50 @@ const COMMUNITY10_JSON: &str = r#"{
       "total_timeout_s": 3,
       "pick": "last"
     }
+  },
+  "rapoo-vt2rt-v2": {
+    "schema_version": 1,
+    "label": "雷柏 VT2RT V2 鼠标",
+    "vendor": "雷柏 Rapoo",
+    "keywords": "Rapoo 雷柏 VT2RT V2 VT2 RT 双模 无线 鼠标",
+    "notes": "实测：24AE:1B20 为 VT2RT V2 的 8K nano 接收器、4B20 为有线模式；FF00:0002 被动 19B report 07，[7] 充电状态（1 未充电 / 2 充电）、[8] 电量百分比，[13:14] 小端为 4B20。抓包帧 07 40 03 40 06 40 06 01 4F 00 03 01 00 20 4B 13 00 01 AF（79%）。",
+    "known_ids": [
+      {
+        "vid": "24AE",
+        "pid": "1B20",
+        "wired_pid": "4B20"
+      }
+    ],
+    "match": {
+      "usage_page": "0xFF00",
+      "usage": "0x0002",
+      "require_pid_hit": false
+    },
+    "request": {
+      "transport": "passive",
+      "in_len": 19
+    },
+    "passive": {
+      "stale_after_s": 30,
+      "initial_wait_ms": 8000
+    },
+    "response": {
+      "min_length": 9,
+      "status": {
+        "offset": 7,
+        "ok_values": [
+          1,
+          2
+        ]
+      },
+      "level": {
+        "offset": 8
+      },
+      "charging": {
+        "offset": 7,
+        "when_charging": 2
+      }
+    }
   }
 }"#;
 
@@ -13430,8 +13474,8 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             table.len(),
-            191,
-            "57 builtin + 17 community + 24 community2 + 7 community3 + 21 community4 + 14 community5 + 10 community6 + 14 community7 + 13 community8 + 12 community9 + 2 community10"
+            192,
+            "57 builtin + 17 community + 24 community2 + 7 community3 + 21 community4 + 14 community5 + 10 community6 + 14 community7 + 13 community8 + 12 community9 + 3 community10"
         );
         assert!(table.contains_key("mchose-kb-ff04"));
         assert!(table.contains_key("nzxt-lift-elite"));
@@ -13470,6 +13514,7 @@ mod tests {
             ("3434", "D026", "keychron-link-km"),
             ("24AE", "185A", "raptoo-7b-passive"),
             ("24AE", "1417", "raptoo-vt-passive"),
+            ("24AE", "1B20", "rapoo-vt2rt-v2"),
             ("0DB0", "9E22", "msi-versa-300"),
             ("17EF", "61B7", "lenovo-legion-m6x-pro"),
             ("17EF", "61E0", "lenovo-legion-m6x-pro-8k"),
@@ -13960,8 +14005,8 @@ mod tests {
         );
         assert_eq!(
             builtin_profiles().0.len(),
-            191,
-            "外置协议不影响内置协议（191 = 98 原始 + 93 新增）"
+            192,
+            "外置协议不影响内置协议（192 = 98 原始 + 94 新增）"
         );
     }
 

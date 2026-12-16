@@ -2536,6 +2536,27 @@ mod tests {
                 Some("raptoo-vt-passive")
             );
         }
+        let vt2rt_v2 = &table["rapoo-vt2rt-v2"];
+        assert_eq!(vt2rt_v2.request.in_len, Some(19));
+        assert_eq!(
+            for_ids("24AE", "1B20", "4B20", &table).map(|p| p.id.as_str()),
+            Some("rapoo-vt2rt-v2")
+        );
+        let vt2rt_frame = [
+            0x07, 0x40, 0x03, 0x40, 0x06, 0x40, 0x06, 0x01, 0x4F, 0x00, 0x03, 0x01, 0x00, 0x20,
+            0x4B, 0x13, 0x00, 0x01, 0xAF,
+        ];
+        assert_eq!(
+            parse_report(vt2rt_v2, &vt2rt_frame, false),
+            (Some(79), false)
+        );
+        let mut invalid_state = vt2rt_frame;
+        invalid_state[7] = 0;
+        assert_eq!(
+            parse_report(vt2rt_v2, &invalid_state, false),
+            (None, false),
+            "电池状态 0 是过渡态，不能当电量"
+        );
         let attack_shark = &table["delux-inphic-passive"];
         assert_eq!(
             for_ids("1D57", "FA60", "", &table).map(|p| p.id.as_str()),

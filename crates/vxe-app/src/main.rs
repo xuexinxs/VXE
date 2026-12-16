@@ -314,7 +314,23 @@ fn startup_needs_windowing(explicit: bool, all: bool, cycle_open: Option<u32>) -
     explicit || all || cycle_open.is_some_and(|cycles| cycles > 0)
 }
 
+/// 显式声明 Per-Monitor V2 DPI 感知。
+///
+/// 资源清单在部分 MinGW/嵌入式构建里可能被 Windows 挑错（或完全不加载），
+/// 导致窗口按 96 DPI 创建、在高分屏上显得很小。进程创建任何窗口前再设置一次，
+/// 已由清单设置时系统会返回失败，这里静默忽略即可。
+fn ensure_dpi_awareness() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
 fn main() {
+    ensure_dpi_awareness();
     hide_own_console();
     let args = parse_args();
     let start_windowed = startup_needs_windowing(args.explicit, args.all, args.cycle_open);
@@ -663,19 +679,18 @@ fn main() {
 
             if let Some(delay) = args.theme_toggle_after {
                 let shell = shell_for_run.clone();
-                let state = state_for_loop.clone();
                 cx.spawn(async move |cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(delay))
                         .await;
-                    let origin = cx.update(|cx| {
+                    let origin = cx.update(|_cx| {
                         let hwnd = shell
                             .borrow()
                             .as_ref()
                             .and_then(Shell::main_surface)
                             .map(|(hwnd, _)| hwnd)?;
-                        let ui_scale = state.read(cx).store.ui_scale() as f32;
-                        services::theme_reveal::debug_header_origin(hwnd, ui_scale)
+                        // The content scale is fixed; only the window grows.
+                        services::theme_reveal::debug_header_origin(hwnd, 1.0)
                     });
                     match origin {
                         Some(origin) => {

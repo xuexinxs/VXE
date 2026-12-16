@@ -42,6 +42,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "band_colors": {"good": "green", "mid": "blue", "low": "red"},
         "ui_base": 1.0,
         "ui_scale": 1.0,
+        "ui_scale_auto": true,
         "add_base": 1.0,
         "popup_base": 1.0,
         "popup_scale": 1.0,

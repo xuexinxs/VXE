@@ -262,13 +262,16 @@ impl AppState {
     /// `Store::load` honours `VXE_CONFIG_DIR` through the core `OnceLock`; this
     /// function never touches the environment itself.
     pub fn load(cx: &mut App) -> Entity<Self> {
-        let store = Store::load();
+        let mut store = Store::load();
+        // 首次启动/恢复默认后按主屏大小自动选择主窗缩放；用户手改后不再覆盖。
+        crate::services::display::apply_auto_ui_scale(&mut store);
         cx.new(|_| Self::from_store(store))
     }
 
     /// Restore saved defaults without disconnecting the running action channel.
     pub fn reset_settings(&mut self) -> Result<(), vxe_core::config::StoreError> {
         self.store.reset_keep_devices()?;
+        crate::services::display::apply_auto_ui_scale(&mut self.store);
         self.settings_reset_revision = self.settings_reset_revision.wrapping_add(1);
         self.theme = ThemeId::Light;
         self.theme_recheck = true;

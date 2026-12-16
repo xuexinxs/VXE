@@ -1385,6 +1385,13 @@ impl MainView {
         let Some(value) = self.pending_ui_scale.take() else {
             return;
         };
+        // 手动改过缩放后不再自动覆盖。
+        persist_store(
+            &self.state,
+            "ui_scale_auto",
+            serde_json::json!(false),
+            cx,
+        );
         persist_store(&self.state, "ui_scale", serde_json::json!(value), cx);
         cx.notify();
     }
@@ -1737,8 +1744,12 @@ impl Render for MainView {
         // The first render can observe a transient default viewport before GPUI
         // applies the off-screen creation bounds; wait for the settled size so
         // the glass textures are baked for the real client area.
-        let expected_w = metrics.s(CANVAS_W);
-        let expected_h = metrics.s(CANVAS_H);
+        // Compare against the window bounds requested from `ui_scale`, not the
+        // content zoom: a large window intentionally uses the same UI scale.
+        let (target_w, target_h) = vxe_ui::metrics::main_outer_size(snap.ui_scale);
+        let target_scale = window.scale_factor().max(0.1);
+        let expected_w = target_w / target_scale;
+        let expected_h = target_h / target_scale;
         let settled = width >= expected_w * 0.5
             && width <= expected_w * 1.5
             && height >= expected_h * 0.5
@@ -2193,17 +2204,22 @@ impl Render for MainView {
             window.request_animation_frame();
         }
 
+        // The outer window corner is part of the window chrome, not the
+        // scalable page: keep its physical radius at the original design size.
+        let outer_radius_design = vxe_ui::metrics::MAIN_CORNER_RADIUS
+            * vxe_ui::metrics::MAIN_ZOOM
+            / metrics.zoom.max(0.01);
         window_motion::wrap(
             div()
                 .relative()
                 .size_full()
                 .overflow_hidden()
-                .rounded(px(metrics.s(vxe_ui::metrics::MAIN_CORNER_RADIUS)))
+                .rounded(px(metrics.s(outer_radius_design)))
                 .font_family(FONT_BODY)
                 .child(window_texture(
                     texture,
                     window_size,
-                    vxe_ui::metrics::MAIN_CORNER_RADIUS,
+                    outer_radius_design,
                     metrics,
                 ))
                 .child(
@@ -2242,7 +2258,7 @@ impl Render for MainView {
                     div()
                         .absolute()
                         .inset_0()
-                        .rounded(px(metrics.s(vxe_ui::metrics::MAIN_CORNER_RADIUS)))
+                        .rounded(px(metrics.s(outer_radius_design)))
                         .border_1()
                         .border_color(tokens.window_stroke())
                         .shadow(vec![
@@ -7559,8 +7575,8 @@ fn settings_page(
         .flex_col()
         .child(settings_row(
             "settings-row-ui-scale",
-            "主面板缩放",
-            Some("1× 为 832×576；总览 / 设备 / 设置共用，点「保存」生效"),
+            "主面板大小",
+            Some("只调整窗口大小（1× 为 832×576），图标、文字与圆角保持原设计尺寸；点「保存」生效"),
             HintTone::Muted,
             RowSize::Sub,
             scale_controls,

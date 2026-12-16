@@ -9,10 +9,10 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    assert_eq!(
-        env::var("CARGO_CFG_TARGET_ENV").as_deref(),
-        Ok("msvc"),
-        "VXE icon resources require a Windows MSVC target"
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    assert!(
+        target_env == "msvc" || target_env == "gnu",
+        "VXE icon resources require a Windows MSVC or GNU target"
     );
 
     for var in [
@@ -45,24 +45,64 @@ fn main() {
     }
     fs::write(out.join("vxe-icons.rc"), script).expect("write resource script to OUT_DIR");
 
-    let rc = find_rc();
-    let result = Command::new(&rc)
+    // MSVC uses rc.exe; GNU targets use windres (binutils).
+    let (tool, args, output) = if target_env == "msvc" {
+        (
+            find_rc(),
+            vec![
+                "/nologo".to_owned(),
+                "/fo".to_owned(),
+                "vxe-icons.res".to_owned(),
+                "vxe-icons.rc".to_owned(),
+            ],
+            "vxe-icons.res",
+        )
+    } else {
+        (
+            find_windres(),
+            vec![
+                "--input".to_owned(),
+                "vxe-icons.rc".to_owned(),
+                "--output".to_owned(),
+                "vxe-icons.o".to_owned(),
+                "--output-format=coff".to_owned(),
+            ],
+            "vxe-icons.o",
+        )
+    };
+    let result = Command::new(&tool)
         .current_dir(&out)
-        .args(["/nologo", "/fo", "vxe-icons.res", "vxe-icons.rc"])
+        .args(args)
         .output()
-        .unwrap_or_else(|error| panic!("running {}: {error}", rc.display()));
+        .unwrap_or_else(|error| panic!("running {}: {error}", tool.display()));
     assert!(
         result.status.success(),
         "{} failed ({}):\n{}{}",
-        rc.display(),
+        tool.display(),
         result.status,
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr),
     );
     println!(
         "cargo:rustc-link-arg-bin=VXE={}",
-        out.join("vxe-icons.res").display()
+        out.join(output).display()
     );
+}
+
+fn find_windres() -> PathBuf {
+    if let Some(tool) = env::var_os("WINDRES") {
+        let tool = PathBuf::from(tool);
+        return if tool.components().count() == 1 {
+            find_on_path(&tool)
+                .unwrap_or_else(|| panic!("WINDRES={} is not on PATH", tool.display()))
+        } else {
+            fs::canonicalize(&tool)
+                .unwrap_or_else(|error| panic!("WINDRES={}: {error}", tool.display()))
+        };
+    }
+    find_on_path(Path::new("windres.exe"))
+        .or_else(|| find_on_path(Path::new("windres")))
+        .unwrap_or_else(|| panic!("windres not found; install MinGW or set WINDRES"))
 }
 
 fn find_rc() -> PathBuf {

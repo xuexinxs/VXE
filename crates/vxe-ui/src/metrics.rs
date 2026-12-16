@@ -1,8 +1,10 @@
 //! Design-pixel → GPUI layout scaling.
 //!
-//! The main window owns a 1040×720 design canvas rendered at `zoom = 0.8 × ui_scale`
-//! (native 832×576 at 1×). Popup / tooltip / alert use their own user scales; add,
-//! inspector, background and menu are fixed 1×. All rules delegate to
+//! The main window owns a 1040×720 design canvas rendered at the fixed `0.8×`
+//! content scale. `ui_scale` only grows the native window; icons, text, paddings
+//! and corner radii keep their original design size while the extra client area
+//! is used by the responsive page layout. Popup / tooltip / alert use their own
+//! user scales; add, inspector, background and menu are fixed 1×. All rules delegate to
 //! `vxe_core::ui_logic::metrics::surface_scale` so a GPUI surface always agrees with
 //! the physical window spec in `vxe_core::surface`.
 //!
@@ -31,11 +33,18 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Metrics for the main window at `ui_scale` (clamped by the core `Ui` rule).
+    /// Metrics for the main window.
+    ///
+    /// The main-window content scale grows only up to [`MAIN_ZOOM`]; the user
+    /// `ui_scale` above 1× is applied by [`main_outer_size`] to the native
+    /// window bounds instead. This keeps icons, type and radii consistent when
+    /// the window is made larger for a high-resolution monitor. Scaling below
+    /// 1× still shrinks the content with the window, so the slider's small end
+    /// remains usable.
     pub fn main(ui_scale: f32) -> Self {
         let scale = surface_scale(SurfaceScaleKind::Ui, Some(ui_scale as f64)) as f32;
         Self {
-            zoom: MAIN_ZOOM * scale,
+            zoom: MAIN_ZOOM * scale.min(1.0),
             reduced_motion: false,
         }
     }
@@ -60,8 +69,9 @@ impl Metrics {
             SurfaceId::Bg => SurfaceScaleKind::Bg,
             SurfaceId::Main => SurfaceScaleKind::Ui,
         };
+        let zoom = surface_scale(kind, Some(scale as f64)) as f32;
         Self {
-            zoom: surface_scale(kind, Some(scale as f64)) as f32,
+            zoom,
             reduced_motion: false,
         }
     }
@@ -125,9 +135,9 @@ mod tests {
         assert_eq!(main_outer_size(0.5), (416.0, 288.0));
         assert_eq!(main_outer_size(2.0), (1664.0, 1152.0));
         assert_eq!(Metrics::main(1.0).zoom, 0.8);
-        assert_eq!(Metrics::main(1.25).zoom, 1.0);
+        assert_eq!(Metrics::main(1.25).zoom, 0.8);
         assert_eq!(Metrics::main(0.5).zoom, 0.4);
-        assert_eq!(Metrics::main(2.0).zoom, 1.6);
+        assert_eq!(Metrics::main(2.0).zoom, 0.8);
     }
 
     #[test]
@@ -164,7 +174,7 @@ mod tests {
 
     #[test]
     fn scale_clamps_and_fallbacks() {
-        // Main follows the core Ui rule: out-of-range falls back to 1×.
+        // Main content scale is fixed; the window scale is resolved separately.
         assert_eq!(Metrics::main(0.4).zoom, 0.8);
         assert_eq!(Metrics::main(2.5).zoom, 0.8);
         assert_eq!(Metrics::main(f32::NAN).zoom, 0.8);
@@ -185,8 +195,8 @@ mod tests {
             assert_eq!(Metrics::surface(id, 1.75).zoom, 1.0, "{id:?}");
         }
 
-        // Main delegates to the main rule.
-        assert_eq!(Metrics::surface(SurfaceId::Main, 1.25).zoom, 1.0);
+        // Main delegates to the fixed content rule.
+        assert_eq!(Metrics::surface(SurfaceId::Main, 1.25).zoom, 0.8);
     }
 
     #[test]

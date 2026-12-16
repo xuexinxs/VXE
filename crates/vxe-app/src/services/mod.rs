@@ -8,6 +8,7 @@
 //! the 5850 ms display timeline live in [`crate::state::AppState`].
 
 pub mod alerts;
+pub mod display;
 pub mod images;
 pub mod refresh;
 pub mod theme_reveal;

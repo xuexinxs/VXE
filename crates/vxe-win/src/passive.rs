@@ -33,7 +33,6 @@ struct Cache {
     charging: bool,
     seen_at: Option<Instant>,
     first_frame_at: Option<Instant>,
-    waited: bool,
 }
 
 struct Listener {
@@ -130,7 +129,7 @@ impl Hub {
             return absent();
         };
 
-        if cache.first_frame_at.is_none() && !cache.waited {
+        if cache.first_frame_at.is_none() {
             let wait_ms = profile
                 .passive
                 .map(|passive| passive.initial_wait_ms)
@@ -139,7 +138,6 @@ impl Hub {
                 .wait_timeout(cache, Duration::from_millis(wait_ms))
                 .unwrap_or_else(|poison| poison.into_inner());
             cache = guard;
-            cache.waited = true;
         }
 
         match cache.state {
@@ -213,7 +211,6 @@ fn spawn_listener(key: ListenerKey, dev: DeviceSpec, profile: Profile) -> Listen
             charging: false,
             seen_at: None,
             first_frame_at: None,
-            waited: false,
         }),
         Condvar::new(),
     ));

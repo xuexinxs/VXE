@@ -2082,6 +2082,25 @@ const COMMUNITY_MODELS_JSON: &str = r#"{
       { "vid": "0ECB", "pid": "206B", "wired_pid": "" }
     ],
     "keywords": "JBL Quantum 800 810 610 360 350 耳机"
+  },
+  "rapoo-vt2rt-v2": {
+    "label": "雷柏 VT2RT V2 鼠标",
+    "vendor": "雷柏 Rapoo",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "rapoo-vt2rt-v2",
+    "known_ids": [
+      {
+        "vid": "24AE",
+        "pid": "1B20",
+        "wired_pid": "4B20"
+      }
+    ],
+    "products": [
+      "VT2 RT",
+      "VT2RT"
+    ],
+    "keywords": "VT2RT V2 雷柏 Rapoo 双模 无线 鼠标"
   }
 }"#;
 
@@ -2329,6 +2348,7 @@ mod tests {
             ("mchose-a7-v3-pro", "3837", "1014"),
             ("mchose-g87-v2", "3837", "3033"),
             ("mchose-v9-turbo-plus", "291D", "385D"),
+            ("rapoo-vt2rt-v2", "24AE", "1B20"),
         ] {
             let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
             let matches = model
@@ -2358,10 +2378,12 @@ mod tests {
         assert!(models.contains_key("mchose-v9-pro2"));
         assert!(models.contains_key("mchose-r9"));
         assert!(models.contains_key("vxe-mad-r"));
+        assert!(models.contains_key("rapoo-vt2rt-v2"));
         assert_eq!(models["mchose-g87-v2"].profile, "mchose-qhw-keyboard");
         assert_eq!(models["mchose-x9"].profile, "mchose-v9-headset");
         assert_eq!(models["mchose-v9-pro2"].profile, "mchose-v9-pro2-headset");
         assert_eq!(models["vxe-mad-r"].profile, "compx-ff02-17b");
+        assert_eq!(models["rapoo-vt2rt-v2"].profile, "rapoo-vt2rt-v2");
     }
 
     #[test]
