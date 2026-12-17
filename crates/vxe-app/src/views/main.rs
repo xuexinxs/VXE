@@ -304,8 +304,10 @@ pub struct MainView {
     refresh_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Active refresh veil clock (`None` = no skeleton).
     refresh_anim: Option<VeilTimeline>,
-    /// Circle origin of the active veil, veil-local design px.
-    refresh_origin: (f32, f32),
+    /// Center of the header refresh button when the active veil started
+    /// (logical window px); converted to veil-local design px each frame so a
+    /// sidebar width animation does not pull the circle off the button.
+    refresh_center: Option<(f32, f32)>,
     /// One 16 ms task is driving the veil and/or page transition frames.
     fx_ticker: bool,
     /// Phase already logged by the ticker (evidence for the 550/220 timeline).
@@ -600,7 +602,7 @@ impl MainView {
             photo_grid_hover: GridHover::default(),
             refresh_button_bounds: Rc::new(Cell::new(None)),
             refresh_anim: None,
-            refresh_origin: veil::fallback_origin(CANVAS_W - SIDEBAR_W),
+            refresh_center: None,
             fx_ticker: false,
             refresh_phase: VeilPhase::Idle,
             page_anim: None,
@@ -868,7 +870,7 @@ impl MainView {
         if busy {
             return;
         }
-        self.begin_veil(now, cx);
+        self.begin_veil(now);
         // 手动刷新：清掉成功读数的最小间隔节流，立刻重新询问设备。
         vxe_win::hid::clear_read_throttle();
         let started = self.state.update(cx, |app, cx| {
@@ -882,34 +884,20 @@ impl MainView {
         cx.notify();
     }
 
-    /// Start the veil clock at `now` with the header refresh button as origin.
-    fn begin_veil(&mut self, now: f64, cx: &mut Context<Self>) {
-        let (ui_scale, collapsed) = {
-            let app = self.state.read(cx);
-            (app.ui_scale(), app.sidebar_collapsed)
-        };
-        let metrics = Metrics::main(ui_scale);
-        self.refresh_origin = self
-            .refresh_button_bounds
-            .get()
-            .map(|bounds| {
-                let center_x = f32::from(bounds.origin.x + bounds.size.width / 2.0);
-                let center_y = f32::from(bounds.origin.y + bounds.size.height / 2.0);
-                let sidebar = metrics.s(if collapsed { SIDEBAR_MIN_W } else { SIDEBAR_W });
-                (
-                    (center_x - sidebar) / metrics.zoom,
-                    (center_y - metrics.s(HEADER_H)) / metrics.zoom,
-                )
-            })
-            .unwrap_or_else(|| {
-                let veil_w = CANVAS_W - if collapsed { SIDEBAR_MIN_W } else { SIDEBAR_W };
-                veil::fallback_origin(veil_w)
-            });
+    /// Start the veil clock at `now`, remembering the refresh button center in
+    /// logical window px (converted against the live sidebar width at render).
+    fn begin_veil(&mut self, now: f64) {
+        self.refresh_center = self.refresh_button_bounds.get().map(|bounds| {
+            let center_x = f32::from(bounds.origin.x + bounds.size.width / 2.0);
+            let center_y = f32::from(bounds.origin.y + bounds.size.height / 2.0);
+            (center_x, center_y)
+        });
         self.refresh_anim = Some(VeilTimeline::new(now));
-        println!(
-            "[main] refresh veil start origin=({:.1},{:.1})",
-            self.refresh_origin.0, self.refresh_origin.1
-        );
+        if let Some((x, y)) = self.refresh_center {
+            println!("[main] refresh veil start center=({x:.1},{y:.1})");
+        } else {
+            println!("[main] refresh veil start center=fallback");
+        }
     }
 
     fn sync_photo_cards(&mut self, snap: &mut Snapshot, window: &Window, cx: &mut Context<Self>) {
@@ -1793,7 +1781,7 @@ impl Render for MainView {
                     && self.refresh_anim.is_none()
                     && window.is_window_active()
                 {
-                    self.begin_veil(now, cx);
+                    self.begin_veil(now);
                     self.ensure_fx_ticker(cx);
                 }
                 self.refresh_seen = snap.refreshing;
@@ -2155,6 +2143,7 @@ impl Render for MainView {
                 PageStage::Done => body,
             }
         };
+        let refresh_center = self.refresh_center;
         let veil_layer = veil_frame
             .filter(|frame| frame.phase != VeilPhase::Idle)
             .map(|frame| {
@@ -2166,7 +2155,7 @@ impl Render for MainView {
                     &textures,
                     window_size,
                     frame,
-                    self.refresh_origin,
+                    refresh_center,
                     sheen_ms,
                 )
             });
@@ -2511,7 +2500,7 @@ fn veil_layer(
     textures: &GlassTextures,
     window_size: (f32, f32),
     frame: veil::VeilFrame,
-    origin: (f32, f32),
+    button_center: Option<(f32, f32)>,
     sheen_ms: f64,
 ) -> Div {
     let display = if snap.page == MainPage::Devices {
@@ -2521,18 +2510,46 @@ fn veil_layer(
     };
     let present = page_counts(&snap.statuses, display).0;
     let page = veil_page(snap.page);
+    // The veil root spans the right-hand column (x = sidebar, y = header), so
+    // its design size follows the live window/zoom/sidebar width. The skeleton
+    // container uses the real content host's 20/24 px padding and top/bottom
+    // chrome (header 88 + page pt 2 + pb 6 + the 8 px top inset).
+    let zoom = if metrics.zoom.is_finite() && metrics.zoom > 0.0 {
+        metrics.zoom
+    } else {
+        1.0
+    };
+    let veil_w = (window_size.0 / zoom - snap.sidebar_w).max(0.0);
+    let veil_h = (window_size.1 / zoom - HEADER_H).max(0.0);
+    let content_w = (window_size.0 / zoom
+        - snap.sidebar_w
+        - veil::VEIL_CONTENT_LEFT
+        - veil::VEIL_CONTENT_RIGHT)
+        .max(veil::VEIL_CONTENT_MIN_W);
+    let content_h = (window_size.1 / zoom
+        - HEADER_H
+        - 2.0
+        - 6.0
+        - veil::VEIL_CONTENT_TOP)
+        .max(veil::VEIL_CONTENT_MIN_H);
+    let origin = match button_center {
+        Some(center) => veil::origin_from_center(center, snap.sidebar_w, HEADER_H, zoom),
+        None => veil::fallback_origin(veil_w),
+    };
     let params = VeilParams {
         page,
         cols: snap.photo_cols,
         count: veil::refresh_count(page, present),
+        width: content_w,
+        height: content_h,
     };
     let blocks = veil::skeleton_blocks(params);
     let mut skeleton = div()
         .absolute()
-        .left(px(metrics.s(veil::content_left(snap.collapsed))))
+        .left(px(metrics.s(veil::VEIL_CONTENT_LEFT)))
         .top(px(metrics.s(veil::VEIL_CONTENT_TOP)))
-        .w(px(metrics.s(veil::VEIL_CONTENT_W)))
-        .h(px(metrics.s(veil::VEIL_CONTENT_H)))
+        .w(px(metrics.s(content_w)))
+        .h(px(metrics.s(content_h)))
         .overflow_hidden();
     let mut index = 0;
     while index < blocks.len() {
@@ -2563,13 +2580,6 @@ fn veil_layer(
             index += 1;
         }
     }
-    let sidebar = if snap.collapsed {
-        SIDEBAR_MIN_W
-    } else {
-        SIDEBAR_W
-    };
-    let veil_w = CANVAS_W - sidebar;
-    let veil_h = CANVAS_H - HEADER_H;
     let max_radius = veil::veil_max_radius(origin, veil_w, veil_h);
     let mut root = div()
         .absolute()
