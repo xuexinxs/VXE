@@ -1259,10 +1259,10 @@ const BUILTIN_JSON: &str = r#"{
   },
   "dareu-a950-air": {
     "schema_version": 1,
-    "label": "达尔优 A950 AIR V2 鼠标",
-    "keywords": "DAREU 达尔优 A950 AIR V2",
+    "label": "达尔优 A950 / A950 AIR V2 鼠标",
+    "keywords": "DAREU 达尔优 A950 / A950 AIR V2 A950 BT 260D:1074 260D:1084 鼠标",
     "vendor": "达尔优 DAREU",
-    "notes": "来源 Voltide（DAREU Driver 1.5.7 逆向 + 实机）：17 字节 08 04 + 14x00 + 49（校验和 sum<55?85-sum，0x49 即此查询的值，CompX 同族帧）；回包 08 04 00 00 00 02 PP CS…，status offset5=2，电量 offset 6，offset 7 = 1 充电 / 2 满。",
+    "notes": "来源 Voltide（DAREU Driver 1.5.7 逆向 + 实机）：2.4G 260D:1074 与有线 260D:1084 同构，命令走 FF02/0002 Feature 17 字节（必须 HidD_SetFeature，WriteFile 无效），回复从 FF01/0000 中断 IN 读（同一接收器两集合共享实例前缀，先开回传句柄再写命令）；请求 08 04 + 14x00 + 49（校验和 sum<55?85-sum:341-sum，0x49 即此查询的值，CompX 同族帧）；回包 09 04 00 00 00 02 PP CS…，status offset5=2，电量 offset 6（5% 档），offset 7 = 0 放电 / 1 充电 / 2 满（满档未观测），offset 8..9 毫伏恒 0。蓝牙 25A7:FA6C 为 HOGP 无厂商集合，走 Windows 缓存电量（bt-audio 估算、无充电位）；VXE 按配置条目/实例分别读取多条链路，不做跨链路自动去重。",
     "known_ids": [
       {
         "vid": "260D",
@@ -1277,6 +1277,16 @@ const BUILTIN_JSON: &str = r#"{
       {
         "vid": "260D",
         "pid": "1114",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1074",
+        "wired_pid": "1084"
+      },
+      {
+        "vid": "260D",
+        "pid": "1084",
         "wired_pid": ""
       }
     ],
@@ -13323,6 +13333,9 @@ mod tests {
             ("054C", "0FA8", "", "sony-inzone-h9-ii"),
             ("3837", "3033", "", "mchose-qhw-keyboard"),
             ("3837", "201B", "", "mchose-kb"),
+            ("260D", "1074", "", "dareu-a950-air"),
+            ("260D", "1074", "1084", "dareu-a950-air"),
+            ("260D", "1084", "", "dareu-a950-air"),
         ] {
             assert_eq!(
                 for_ids(vid, pid, wired_pid, &table).map(|profile| profile.id.as_str()),

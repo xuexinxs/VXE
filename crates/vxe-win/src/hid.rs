@@ -875,6 +875,48 @@ fn interface_ok(
     true
 }
 
+/// FF02/0002 命令集合只写 Feature、FF01/0000 回传集合只读中断 IN 的双集合协议
+/// （达尔优 A950 1074/1084 等 CompX 同族）。判据看 profile 规则、接口能力与
+/// `write_read` transport，不绑定具体 VID/PID。
+fn needs_paired_feature_reply(profile: &Profile, interface: &Interface) -> bool {
+    let rule = &profile.match_rule;
+    profile.request.transport == Transport::WriteRead
+        && rule.usage_page == 0xFF02
+        && rule.usage == Some(0x0002)
+        && interface.dev.usage_page == 0xFF02
+        && interface.dev.usage == 0x0002
+        && interface.in_len == 0
+        && interface.out_len == 0
+        && interface.feat_len > 0
+}
+
+/// 同一接收器内为命令接口找配对回传接口：同 VID/PID/实例，usage_page 0xFF01 且有
+/// 输入报表；优先 usage 0，找不到时退而取同页任意输入集合。
+fn paired_reply_interface<'a>(
+    command: &Interface,
+    interfaces: &'a [Interface],
+) -> Option<&'a Interface> {
+    let matches = |reply: &&Interface| {
+        let reply = *reply;
+        reply.dev.vid == command.dev.vid
+            && reply.dev.pid == command.dev.pid
+            && reply.dev.instance == command.dev.instance
+            && reply.dev.is_bluetooth == command.dev.is_bluetooth
+            && reply.dev.usage_page == 0xFF01
+            && reply.in_len > 0
+    };
+    let mut fallback = None;
+    for reply in interfaces.iter().filter(matches) {
+        if reply.dev.usage == 0 {
+            return Some(reply);
+        }
+        if fallback.is_none() {
+            fallback = Some(reply);
+        }
+    }
+    fallback
+}
+
 /// `report_id` replaces the first payload byte when both are present.
 fn payload_with_report_id(payload: &[u8], report_id: Option<u8>) -> Vec<u8> {
     let mut out = payload.to_vec();
@@ -1102,6 +1144,59 @@ fn read_bounded(path: &str, in_len: usize, access: Access, timeout_ms: u32) -> O
     Some(buffer)
 }
 
+/// 双集合 FF02/FF01 协议的一次问答：先打开回传句柄，再用 `HidD_SetFeature`
+/// 把查询帧写进命令集合，然后从回传集合循环读中断 IN，直到拿到能通过当前
+/// profile 校验（status/level 有效）的帧或超时。
+fn paired_feature_query(
+    command: &Interface,
+    reply: &Interface,
+    profile: &Profile,
+    frame: &[u8],
+    wired: bool,
+) -> Option<Vec<u8>> {
+    let request = &profile.request;
+    let timeout_ms = profile.sampling.request_timeout_ms as u32;
+    let length = nonzero(request.out_len.map(|len| len as usize))
+        .or_else(|| nonzero(Some(command.feat_len as usize)))
+        .unwrap_or(frame.len())
+        .max(frame.len())
+        .clamp(1, 1024);
+    let mut request_frame = vec![0u8; length];
+    let copied = frame.len().min(length);
+    request_frame[..copied].copy_from_slice(&frame[..copied]);
+
+    // Windows 只给已经打开的句柄排队输入报表；必须先开回传句柄再写命令。
+    let handle = open_path_with(&reply.dev.path, Access::Read, true)?;
+    if !set_feature(&command.dev.path, &request_frame, length) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let mut buffer = vec![0u8; (reply.in_len as usize).max(1)];
+        let read = io_once(
+            handle.raw(),
+            IoOp::Read(&mut buffer),
+            remaining.as_millis().clamp(1, u128::from(u32::MAX)) as u32,
+        );
+        if read.leaked {
+            std::mem::forget(buffer);
+            return None;
+        }
+        let count = read.transferred? as usize;
+        if count == 0 {
+            continue;
+        }
+        buffer.truncate(count.min(buffer.len()));
+        if parse_report(profile, &buffer, wired).0.is_some() {
+            return Some(buffer);
+        }
+    }
+}
+
 /// 按顺序执行多步请求；返回所有读步骤的应答（按出现顺序）。
 ///
 /// 任一步失败、任一步的 `expect` 不匹配，整条序列就失败——多步协议里
@@ -1180,6 +1275,7 @@ fn gamesir_query(profile: &Profile, device_pid: Option<u16>, out_len: usize) -> 
 
 fn sample(
     interface: &Interface,
+    reply: Option<&Interface>,
     wired: bool,
     profile: &Profile,
     payload: &[u8],
@@ -1255,15 +1351,21 @@ fn sample(
                 Some(frame) => frame,
                 None => return (None, wired),
             };
-            query_matching(
-                &interface.dev.path,
-                &frame,
-                out_len,
-                in_len,
-                timeout_ms,
-                request.read_matching.then_some(profile),
-                request.write_mode,
-            )
+            if needs_paired_feature_reply(profile, interface)
+                && let Some(reply) = reply
+            {
+                paired_feature_query(interface, reply, profile, &frame, wired)
+            } else {
+                query_matching(
+                    &interface.dev.path,
+                    &frame,
+                    out_len,
+                    in_len,
+                    timeout_ms,
+                    request.read_matching.then_some(profile),
+                    request.write_mode,
+                )
+            }
         }
         Transport::Passive => {
             let in_len = or_len(
@@ -1715,6 +1817,7 @@ fn matches_profile_pid(device: &HidDevice, profile: &Profile) -> bool {
 /// `None` means the candidate list was empty (`found` stays false).
 fn try_interfaces(
     candidates: &[&Interface],
+    interfaces: &[Interface],
     profile: &Profile,
     payload: &[u8],
     wired_pid: &str,
@@ -1727,11 +1830,14 @@ fn try_interfaces(
     let pick = profile.sampling.pick;
 
     for interface in candidates {
+        let reply = needs_paired_feature_reply(profile, interface)
+            .then(|| paired_reply_interface(interface, interfaces))
+            .flatten();
         if CLOUD_FLIGHT_PROFILES.contains(&profile.id.as_str()) {
             if interface.in_len == 20
                 && interface.out_len == 20
                 && let Some(result) =
-                    cloud_flight_result(sample(interface, false, profile, payload))
+                    cloud_flight_result(sample(interface, None, false, profile, payload))
             {
                 return Some(result);
             }
@@ -1740,7 +1846,7 @@ fn try_interfaces(
         // An interface whose PID is the wired PID is charging by definition.
         let wired_by_pid = !wired_pid.is_empty() && interface.dev.pid == wired_pid;
         let (samples, charging) = collect_samples(attempts, stable, wired_by_pid, |wired| {
-            sample(interface, wired, profile, payload)
+            sample(interface, reply, wired, profile, payload)
         });
         let result = if profile.request.read_matching && !samples.is_empty() {
             // These new protocols validate sleep before sampling; a valid 0 is 0%.
@@ -1858,22 +1964,21 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     } else {
         0
     };
-    let matching: Vec<Interface> = list_interfaces(floor, true, false)
-        .into_iter()
-        .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .collect();
+    let interfaces = list_interfaces(floor, true, false);
     // 已绑定的接收器必须严格匹配；拔出或换端口后由添加页重新绑定，
     // 不得静默读取另一台同 VID/PID 接收器。旧配置未存实例时保留兼容。
-    let all: Vec<Interface> = matching
-        .into_iter()
+    let matching: Vec<&Interface> = interfaces
+        .iter()
+        .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
         .filter(|interface| matches_instance(&interface.dev, &dev.instance))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
 
     // `require_pid_hit` is inverted: `false` means "exact PID first, then widen".
     if (!pid.is_empty() || !wired_pid.is_empty()) && !rule.require_pid_hit {
-        let exact: Vec<&Interface> = all
+        let exact: Vec<&Interface> = matching
             .iter()
+            .copied()
             .filter(|interface| {
                 interface.dev.pid == pid
                     || (!wired_pid.is_empty() && interface.dev.pid == wired_pid)
@@ -1891,12 +1996,11 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
                 interface.dev.path
             ));
         }
-        if let Some(result) = try_interfaces(&exact, profile, payload, &wired_pid) {
+        if let Some(result) = try_interfaces(&exact, &interfaces, profile, payload, &wired_pid) {
             return result;
         }
     }
-    let wide: Vec<&Interface> = all.iter().collect();
-    try_interfaces(&wide, profile, payload, &wired_pid).unwrap_or(ReadResult {
+    try_interfaces(&matching, &interfaces, profile, payload, &wired_pid).unwrap_or(ReadResult {
         state: BatteryState::Absent,
         level: None,
         charging: false,
@@ -2242,9 +2346,150 @@ fn log_read(dev: &DeviceSpec, profile: &Profile, result: &ReadResult) {
 #[cfg(test)]
 mod tests {
     use super::{
-        charging_from_frame, gamesir_query, parse_compx_model, parse_ids, parse_mi_col, parse_report,
+        HidDevice, Interface, charging_from_frame, gamesir_query, needs_paired_feature_reply,
+        paired_reply_interface, parse_compx_model, parse_ids, parse_mi_col, parse_report,
     };
     use vxe_core::battery::profiles::{self, ByteTransform, ChargingRule, Transport, for_ids};
+
+    fn hid_device(
+        vid: &str,
+        pid: &str,
+        usage_page: u16,
+        usage: u16,
+        instance: &str,
+    ) -> HidDevice {
+        HidDevice {
+            path: format!("\\\\?\\hid#vid_{}&pid_{}&col#{}", vid.to_lowercase(), pid.to_lowercase(), instance),
+            vid: vid.to_string(),
+            pid: pid.to_string(),
+            usage_page,
+            usage,
+            product: String::new(),
+            manufacturer: String::new(),
+            is_bluetooth: false,
+            interface_no: Some(1),
+            collection_no: None,
+            instance: instance.to_string(),
+        }
+    }
+
+    fn hid_interface(
+        dev: HidDevice,
+        in_len: u16,
+        out_len: u16,
+        feat_len: u16,
+    ) -> Interface {
+        Interface {
+            dev,
+            in_len,
+            out_len,
+            feat_len,
+        }
+    }
+
+    #[test]
+    fn paired_feature_reply_pairs_only_same_receiver_ff01_input() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["dareu-a950-air"];
+        let command = hid_interface(
+            hid_device("260D", "1074", 0xFF02, 0x0002, "7&367F5458"),
+            0,
+            0,
+            17,
+        );
+        assert!(needs_paired_feature_reply(profile, &command));
+        assert!(!needs_paired_feature_reply(
+            profile,
+            &hid_interface(
+                hid_device("260D", "1074", 0xFF02, 0x0002, "7&367F5458"),
+                17,
+                17,
+                17,
+            )
+        ));
+
+        let other_receiver = hid_interface(
+            hid_device("260D", "1074", 0xFF01, 0x0000, "7&AAAAAAAA"),
+            17,
+            0,
+            0,
+        );
+        let same_receiver_usage1 = hid_interface(
+            hid_device("260D", "1074", 0xFF01, 0x0001, "7&367F5458"),
+            17,
+            0,
+            0,
+        );
+        let reply = hid_interface(
+            hid_device("260D", "1074", 0xFF01, 0x0000, "7&367F5458"),
+            17,
+            0,
+            0,
+        );
+        let reply_path = reply.dev.path.clone();
+        let interfaces = vec![command, other_receiver, same_receiver_usage1, reply];
+        let found = paired_reply_interface(&interfaces[0], &interfaces)
+            .expect("FF01 input collection paired by instance");
+        assert_eq!(found.dev.path, reply_path);
+        assert_eq!(found.dev.usage, 0);
+
+        let missing = vec![
+            hid_interface(
+                hid_device("260D", "1074", 0xFF02, 0x0002, "7&367F5458"),
+                0,
+                0,
+                17,
+            ),
+            hid_interface(
+                hid_device("260D", "1074", 0xFF01, 0x0000, "7&AAAAAAAA"),
+                17,
+                0,
+                0,
+            ),
+        ];
+        assert!(paired_reply_interface(&missing[0], &missing).is_none());
+    }
+
+    #[test]
+    fn dareu_a950_paired_reply_frames_decode_level_and_charging() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["dareu-a950-air"];
+        assert_eq!(profile.id, "dareu-a950-air");
+        for (vid, pid, wired_pid) in [
+            ("260D", "1074", ""),
+            ("260D", "1074", "1084"),
+            ("260D", "1084", ""),
+        ] {
+            assert_eq!(
+                for_ids(vid, pid, wired_pid, &table).map(|p| p.id.as_str()),
+                Some("dareu-a950-air"),
+                "{vid}:{pid}/{wired_pid}"
+            );
+        }
+        let discharging = [
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x02, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x05,
+        ];
+        assert_eq!(
+            parse_report(profile, &discharging, false),
+            (Some(65), false)
+        );
+        let charging = [
+            0x09, 0x04, 0x00, 0x00, 0x00, 0x02, 0x32, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x13,
+        ];
+        assert_eq!(parse_report(profile, &charging, false), (Some(50), true));
+        // ping 回复（[5]=1）不是电量帧，不能当结果。
+        let ping = [
+            0x09, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x48,
+        ];
+        assert_eq!(parse_report(profile, &ping, false), (None, false));
+        // 有线/充电按有线 PID 规则恒为充电中。
+        assert_eq!(parse_report(profile, &discharging, true), (Some(65), true));
+    }
 
     #[test]
     fn switch_pro_decodes_passive_reports_by_battery_band() {

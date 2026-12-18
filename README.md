@@ -67,7 +67,7 @@
 | 八位堂 8BitDo | 手柄 | 被动监听 |
 | 北通 BETOP | KP20D / KP40D / KP50 / KP70 手柄<br>KP40D 手柄<br>T9 手柄 | HID 写读；被动监听 |
 | 寸渊影弑 DARKRIM | SHADOW 耳机 | HID 写读 |
-| 达尔优 DAREU | A950 AIR V2 鼠标 | HID 写读 |
+| 达尔优 DAREU | A950 / A950 AIR V2 鼠标（2.4G 260D:1074 / 有线 260D:1084；蓝牙 25A7:FA6C 走系统估算电量） | HID 写读 |
 | 达摩鲨 Darmoshark | M3 / M3S 鼠标（Telink） | HID Feature 写读 |
 | 多彩 / 英菲克 | 2.4G 鼠标<br>英菲克 Inphic IN9 鼠标 | HID Feature 写读；被动监听 |
 | 多彩 DELUX | GH8K / M900 Ultra 2.4G 鼠标 | HID 写读 |
@@ -142,6 +142,8 @@
 | Zaopin | Z2 Mini 鼠标 | HID 写读 |
 
 部分键盘与鼠标共用公版接收器 VID/PID，软件会先读取会话 ACK 型号码，再选择对应协议。扫描不到时可使用「自动探测」逐个尝试协议模板，命中后生成外置协议 JSON。
+
+达尔优 A950 三模在 VXE 中按配置条目/实例分别读取：2.4G（260D:1074）与有线（260D:1084）走 FF02 写 Feature + FF01 读中断 IN 的 17 字节协议；蓝牙（25A7:FA6C）无厂商 HID 集合，仅读 Windows BLE 缓存电量（估算、无充电位）。不跨链路自动去重，多链路并存时如需只保留一条，请只添加对应条目。
 
 </details>
 
