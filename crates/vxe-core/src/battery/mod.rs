@@ -32,7 +32,16 @@ pub struct DeviceSpec {
     pub label: String,
     pub vid: String,
     pub pid: String,
+    /// 有线连接时的 VID；空 = 与 `vid` 相同。
+    pub wired_vid: String,
     pub wired_pid: String,
+    /// 通过设备名称识别有线接入（用于没有固定 VID/PID 的 USB 音频设备）。
+    pub wired_match: String,
+    /// 无线接收器的 VID/PID（用于没有固定 HID 身份的 XInput 等设备识别 2.4G）。
+    pub wireless_vid: String,
+    pub wireless_pid: String,
+    /// 蓝牙连接时匹配的 PnP 设备名称关键词，多个关键词用逗号分隔。
+    pub bt_match: String,
     pub profile: String,
     pub link: String,
     pub bt_addr: String,
@@ -68,7 +77,12 @@ impl DeviceSpec {
             label: text("label"),
             vid: text("vid"),
             pid: text("pid"),
+            wired_vid: text("wired_vid"),
             wired_pid: text("wired_pid"),
+            wired_match: text("wired_match"),
+            wireless_vid: text("wireless_vid"),
+            wireless_pid: text("wireless_pid"),
+            bt_match: text("bt_match"),
             profile: text("profile"),
             link: if text("link").is_empty() {
                 "2.4G".to_string()

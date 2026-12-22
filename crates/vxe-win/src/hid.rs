@@ -36,9 +36,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
-    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
-    SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW,
+    SetupDiGetDeviceRegistryPropertyW,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDP_CAPS, HidD_FreePreparsedData, HidD_GetFeature, HidD_GetInputReport,
@@ -1747,6 +1749,81 @@ fn parse_mchose_v9(raw: &[u8]) -> (Option<i64>, bool) {
     }
 }
 
+/// 内部哨兵：设备明确回复「充电中、电量不可用」时传给采样流程，最终汇总为
+/// `Ok` 且 `level = None`（展示层回退到上次电量）。
+const LEVEL_UNKNOWN_CHARGING: i64 = -1;
+
+fn parse_iton_battery(bat: u8) -> Option<(i64, bool)> {
+    match bat {
+        // 机械师/ITON：0xBC = 充电中、电量不可用；0xBD = 已充满 100%。
+        0xBC => Some((LEVEL_UNKNOWN_CHARGING, true)),
+        0xBD => Some((100, false)),
+        1..=100 => Some((i64::from(bat), false)),
+        _ => None,
+    }
+}
+
+/// 走 `A1 02 04 ...` 的标签尾部（`(tag, len)` 后跟固定载荷长度）。
+fn iton_walk_info_tlvs(raw: &[u8], start: usize) -> Option<u8> {
+    let mut at = start;
+    let mut bat = None;
+    while at < raw.len() {
+        if raw[at] == 0 {
+            if raw[at..].iter().any(|byte| *byte != 0) {
+                return None;
+            }
+            break;
+        }
+        if at + 2 > raw.len() {
+            return None;
+        }
+        let length = match (raw[at], raw[at + 1]) {
+            (0x02, 0x11) => 4,
+            (0x02, 0x13) => 6,
+            (0x02, 0x25) => 1,
+            (0x02, 0x26) => 1,
+            _ => return None,
+        };
+        if at + 2 + length > raw.len() {
+            return None;
+        }
+        if (raw[at], raw[at + 1]) == (0x02, 0x25) {
+            if bat.is_some() {
+                return None;
+            }
+            bat = raw.get(at + 2).copied();
+        }
+        at += 2 + length;
+    }
+    bat
+}
+
+fn parse_iton_l8_air(raw: &[u8]) -> (Option<i64>, bool) {
+    if raw.len() != 64 || raw[0] != 0xA1 || raw[1] != 0x02 {
+        return (None, false);
+    }
+    let bat = if raw[2] == 0x25 {
+        if raw[4..].iter().any(|byte| *byte != 0) {
+            return (None, false);
+        }
+        raw[3]
+    } else if raw[2] == 0x04 {
+        let Some(bat) = [5usize, 6usize]
+            .into_iter()
+            .find_map(|start| iton_walk_info_tlvs(raw, start))
+        else {
+            return (None, false);
+        };
+        bat
+    } else {
+        return (None, false);
+    };
+    match parse_iton_battery(bat) {
+        Some((level, charging)) => (Some(level), charging),
+        None => (None, false),
+    }
+}
+
 fn parse_rapoo_v700diy(raw: &[u8]) -> (Option<i64>, bool) {
     if raw.len() >= 9 {
         let state = raw[7];
@@ -1796,6 +1873,15 @@ fn special_reject_reason(profile: &Profile, raw: &[u8]) -> String {
                     }
                 }
                 other => format!("状态不符（raw[3]=0x{other:02X}，允许 0x02/0x04）"),
+            }
+        }
+        "iton-l8-air" => {
+            if raw.len() != 64 {
+                format!("长度不符（收到 {} 字节，期望 64）", raw.len())
+            } else if raw.first() != Some(&0xA1) || raw.get(1) != Some(&0x02) {
+                "标记不符（期望 A1 02 帧头）".to_string()
+            } else {
+                "电量字节无效（0x25 标签值不是 1..=100 / 0xBC / 0xBD）".to_string()
             }
         }
         "rapoo-v700diy-passive" => {
@@ -1892,6 +1978,9 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     }
     if profile.id == "rainy75-v2" {
         special!(parse_rainy75_v2(raw));
+    }
+    if profile.id == "iton-l8-air" {
+        special!(parse_iton_l8_air(raw));
     }
     if profile.id == "rapoo-v700diy-passive" {
         special!(parse_rapoo_v700diy(raw));
@@ -2315,6 +2404,206 @@ fn matches_instance(device: &HidDevice, instance: &str) -> bool {
     instance.is_empty() || device.instance == instance
 }
 
+/// 实例匹配：接收器按绑定实例严格匹配；有线 PID 的实例路径与接收器不同，
+/// 同一 VID 下出现该有线 PID 的接口时允许命中。
+fn wired_identity(dev: &DeviceSpec) -> (&str, &str) {
+    let vid = dev.wired_vid.trim();
+    (
+        if vid.is_empty() { dev.vid.trim() } else { vid },
+        dev.wired_pid.trim(),
+    )
+}
+
+fn matches_instance_for(device: &HidDevice, dev: &DeviceSpec) -> bool {
+    let (wired_vid, wired) = wired_identity(dev);
+    (!wired.is_empty()
+        && device.vid.eq_ignore_ascii_case(wired_vid)
+        && device.pid.eq_ignore_ascii_case(wired))
+        || matches_instance(device, &dev.instance)
+}
+
+fn is_bluetooth_instance(id: &str) -> bool {
+    id.starts_with("bthenum\\")
+        || id.starts_with("bthle\\")
+        || id.starts_with("bth\\")
+        || id.starts_with("bthhfenum\\")
+        || id.starts_with("bluetooth\\")
+}
+
+fn is_usb_instance(id: &str) -> bool {
+    id.starts_with("usb\\") || id.starts_with("hid\\")
+}
+
+/// 枚举当前在位的 PnP 设备（实例路径小写 + 友好名/设备描述小写），短暂缓存避免同一次刷新重复枚举。
+pub fn pnp_devices() -> Vec<(String, String)> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(String, String)>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cache.lock() else {
+        return Vec::new();
+    };
+    if let Some((at, list)) = guard.as_ref()
+        && at.elapsed() < Duration::from_millis(250)
+    {
+        return list.clone();
+    }
+    let list = enumerate_pnp_devices();
+    *guard = Some((Instant::now(), list.clone()));
+    list
+}
+
+fn enumerate_pnp_devices() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    // SAFETY: class/enumerator are documented optional (NULL); present+all classes is valid.
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            None,
+            PCWSTR::null(),
+            None,
+            DIGCF_PRESENT | DIGCF_ALLCLASSES,
+        )
+    };
+    let Ok(set) = set else {
+        return out;
+    };
+    let mut index = 0u32;
+    loop {
+        let mut data = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `set` is live and `data` is an initialized out-parameter.
+        if unsafe { SetupDiEnumDeviceInfo(set, index, &mut data) }.is_err() {
+            break;
+        }
+        index += 1;
+        let mut id_buf = [0u16; 512];
+        // SAFETY: `data` comes from the enumeration; buffer is valid.
+        if unsafe { SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id_buf), None) }.is_err() {
+            continue;
+        }
+        let end = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+        let id = String::from_utf16_lossy(&id_buf[..end]).to_ascii_lowercase();
+        let mut name = String::new();
+        for prop in [SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC] {
+            let mut bytes = [0u8; 512];
+            let mut required = 0u32;
+            // SAFETY: `data` is live; buffer/out-size are valid.
+            if unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    set,
+                    &data,
+                    prop,
+                    None,
+                    Some(&mut bytes),
+                    Some(&mut required),
+                )
+            }
+            .is_ok()
+            {
+                let byte_len = (required as usize).min(bytes.len());
+                let mut units = Vec::with_capacity(byte_len / 2);
+                for chunk in bytes[..byte_len - byte_len % 2].chunks_exact(2) {
+                    let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if code == 0 {
+                        break;
+                    }
+                    units.push(code);
+                }
+                if !units.is_empty() {
+                    name = String::from_utf16_lossy(&units).to_ascii_lowercase();
+                    break;
+                }
+            }
+        }
+        out.push((id, name));
+    }
+    // SAFETY: `set` came from SetupDiGetClassDevsW and is released exactly once.
+    let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
+    out
+}
+
+fn usb_instance_has(id: &str, vid: &str, pid: &str) -> bool {
+    is_usb_instance(id)
+        && !is_bluetooth_instance(id)
+        && id.contains(&format!(
+            "vid_{}&pid_{}",
+            vid.to_ascii_lowercase(),
+            pid.to_ascii_lowercase()
+        ))
+}
+
+/// 当前在位的 PnP/USB 设备中是否存在指定 VID:PID（不含蓝牙节点）。
+pub fn present_usb_device(vid: &str, pid: &str) -> bool {
+    pnp_devices()
+        .iter()
+        .any(|(id, _)| usb_instance_has(id, vid, pid))
+}
+
+/// 当前在位的 USB/HID 设备中是否存在指定厂商 VID（不限 PID）。
+pub fn present_usb_vendor(vid: &str) -> bool {
+    let needle = format!("vid_{}&", vid.to_ascii_lowercase());
+    pnp_devices().iter().any(|(id, _)| {
+        is_usb_instance(id) && !is_bluetooth_instance(id) && id.contains(&needle)
+    })
+}
+
+/// 当前在位的蓝牙节点中是否有名称包含任一关键词的设备。
+pub fn present_bluetooth_name_contains(needles: &[&str]) -> bool {
+    pnp_devices().iter().any(|(id, name)| {
+        is_bluetooth_instance(id)
+            && needles
+                .iter()
+                .any(|needle| !needle.is_empty() && name.contains(&needle.to_ascii_lowercase()))
+    })
+}
+
+/// 当前是否插着有线 USB（`wired_vid`/`wired_pid` 或 `wired_match` 命中在位设备）。
+pub fn wired_connected(dev: &DeviceSpec) -> bool {
+    let explicit_vid = dev.wired_vid.trim();
+    let vid = if explicit_vid.is_empty() {
+        dev.vid.trim()
+    } else {
+        explicit_vid
+    };
+    let pid = dev.wired_pid.trim();
+    // 配置了 wired_vid 但没写 wired_pid 时，按整个 VID 匹配。
+    let has_identity = !vid.is_empty() && (!pid.is_empty() || !explicit_vid.is_empty());
+    if has_identity {
+        if !pid.is_empty()
+            && list_interfaces(0, true, false).into_iter().any(|interface| {
+                !interface.dev.is_bluetooth
+                    && interface.dev.vid.eq_ignore_ascii_case(vid)
+                    && interface.dev.pid.eq_ignore_ascii_case(pid)
+            })
+        {
+            return true;
+        }
+        let devices = pnp_devices();
+        if pid.is_empty() {
+            if present_usb_vendor(vid) {
+                return true;
+            }
+        } else if devices
+            .iter()
+            .any(|(id, _)| usb_instance_has(id, vid, pid))
+        {
+            return true;
+        }
+    }
+    let needle = dev.wired_match.trim();
+    if !needle.is_empty() {
+        let needle = needle.to_ascii_lowercase();
+        if pnp_devices().iter().any(|(id, name)| {
+            is_usb_instance(id)
+                && !is_bluetooth_instance(id)
+                && (name.contains(&needle) || id.contains(&needle))
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn matches_profile_pid(device: &HidDevice, profile: &Profile) -> bool {
     // New filtered protocols never widen a read to another product of the vendor.
     !profile.request.read_matching
@@ -2355,6 +2644,13 @@ fn matching_result(
             state: BatteryState::Ok,
             level: Some(pick_level(&nonzero, pick).clamp(0, 100) as u8),
             charging,
+        };
+    }
+    if samples.contains(&LEVEL_UNKNOWN_CHARGING) {
+        return ReadResult {
+            state: BatteryState::Ok,
+            level: None,
+            charging: true,
         };
     }
     if validates_zero(profile) {
@@ -2441,7 +2737,7 @@ fn read_zowie_dw(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             interface.dev.vid == dev.vid
                 && interface.dev.usage_page == 0xFF03
                 && interface.out_len == 16
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         });
     let reply = list_interfaces(0xFF00, true, false)
         .into_iter()
@@ -2449,7 +2745,7 @@ fn read_zowie_dw(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             interface.dev.vid == dev.vid
                 && interface.dev.usage_page == 0xFF04
                 && interface.in_len == 16
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         });
     let (Some(command), Some(reply)) = (command, reply) else {
         return None;
@@ -2589,7 +2885,7 @@ fn read_evision_keyboard(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResu
     let targets: Vec<Interface> = list_interfaces(floor, true, false)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .filter(|interface| profile_interface_ok(profile, interface))
         .collect();
@@ -2861,7 +3157,7 @@ fn read_hero68_air(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
         .into_iter()
         .find(|interface| {
             interface_ok(interface, &vid, rule, want_bluetooth)
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
                 && matches_profile_pid(&interface.dev, profile)
                 && profile_interface_ok(profile, interface)
         })?;
@@ -2909,7 +3205,7 @@ fn read_razer_90b(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     let matching: Vec<Interface> = list_interfaces(floor, true, false)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
     let all: Vec<&Interface> = matching.iter().collect();
@@ -3019,7 +3315,7 @@ fn custom_interfaces(dev: &DeviceSpec, profile: &Profile) -> Vec<Interface> {
     let targets: Vec<Interface> = list_interfaces(floor, true, false)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .filter(|interface| profile_interface_ok(profile, interface))
         .collect();
@@ -3747,7 +4043,7 @@ fn read_bloody_esignal(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult
                 && interface.dev.usage_page == 0xFF02
                 && interface.dev.usage == 0x0001
                 && interface.feat_len == 9
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         }) else {
             continue;
         };
@@ -3938,7 +4234,7 @@ fn read_areson_25a7(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             && interface.dev.usage_page == 0xFF02
             && interface.dev.usage == 0x0002
             && interface.feat_len >= 17
-            && matches_instance(&interface.dev, &dev.instance)
+            && matches_instance_for(&interface.dev, dev)
     })?;
     let input = interfaces.iter().find(|interface| {
         interface.dev.vid == vid
@@ -7084,11 +7380,15 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     }
     // 已绑定的接收器必须严格匹配；拔出或换端口后由添加页重新绑定，
     // 不得静默读取另一台同 VID/PID 接收器。旧配置未存实例时保留兼容。
-    let all: Vec<Interface> = matching
+    let mut all: Vec<Interface> = matching
         .into_iter()
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
+    // 插线时优先走有线 PID 接口：其充电状态按有线定义，避免先命中仍在场的接收器。
+    if !wired_pid.is_empty() {
+        all.sort_by_key(|interface| interface.dev.pid != wired_pid);
+    }
 
     // `require_pid_hit` is inverted: `false` means "exact PID first, then widen".
     if (!pid.is_empty() || !wired_pid.is_empty()) && !rule.require_pid_hit {
@@ -7277,7 +7577,7 @@ pub fn probe_exchange(dev: &DeviceSpec, profile: &Profile) -> Option<ProbeReply>
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
         .filter(|interface| profile_interface_ok(profile, interface))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
     let mut ordered: Vec<&Interface> = Vec::new();
@@ -7314,6 +7614,10 @@ pub fn evaluate_probe_reply(profile: &Profile, reply: &ProbeReply) -> Option<(u8
         parse_report(profile, reply.single.as_deref()?, reply.wired)
     };
     let level = level?;
+    if level == LEVEL_UNKNOWN_CHARGING {
+        // 识别阶段只确认协议命中；电量不可用先按满电占位。
+        return Some((100, charging));
+    }
     (0..=100).contains(&level).then_some((level as u8, charging))
 }
 
@@ -7507,7 +7811,7 @@ pub fn passive_path(dev: &DeviceSpec, profile: &Profile) -> Option<(String, u16)
     let mut matching: Vec<Interface> = list_interfaces(floor, true, false)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .filter(|interface| profile_interface_ok(profile, interface))
         .collect();
@@ -7622,7 +7926,7 @@ pub fn classify_interface(
             interface.in_len, interface.out_len, interface.feat_len
         ));
     }
-    if !matches_instance(&interface.dev, &dev.instance) {
+    if !matches_instance_for(&interface.dev, dev) {
         return Err("实例与配置不一致（同 VID:PID 的另一实例）".to_string());
     }
     if !matches_profile_pid(&interface.dev, profile) {

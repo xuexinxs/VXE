@@ -278,15 +278,35 @@ fn collect(
 }
 
 fn status_of(dev: &DeviceSpec, info: ReadResult, profile: String) -> DeviceStatus {
+    // XInput 没有接收器 HID 身份，由配置的有线/接收器/蓝牙字段判断当前连接方式；
+    // 在线检测同时避免接收器空插时误判为有线。
+    let xinput_link = profile
+        .eq_ignore_ascii_case(xinput::PROFILE_ID)
+        .then(|| xinput::connection_link(dev));
+    let wired = xinput_link.map_or_else(|| hid::wired_connected(dev), |link| link == "有线");
+    let link = if wired {
+        "有线".to_owned()
+    } else if let Some(link) = xinput_link {
+        link.to_owned()
+    } else {
+        dev.link.clone()
+    };
+    // 有线接入时即使原本的无线通道休眠/离线，也说明设备正在被使用。
+    let state = if wired && info.state == BatteryState::Absent {
+        BatteryState::Ok
+    } else {
+        info.state
+    };
     DeviceStatus {
         id: dev.id.clone(),
         label: dev.label.clone(),
         vid: dev.vid.clone(),
         pid: dev.pid.clone(),
-        state: info.state,
+        state,
         level: info.level,
-        charging: info.charging,
-        link: dev.link.clone(),
+        // 有线已插上时即使无线接收器休眠/静默，也视为正在充电。
+        charging: info.charging || wired,
+        link,
         color: dev.color.clone(),
         colors: dev.colors.clone(),
         profile,

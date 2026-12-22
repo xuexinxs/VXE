@@ -923,7 +923,12 @@ pub fn normalize_device(dev: &Value, index: usize, used: &mut HashSet<String>) -
         ("label", id.clone()),
         ("vid", String::new()),
         ("pid", String::new()),
+        ("wired_vid", String::new()),
         ("wired_pid", String::new()),
+        ("wired_match", String::new()),
+        ("wireless_vid", String::new()),
+        ("wireless_pid", String::new()),
+        ("bt_match", String::new()),
         ("profile", String::new()),
         ("bt_addr", String::new()),
     ] {
