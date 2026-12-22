@@ -770,6 +770,9 @@ fn main() {
                 let prewarming = Rc::new(Cell::new(false));
                 let mut last_theme_check = Instant::now() - Duration::from_secs(5);
                 let mut last_periodic = Instant::now();
+                let mut pending_device_refresh: Option<Instant> = None;
+                // USB 拔除后无线/蓝牙链路需要一点时间恢复，再补扫一次设备状态。
+                let mut pending_followup_rescan: Option<Instant> = None;
                 let mut scheduled_interval =
                     cx.update(|cx| refresh_state.read(cx).store.refresh_seconds());
                 'main_loop: loop {
@@ -1501,7 +1504,44 @@ fn main() {
                         last_periodic = Instant::now();
                     }
                     let busy = cx.update(|cx| refresh_state.read(cx).refreshing);
-                    if !busy && last_periodic.elapsed() >= Duration::from_secs(interval.max(1)) {
+                    let mut started_refresh = false;
+                    // USB 拔插：等设备枚举稳定 300ms 后再刷新；上一轮还在读取则继续挂起。
+                    if let Some(at) = pending_device_refresh
+                        && at.elapsed() >= Duration::from_millis(300)
+                        && !busy
+                    {
+                        pending_device_refresh = None;
+                        vxe_win::hid::clear_read_throttle();
+                        cx.update(|cx| {
+                            refresh_state.update(cx, |app, cx| {
+                                app.begin_refresh();
+                                cx.notify();
+                            });
+                        });
+                        last_periodic = Instant::now();
+                        started_refresh = true;
+                    }
+                    // USB 拔除后的补扫：重新枚举耳机蓝牙连接与鼠标无线状态。
+                    if !started_refresh
+                        && let Some(at) = pending_followup_rescan
+                        && Instant::now() >= at
+                        && !busy
+                    {
+                        pending_followup_rescan = None;
+                        vxe_win::hid::clear_read_throttle();
+                        cx.update(|cx| {
+                            refresh_state.update(cx, |app, cx| {
+                                app.begin_refresh();
+                                cx.notify();
+                            });
+                        });
+                        last_periodic = Instant::now();
+                        started_refresh = true;
+                    }
+                    if !busy
+                        && !started_refresh
+                        && last_periodic.elapsed() >= Duration::from_secs(interval.max(1))
+                    {
                         cx.update(|cx| {
                             refresh_state.update(cx, |app, cx| {
                                 app.begin_refresh();
@@ -1591,6 +1631,12 @@ fn main() {
                                     });
                                     show_surface(cx, &shell, &refresh_state, SurfaceId::Menu, 1)
                                         .await;
+                                }
+                                vxe_win::tray::TrayEvent::DeviceChanged => {
+                                    pending_device_refresh = Some(Instant::now());
+                                    // 插拔后无线/蓝牙链路恢复需要一点时间，再补扫一次。
+                                    pending_followup_rescan =
+                                        Some(Instant::now() + Duration::from_millis(2000));
                                 }
                             }
                         }
