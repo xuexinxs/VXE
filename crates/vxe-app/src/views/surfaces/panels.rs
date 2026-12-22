@@ -45,14 +45,14 @@ use crate::views::main::gradient_bg;
 use crate::views::minimal_style::{band_color, device_icon_of, is_low, pal, status_visual, Pal};
 use crate::views::window_motion;
 
-pub const POPUP_MAX_ROWS: usize = 3;
+pub const POPUP_MAX_ROWS: usize = 4;
 pub const TOOLTIP_MAX_ROWS: usize = 6;
 
 const POPUP_RADIUS: f32 = 20.0;
 const POPUP_PAD_X: f32 = 18.0;
-const POPUP_HEADER_H: f32 = 49.5;
-const POPUP_HERO_H: f32 = 102.0;
-const POPUP_SECTION_H: f32 = 25.5;
+const POPUP_HEADER_H: f32 = 44.0;
+const POPUP_HERO_H: f32 = 68.0;
+const POPUP_SECTION_H: f32 = 20.0;
 const POPUP_ROW_H: f32 = 54.0;
 const POPUP_ROW_GAP: f32 = 6.0;
 const POPUP_EMPTY_H: f32 = 72.0;
@@ -522,8 +522,8 @@ fn minimal_preview_card(
     div()
         .relative()
         .size_full()
-        .p(px(metrics.s(16.0)))
-        .pb(px(metrics.s(14.0)))
+        .p(px(metrics.s(12.0)))
+        .pb(px(metrics.s(10.0)))
         .rounded(px(metrics.s(14.0)))
         .bg(pal.surface)
         .border_1()
@@ -584,8 +584,8 @@ fn minimal_preview_card(
                 .flex()
                 .items_end()
                 .justify_between()
-                .pt(px(metrics.s(10.0)))
-                .pb(px(metrics.s(14.0)))
+                .pt(px(metrics.s(6.0)))
+                .pb(px(metrics.s(8.0)))
                 .border_b_1()
                 .border_color(pal.line)
                 .child(
@@ -601,13 +601,13 @@ fn minimal_preview_card(
                         ))
                         .child(
                             div()
-                                .mt(px(metrics.s(6.0)))
+                                .mt(px(metrics.s(3.0)))
                                 .flex()
                                 .items_baseline()
                                 .gap(px(metrics.s(2.0)))
                                 .child(min_num(
                                     format!("{avg}"),
-                                    36.0,
+                                    32.0,
                                     FontWeight::BOLD,
                                     pal.ink,
                                     metrics,
@@ -622,7 +622,7 @@ fn minimal_preview_card(
                         )
                         .child(
                             div()
-                                .mt(px(metrics.s(12.0)))
+                                .mt(px(metrics.s(6.0)))
                                 .w(px(metrics.s(168.0)))
                                 .h(px(metrics.s(4.0)))
                                 .rounded(px(metrics.s(2.0)))
@@ -675,8 +675,8 @@ fn minimal_preview_card(
         .child(
             div()
                 .flex_none()
-                .mt(px(metrics.s(14.0)))
-                .mb(px(metrics.s(4.0)))
+                .mt(px(metrics.s(8.0)))
+                .mb(px(metrics.s(2.0)))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1358,14 +1358,14 @@ fn preview_card(
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(12.0)))
+                        .top(px(metrics.s(6.0)))
                         .left_0()
                         .child(txt(
                             "VXE",
                             TextSpec::new(FONT_BODY, 13.5, FontWeight::BOLD).scaled(metrics),
                             ink,
                         ))
-                        .child(div().mt(px(metrics.s(6.0))).child(txt(
+                        .child(div().mt(px(metrics.s(2.0))).child(txt(
                             "无线设备概览",
                             TextSpec::new(FONT_BODY, 9.75, FontWeight::NORMAL).scaled(metrics),
                             ink3,
@@ -1374,7 +1374,7 @@ fn preview_card(
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(8.25)))
+                        .top(px(metrics.s(5.5)))
                         .right_0()
                         .flex()
                         .items_center()
@@ -1423,7 +1423,7 @@ fn preview_card(
                         )),
                 ),
         )
-        // Hero: 102 px, ring at (13.5, 19.5), readout at x 110.25, stats at 217.5.
+        // Hero: 68 px（压缩自 102），ring at (12, 8) 52 px，readout 在 x 78，stats 在 217.5。
         .child(
             div()
                 .relative()
@@ -1433,9 +1433,9 @@ fn preview_card(
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(19.5)))
-                        .left(px(metrics.s(13.5)))
-                        .size(px(metrics.s(81.75)))
+                        .top(px(metrics.s(8.0)))
+                        .left(px(metrics.s(12.0)))
+                        .size(px(metrics.s(52.0)))
                         .child(ring_gauge(
                             &theme,
                             metrics,
@@ -1443,8 +1443,8 @@ fn preview_card(
                             hero_color,
                             track,
                             RingGaugeSpec {
-                                size: 81.75,
-                                thickness: 6.3,
+                                size: 52.0,
+                                thickness: 4.2,
                                 show_text: false,
                                 ..Default::default()
                             },
@@ -1461,7 +1461,7 @@ fn preview_card(
                                     metrics,
                                     tone,
                                     hero_color,
-                                    metrics.s(37.5),
+                                    metrics.s(24.0),
                                     vxe_ui::motion::orb_clock_ms(),
                                 )),
                         ),
@@ -1469,27 +1469,27 @@ fn preview_card(
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(31.5)))
-                        .left(px(metrics.s(110.25)))
+                        .top(px(metrics.s(14.0)))
+                        .left(px(metrics.s(78.0)))
                         .flex()
                         .items_baseline()
-                        .gap(px(metrics.s(3.0)))
+                        .gap(px(metrics.s(2.5)))
                         .child(txt(
                             summary.avg.to_string(),
-                            TextSpec::new(FONT_NUM, 24.0, FontWeight::BOLD).scaled(metrics),
+                            TextSpec::new(FONT_NUM, 22.0, FontWeight::BOLD).scaled(metrics),
                             ink,
                         ))
                         .child(txt(
                             "%",
-                            TextSpec::new(FONT_NUM, 11.25, FontWeight::BOLD).scaled(metrics),
+                            TextSpec::new(FONT_NUM, 10.25, FontWeight::BOLD).scaled(metrics),
                             hero_color,
                         )),
                 )
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(60.0)))
-                        .left(px(metrics.s(110.25)))
+                        .top(px(metrics.s(42.0)))
+                        .left(px(metrics.s(78.0)))
                         .whitespace_nowrap()
                         .child(txt(
                             format!("{} / {} 台设备在线", summary.online, summary.total),
@@ -1500,11 +1500,11 @@ fn preview_card(
                 .child(
                     div()
                         .absolute()
-                        .top(px(metrics.s(39.0)))
+                        .top(px(metrics.s(13.0)))
                         .left(px(metrics.s(217.5)))
                         .flex()
                         .flex_col()
-                        .gap(px(metrics.s(12.0)))
+                        .gap(px(metrics.s(7.0)))
                         .child(hero_stat_row(
                             metrics,
                             online_dot,
@@ -2289,7 +2289,7 @@ mod tests {
 
     #[test]
     fn rows_clamp_per_mode() {
-        assert_eq!(clamp_rows(PanelMode::Preview, 99), 3);
+        assert_eq!(clamp_rows(PanelMode::Preview, 99), 4);
         assert_eq!(clamp_rows(PanelMode::Hover, 0), 1);
         assert_eq!(clamp_rows(PanelMode::Hover, 99), 6);
     }

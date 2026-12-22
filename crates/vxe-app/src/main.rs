@@ -1013,7 +1013,7 @@ fn main() {
                                         let app = refresh_state.read(cx);
                                         let rows = (
                                             displayed_device_count(app, "display_popup")
-                                                .clamp(1, 3),
+                                                .clamp(1, 4),
                                             tooltip_rows(app),
                                         );
                                         shell.refresh_tray_card_sizes(cx, rows.0, rows.1);
@@ -1262,7 +1262,7 @@ fn main() {
                                                 refresh_state.read(cx),
                                                 "display_popup",
                                             )
-                                            .clamp(1, 3),
+                                            .clamp(1, 4),
                                             SurfaceId::Tooltip => {
                                                 tooltip_rows(refresh_state.read(cx))
                                             }
@@ -1312,7 +1312,7 @@ fn main() {
                                             SurfaceId::Popup | SurfaceId::Tooltip => {
                                                 let rows = (
                                                     displayed_device_count(app, "display_popup")
-                                                        .clamp(1, 3),
+                                                        .clamp(1, 4),
                                                     tooltip_rows(app),
                                                 );
                                                 shell.refresh_tray_card_sizes(cx, rows.0, rows.1);

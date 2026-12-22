@@ -15,13 +15,13 @@ pub const ALERT_WIDTH: f64 = 696.0;
 /// 提醒窗设计高（1×）。
 pub const ALERT_HEIGHT: f64 = 160.0;
 
-/// 预览小窗固定部分：头部 49.5 + Hero 102 + 分区 25.5 + 行区 6 底边距
+/// 预览小窗固定部分：头部 44 + Hero 68 + 分区 20 + 行区 6 底边距
 /// + 「还有 N 台」15（条件） + 底栏间距 7.5 + 底栏 33 + 底部留白 12。
-const POPUP_CHROME: f64 = 49.5 + 102.0 + 25.5 + 6.0 + 7.5 + 33.0 + 12.0; // 235.5
+const POPUP_CHROME: f64 = 44.0 + 68.0 + 20.0 + 6.0 + 7.5 + 33.0 + 12.0; // 190.5
 
-/// 预览小窗设计高（1×）。`rows` 是设备行数（最多显示 3 行），`more` 是否加「还有 N 台」行。
+/// 预览小窗设计高（1×）。`rows` 是设备行数（最多显示 4 行），`more` 是否加「还有 N 台」行。
 pub fn popup_design_height(rows: usize, more: bool) -> f64 {
-    let rows = rows.min(3);
+    let rows = rows.min(4);
     let body = if rows == 0 {
         72.0
     } else {
@@ -36,9 +36,9 @@ pub fn popup_height(rows: usize, more: bool, scale: f64) -> f64 {
     popup_design_height(rows, more) * scale
 }
 
-/// 按「设备总数」直接算设计高（内部按 `min(count, 3)` 行 + `count > 3` 的更多行）。
+/// 按「设备总数」直接算设计高（内部按 `min(count, 4)` 行 + `count > 4` 的更多行）。
 pub fn popup_design_height_for_count(count: usize) -> f64 {
-    popup_design_height(count, count > 3)
+    popup_design_height(count, count > 4)
 }
 
 /// 按「设备总数」直接算实际高。
@@ -135,15 +135,15 @@ mod tests {
 
     #[test]
     fn popup_height_table() {
-        // (rows, more, want)：0 行留空态 72，1–3 行 +6 间距；>3 行只显示 3 行 + 15 的「还有 N 台」
+        // (rows, more, want)：0 行留空态 72，1–4 行 +6 间距；>4 行只显示 4 行 + 15 的「还有 N 台」
         let cases = [
-            (0usize, false, 307.5),
-            (1, false, 289.5),
-            (2, false, 349.5),
-            (3, false, 409.5),
-            (4, true, 424.5),
-            (9, true, 424.5),
-            (2, true, 364.5),
+            (0usize, false, 262.5),
+            (1, false, 244.5),
+            (2, false, 304.5),
+            (3, false, 364.5),
+            (4, true, 439.5),
+            (9, true, 439.5),
+            (2, true, 319.5),
         ];
         for (rows, more, want) in cases {
             assert_eq!(
@@ -153,15 +153,15 @@ mod tests {
             );
         }
         // 缩放只乘一次
-        assert_eq!(popup_height(2, false, 1.0), 349.5);
-        assert_eq!(popup_height(2, false, 1.25), 436.875);
-        assert_eq!(popup_height(2, false, 0.5), 174.75);
+        assert_eq!(popup_height(2, false, 1.0), 304.5);
+        assert_eq!(popup_height(2, false, 1.25), 380.625);
+        assert_eq!(popup_height(2, false, 0.5), 152.25);
         assert_eq!(POPUP_WIDTH * 1.25, 431.25);
-        // 按设备总数的便捷入口：3 台正好三行，4 台起加「还有 N 台」
-        assert_eq!(popup_design_height_for_count(0), 307.5);
-        assert_eq!(popup_design_height_for_count(3), 409.5);
+        // 按设备总数的便捷入口：4 台正好四行，5 台起加「还有 N 台」
+        assert_eq!(popup_design_height_for_count(0), 262.5);
+        assert_eq!(popup_design_height_for_count(3), 364.5);
         assert_eq!(popup_design_height_for_count(4), 424.5);
-        assert_eq!(popup_design_height_for_count(12), 424.5);
+        assert_eq!(popup_design_height_for_count(12), 439.5);
         assert_eq!(popup_height_for_count(4, 2.0), 849.0);
     }
 

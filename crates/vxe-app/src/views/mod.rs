@@ -115,7 +115,7 @@ impl PanelCache {
                 .filter(|status| !connected || status.state != BatteryState::Absent)
                 .count()
         };
-        let popup_rows = count("display_popup").clamp(1, 3);
+        let popup_rows = count("display_popup").clamp(1, 4);
         let tip_rows = app
             .statuses
             .iter()
