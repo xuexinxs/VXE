@@ -1578,7 +1578,7 @@ fn reconcile_statuses(
             }
             status.vid = spec.vid.clone();
             status.pid = spec.pid.clone();
-            status.link = spec.link.clone();
+            // 连接方式由刷新线程按实际插线/无线状态实时给出，这里不能用配置默认值覆盖。
             status.profile = spec.profile.clone();
             status.color = spec.color.clone();
             status.colors = spec.colors.clone();

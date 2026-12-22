@@ -143,13 +143,27 @@ pub fn is_charging(status: &DeviceStatus) -> bool {
     status.charging && matches!(status.state, BatteryState::Ok | BatteryState::Sleep)
 }
 
+/// 已连接状态文案：优先写实际连接方式（有线 / 2.4G / 蓝牙）。
+pub fn connection_label(status: &DeviceStatus) -> &'static str {
+    let link = status.link.trim().to_ascii_lowercase();
+    if link.contains("有线") {
+        "有线已连接"
+    } else if link.contains("2.4") {
+        "2.4G已连接"
+    } else if link.contains("蓝牙") {
+        "蓝牙已连接"
+    } else {
+        "无线已连接"
+    }
+}
+
 /// `(dot color, label, charging)` for one device status.
 pub fn status_visual(status: &DeviceStatus, pal: Pal) -> (Hsla, &'static str, bool) {
     let charging = is_charging(status);
     match status.state {
-        BatteryState::Ok if charging => (pal.good, "充电中", true),
-        BatteryState::Ok => (pal.good, "已连接", false),
-        BatteryState::Sleep if charging => (pal.good, "充电中", true),
+        BatteryState::Ok if charging => (pal.good, connection_label(status), true),
+        BatteryState::Ok => (pal.good, connection_label(status), false),
+        BatteryState::Sleep if charging => (pal.good, connection_label(status), true),
         BatteryState::Sleep => (pal.sleep, "休眠", false),
         BatteryState::Absent => (pal.ink3, "未连接", false),
         BatteryState::Error => (pal.low, "读取失败", false),

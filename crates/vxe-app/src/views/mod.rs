@@ -116,7 +116,12 @@ impl PanelCache {
                 .count()
         };
         let popup_rows = count("display_popup").clamp(1, 3);
-        let tip_rows = count("display_tip").clamp(1, 6);
+        let tip_rows = app
+            .statuses
+            .iter()
+            .filter(|status| status.state != BatteryState::Absent)
+            .count()
+            .clamp(1, 6);
         let popup_scale = app.store.popup_scale();
         let tip_scale = app.store.tip_scale();
         let minimal = crate::views::minimal_style::is_minimal(&app.store);

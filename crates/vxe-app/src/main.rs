@@ -1930,9 +1930,13 @@ fn gpu_attached(shell: &SharedShell) -> bool {
         .is_some_and(|shell| shell.gpu_attached())
 }
 
-/// Tooltip row count: display_tip filtered, clamped to the card's 1..=6 rows.
+/// Tooltip row count: 悬停面板始终隐去未连接条目，限制在卡片的 1..=6 行。
 fn tooltip_rows(app: &AppState) -> usize {
-    displayed_device_count(app, "display_tip").clamp(1, 6)
+    app.statuses
+        .iter()
+        .filter(|status| status.state != BatteryState::Absent)
+        .count()
+        .clamp(1, 6)
 }
 
 fn displayed_device_count(app: &AppState, key: &str) -> usize {
