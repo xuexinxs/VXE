@@ -281,17 +281,52 @@ fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<String, Entry>> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+struct WatcherControl {
+    desired: bool,
+    running: bool,
+}
+
+static CONTROL: OnceLock<(Mutex<WatcherControl>, std::sync::Condvar)> = OnceLock::new();
+
+fn control() -> &'static (Mutex<WatcherControl>, std::sync::Condvar) {
+    CONTROL.get_or_init(|| {
+        (
+            Mutex::new(WatcherControl {
+                desired: false,
+                running: false,
+            }),
+            std::sync::Condvar::new(),
+        )
+    })
+}
+
 /// 起一个后台监听线程；重复调用是幂等的。
 ///
 /// 广播是事件驱动的，不适合放进「每次刷新现读」的模型里——所以像 `passive::Hub`
 /// 一样常驻，刷新只读缓存。
 pub fn start() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("ble-adv".to_string())
-            .spawn(|| {
+    let (lock, _) = control();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.desired = true;
+    if state.running {
+        return;
+    }
+    state.running = true;
+    let spawned = std::thread::Builder::new()
+        .name("ble-adv".to_string())
+        .spawn(|| {
+            let (lock, cv) = control();
+            loop {
+                {
+                    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if !state.desired {
+                        state.running = false;
+                        break;
+                    }
+                }
                 let Ok(watcher) = BluetoothLEAdvertisementWatcher::new() else {
+                    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.running = false;
                     return;
                 };
                 // 被动扫描：不发扫描请求，设备不会额外回包。
@@ -305,19 +340,35 @@ pub fn start() {
                         Ok(())
                     },
                 );
-                if watcher.Received(&handler).is_err() {
+                if watcher.Received(&handler).is_err() || watcher.Start().is_err() {
+                    drop(handler);
+                    drop(watcher);
+                    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.running = false;
                     return;
                 }
-                if watcher.Start().is_err() {
-                    return;
+                let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                while state.desired {
+                    state = cv.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
                 }
-                // 线程不能退出，否则 handler 会被释放、监听停掉。
-                loop {
-                    std::thread::sleep(Duration::from_secs(3600));
-                }
-            })
-            .ok();
-    });
+                drop(state);
+                let _ = watcher.Stop();
+                drop(handler);
+                drop(watcher);
+            }
+        })
+        .ok();
+    if spawned.is_none() {
+        state.running = false;
+    }
+}
+
+/// 停止后台监听；阻塞中的监听线程会被唤醒并退出，之后可被 [`start`] 重新拉起。
+pub fn stop() {
+    let (lock, cv) = control();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.desired = false;
+    cv.notify_all();
 }
 
 /// 阻塞等一个 WinRT 异步枚举完成（和 `gatt::block_on` 同款轮询）。

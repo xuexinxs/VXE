@@ -7,6 +7,7 @@ edition.workspace = true
 vxe-core.workspace = true
 windows.workspace = true
 windows-future.workspace = true
+windows-numerics.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 winreg.workspace = true

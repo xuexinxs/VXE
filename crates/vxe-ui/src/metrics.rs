@@ -67,6 +67,7 @@ impl Metrics {
     }
 
     /// Attach the reduced-motion preference.
+    #[cfg(test)]
     pub fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
         self.reduced_motion = reduced_motion;
         self

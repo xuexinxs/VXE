@@ -27,6 +27,7 @@
 use gpui::FontWeight;
 
 use crate::metrics::Metrics;
+#[cfg(test)]
 use crate::tokens::Tokens;
 
 /// Body family (first entry of `--font-body`).
@@ -37,16 +38,20 @@ pub const FONT_NUM: &str = "Segoe UI";
 /// / Segoe UI on machines without it).
 pub const FONT_MONO: &str = "Cascadia Code";
 /// First fallback family.
+#[cfg(test)]
 pub const FONT_FALLBACK: &str = "Segoe UI";
 /// Generic CSS fallback at the end of both stacks.
+#[cfg(test)]
 pub const FONT_SANS_SERIF: &str = "sans-serif";
 
 /// Full `--font-body` stack from the embedded tokens (for GPUI font registration).
+#[cfg(test)]
 pub fn body_font_stack() -> &'static str {
     Tokens::dark().font_body()
 }
 
 /// Full `--font-num` stack from the embedded tokens.
+#[cfg(test)]
 pub fn num_font_stack() -> &'static str {
     Tokens::dark().font_num()
 }
@@ -65,21 +70,28 @@ pub const FS_HINT: f32 = 13.0;
 pub const FS_MICRO: f32 = 12.0;
 
 /// Main-window title size (unchanged from the token).
+#[cfg(test)]
 pub const FS_MAIN_TITLE: f32 = 30.0;
 /// Main-window h2 override (`--fs-h2: 22px`).
+#[cfg(test)]
 pub const FS_MAIN_H2: f32 = 22.0;
 /// Main-window label override (`--fs-label: 20px`).
+#[cfg(test)]
 pub const FS_MAIN_LABEL: f32 = 20.0;
 /// Main-window body override (`--fs-body: 17px`).
+#[cfg(test)]
 pub const FS_MAIN_BODY: f32 = 17.0;
 /// Main-window hint override (`--fs-hint: 15px`).
+#[cfg(test)]
 pub const FS_MAIN_HINT: f32 = 15.0;
 /// Main-window micro override (`--fs-micro: 14px`).
+#[cfg(test)]
 pub const FS_MAIN_MICRO: f32 = 14.0;
 
 /// Logo/wordmark tracking (`VXE`, +0.02em).
 pub const TRACK_LOGO: f32 = 0.02;
 /// Brand-name tracking (`星岚`, −0.03em).
+#[cfg(test)]
 pub const TRACK_BRAND: f32 = -0.03;
 
 /// A text run's family, design size, weight and optional tracking.
@@ -103,6 +115,7 @@ impl TextSpec {
         }
     }
 
+    #[cfg(test)]
     pub fn with_tracking(mut self, tracking_em: f32) -> Self {
         self.tracking_em = tracking_em;
         self
@@ -157,16 +170,19 @@ impl TextSpec {
     }
 
     /// Main-window title (30, 700).
+    #[cfg(test)]
     pub fn main_title() -> Self {
         Self::new(FONT_BODY, FS_MAIN_TITLE, FontWeight::BOLD)
     }
 
     /// Main-window body (17, 400).
+    #[cfg(test)]
     pub fn main_body() -> Self {
         Self::new(FONT_BODY, FS_MAIN_BODY, FontWeight::NORMAL)
     }
 
     /// Main-window micro (14, 400).
+    #[cfg(test)]
     pub fn main_micro() -> Self {
         Self::new(FONT_BODY, FS_MAIN_MICRO, FontWeight::NORMAL)
     }
@@ -177,6 +193,7 @@ impl TextSpec {
 /// The result is still in logical pixels, with a one-device-pixel minimum.
 /// Keep the original size if DPI is nonfinite, below 50%, or the conversion overflows.
 #[must_use]
+#[cfg(test)]
 pub fn snap_font_size_to_device_pixels(logical_px: f32, dpi_scale: f32) -> f32 {
     if !dpi_scale.is_finite() || dpi_scale < 0.5 {
         return logical_px;
@@ -190,6 +207,7 @@ pub fn snap_font_size_to_device_pixels(logical_px: f32, dpi_scale: f32) -> f32 {
 
 /// CSS weight → GPUI weight. Follows `TEXT-SPEC.md`: 700 → Bold, 800/900 → ExtraBold
 /// (Microsoft YaHei collapses 600/800 to its Bold face).
+#[cfg(test)]
 pub fn css_weight(css: f32) -> FontWeight {
     let rounded = ((css / 100.0).round() * 100.0) as u16;
     match rounded {
@@ -248,6 +266,7 @@ impl TrackedText {
     }
 
     /// Extra advance beyond the glyphs' natural widths: `(n − 1) × tracking × size`.
+    #[cfg(test)]
     pub fn extra_tracking_advance(&self) -> f32 {
         let count = self.glyph_count();
         if count <= 1 {

@@ -119,6 +119,7 @@ pub struct Tokens {
     theme: ThemeId,
     values: HashMap<&'static str, TokenValue>,
     raw: HashMap<&'static str, String>,
+    #[cfg(test)]
     declarations: usize,
 }
 
@@ -136,6 +137,7 @@ impl Tokens {
     }
 
     /// Tokens for a theme id.
+    #[cfg(test)]
     pub fn for_theme(theme: ThemeId) -> &'static Tokens {
         if theme.is_light() {
             Self::light()
@@ -180,11 +182,13 @@ impl Tokens {
 
     /// Number of custom properties declared in this theme's own block
     /// (`.theme-light` = 101 overrides, `:root` = 163 declarations).
+    #[cfg(test)]
     pub fn declaration_count(&self) -> usize {
         self.declarations
     }
 
     /// Number of tokens still stored as [`TokenValue::Raw`] (gradients/shadows in 4a).
+    #[cfg(test)]
     pub fn raw_count(&self) -> usize {
         self.values.values().filter(|value| value.is_raw()).count()
     }
@@ -249,11 +253,13 @@ impl Tokens {
     }
 
     /// First family in a font list (`"Microsoft YaHei"` for `--font-body`).
+    #[cfg(test)]
     pub fn font_primary(&self, name: &str) -> &str {
         first_font_family(self.font(name)).unwrap_or("")
     }
 
     /// Second family in a font list (`"Segoe UI"` for `--font-body`).
+    #[cfg(test)]
     pub fn font_fallback(&self, name: &str) -> Option<&str> {
         font_families(self.font(name)).nth(1)
     }
@@ -320,6 +326,7 @@ impl Tokens {
     }
 
     /// Window overlay gradient (Raw CSS).
+    #[cfg(test)]
     pub fn win_bg(&self) -> &str {
         self.raw("win-bg").unwrap_or("")
     }
@@ -328,6 +335,7 @@ impl Tokens {
         self.color("window-stroke")
     }
 
+    #[cfg(test)]
     pub fn r_window(&self) -> f32 {
         self.length("r-window")
     }
@@ -336,6 +344,7 @@ impl Tokens {
         self.length("r-panel")
     }
 
+    #[cfg(test)]
     pub fn r_card(&self) -> f32 {
         self.length("r-card")
     }
@@ -364,26 +373,32 @@ impl Tokens {
         self.duration("speed")
     }
 
+    #[cfg(test)]
     pub fn dur_fast(&self) -> f32 {
         self.duration("dur-fast")
     }
 
+    #[cfg(test)]
     pub fn dur_base(&self) -> f32 {
         self.duration("dur-base")
     }
 
+    #[cfg(test)]
     pub fn dur_enter(&self) -> f32 {
         self.duration("dur-enter")
     }
 
+    #[cfg(test)]
     pub fn dur_exit(&self) -> f32 {
         self.duration("dur-exit")
     }
 
+    #[cfg(test)]
     pub fn dur_page_enter(&self) -> f32 {
         self.duration("dur-page-enter")
     }
 
+    #[cfg(test)]
     pub fn dur_page_exit(&self) -> f32 {
         self.duration("dur-page-exit")
     }
@@ -392,6 +407,7 @@ impl Tokens {
         self.easing("ease")
     }
 
+    #[cfg(test)]
     pub fn ease_out(&self) -> [f32; 4] {
         self.easing("ease-out")
     }
@@ -435,6 +451,7 @@ fn build(theme: ThemeId) -> Tokens {
         theme,
         values,
         raw: resolved,
+        #[cfg(test)]
         declarations: if theme.is_light() {
             own_declarations.len()
         } else {
@@ -463,12 +480,12 @@ fn build_minimal(theme: ThemeId) -> Tokens {
     for (&name, text) in &resolved {
         values.insert(name, parse_value(text));
     }
-    let declarations = cascade.len();
     Tokens {
         theme,
         values,
         raw: resolved,
-        declarations,
+        #[cfg(test)]
+        declarations: cascade.len(),
     }
 }
 
@@ -1079,11 +1096,13 @@ pub(crate) fn split_top_level(text: &str, delimiter: char) -> Vec<&str> {
     parts
 }
 
+#[cfg(test)]
 fn font_families(text: &str) -> impl Iterator<Item = &str> {
     text.split(',')
         .map(|family| family.trim().trim_matches('"').trim_matches('\'').trim())
 }
 
+#[cfg(test)]
 fn first_font_family(text: &str) -> Option<&str> {
     font_families(text).find(|family| !family.is_empty())
 }

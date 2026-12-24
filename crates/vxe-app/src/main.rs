@@ -334,6 +334,14 @@ fn main() {
         }
     };
 
+    let (taskbar_handle, taskbar_rx) = match vxe_win::taskbar::start() {
+        Ok((handle, rx)) => (Some(handle), Some(rx)),
+        Err(error) => {
+            eprintln!("[main] taskbar effect unavailable: {error}");
+            (None, None)
+        }
+    };
+
     let shell: SharedShell = Rc::new(RefCell::new(None));
     let shell_for_run = shell.clone();
     let instance_for_run = instance.clone();
@@ -465,7 +473,8 @@ fn main() {
                         .to_owned()
                 })
             });
-            let mut app_shell = Shell::new(tray_handle, state.clone(), start_windowed);
+            let mut app_shell =
+                Shell::new(tray_handle, taskbar_handle, state.clone(), start_windowed);
             if let Some(name) = startup_hotkey
                 && !app_shell.rebind_hotkey(&name)
             {
@@ -680,7 +689,7 @@ fn main() {
                         let hwnd = shell
                             .borrow()
                             .as_ref()
-                            .and_then(Shell::main_surface)
+                            .and_then(|s| s.surface_handle(SurfaceId::Main))
                             .map(|(hwnd, _)| hwnd)?;
                         let ui_scale = state.read(cx).ui_scale();
                         services::theme_reveal::debug_header_origin(hwnd, ui_scale)
@@ -740,7 +749,8 @@ fn main() {
             let refresh_state = state_for_loop.clone();
             let instance = instance_for_run.clone();
             cx.spawn(async move |cx| {
-                // Repairs the Run entry if the exe moved since autostart was enabled.
+                // Repairs the Run entry if the exe moved since autostart was enabled;
+                // always migrates the legacy Run value on release startup.
                 if !cfg!(debug_assertions) {
                     let enabled = cx.update(|cx| {
                         refresh_state
@@ -750,16 +760,17 @@ fn main() {
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false)
                     });
-                    if enabled
-                        && let Err(error) = std::env::current_exe()
-                            .and_then(|exe| vxe_win::autostart::sync(true, &exe))
+                    match std::env::current_exe()
+                        .and_then(|exe| vxe_win::autostart::migrate(enabled, &exe))
                     {
-                        cx.update(|cx| {
+                        Ok(()) => {}
+                        Err(error) if enabled => cx.update(|cx| {
                             refresh_state.update(cx, |app, cx| {
                                 app.autostart_error = Some(format!("开机启动注册失败：{error}"));
                                 cx.notify();
                             })
-                        });
+                        }),
+                        Err(error) => println!("[main] autostart legacy cleanup failed: {error}"),
                     }
                 }
                 let mut last_left = Instant::now() - Duration::from_secs(1);
@@ -770,6 +781,9 @@ fn main() {
                 let prewarming = Rc::new(Cell::new(false));
                 let mut last_theme_check = Instant::now() - Duration::from_secs(5);
                 let mut last_periodic = Instant::now();
+                let mut pending_device_refresh: Option<Instant> = None;
+                // USB 拔除后无线/蓝牙链路需要一点时间恢复，再补扫一次设备状态。
+                let mut pending_followup_rescan: Option<Instant> = None;
                 let mut scheduled_interval =
                     cx.update(|cx| refresh_state.read(cx).store.refresh_seconds());
                 'main_loop: loop {
@@ -807,8 +821,10 @@ fn main() {
                                     // Capture + spawn the overlay (fast, synchronous) and
                                     // kick off the target-theme texture pre-bake.
                                     let prepared = cx.update(|app| {
-                                        let Some((hwnd, true)) =
-                                            shell.borrow().as_ref().and_then(Shell::main_surface)
+                                        let Some((hwnd, true)) = shell
+                                            .borrow()
+                                            .as_ref()
+                                            .and_then(|s| s.surface_handle(SurfaceId::Main))
                                         else {
                                             return None;
                                         };
@@ -1011,11 +1027,7 @@ fn main() {
                                             shell.relayout_surface(cx, id);
                                         }
                                         let app = refresh_state.read(cx);
-                                        let rows = (
-                                            displayed_device_count(app, "display_popup")
-                                                .clamp(1, 3),
-                                            tooltip_rows(app),
-                                        );
+                                        let rows = (app.statuses.len().clamp(1, 4), tooltip_rows(app));
                                         shell.refresh_tray_card_sizes(cx, rows.0, rows.1);
                                     }
                                     result
@@ -1258,11 +1270,9 @@ fn main() {
                                     });
                                     if let Some(shell) = shell.borrow_mut().as_mut() {
                                         let rows = match id {
-                                            SurfaceId::Popup => displayed_device_count(
-                                                refresh_state.read(cx),
-                                                "display_popup",
-                                            )
-                                            .clamp(1, 3),
+                                            SurfaceId::Popup => {
+                                                refresh_state.read(cx).statuses.len().clamp(1, 4)
+                                            }
                                             SurfaceId::Tooltip => {
                                                 tooltip_rows(refresh_state.read(cx))
                                             }
@@ -1311,8 +1321,7 @@ fn main() {
                                         match id {
                                             SurfaceId::Popup | SurfaceId::Tooltip => {
                                                 let rows = (
-                                                    displayed_device_count(app, "display_popup")
-                                                        .clamp(1, 3),
+                                                    app.statuses.len().clamp(1, 4),
                                                     tooltip_rows(app),
                                                 );
                                                 shell.refresh_tray_card_sizes(cx, rows.0, rows.1);
@@ -1406,7 +1415,12 @@ fn main() {
                                 });
                             }
                             state::AppAction::Quit => {
-                                cx.update(|cx| cx.quit());
+                                cx.update(|cx| {
+                                    if let Some(shell) = shell.borrow_mut().as_mut() {
+                                        shell.shutdown_taskbar();
+                                    }
+                                    cx.quit();
+                                });
                                 break 'main_loop;
                             }
                             state::AppAction::RefreshNow => {
@@ -1501,7 +1515,44 @@ fn main() {
                         last_periodic = Instant::now();
                     }
                     let busy = cx.update(|cx| refresh_state.read(cx).refreshing);
-                    if !busy && last_periodic.elapsed() >= Duration::from_secs(interval.max(1)) {
+                    let mut started_refresh = false;
+                    // USB 拔插：等设备枚举稳定 300ms 后再刷新；上一轮还在读取则继续挂起。
+                    if let Some(at) = pending_device_refresh
+                        && at.elapsed() >= Duration::from_millis(300)
+                        && !busy
+                    {
+                        pending_device_refresh = None;
+                        vxe_win::hid::clear_read_throttle();
+                        cx.update(|cx| {
+                            refresh_state.update(cx, |app, cx| {
+                                app.begin_refresh();
+                                cx.notify();
+                            });
+                        });
+                        last_periodic = Instant::now();
+                        started_refresh = true;
+                    }
+                    // USB 拔除后的补扫：重新枚举耳机蓝牙连接与鼠标无线状态。
+                    if !started_refresh
+                        && let Some(at) = pending_followup_rescan
+                        && Instant::now() >= at
+                        && !busy
+                    {
+                        pending_followup_rescan = None;
+                        vxe_win::hid::clear_read_throttle();
+                        cx.update(|cx| {
+                            refresh_state.update(cx, |app, cx| {
+                                app.begin_refresh();
+                                cx.notify();
+                            });
+                        });
+                        last_periodic = Instant::now();
+                        started_refresh = true;
+                    }
+                    if !busy
+                        && !started_refresh
+                        && last_periodic.elapsed() >= Duration::from_secs(interval.max(1))
+                    {
                         cx.update(|cx| {
                             refresh_state.update(cx, |app, cx| {
                                 app.begin_refresh();
@@ -1520,48 +1571,7 @@ fn main() {
                                     }
                                     last_left = Instant::now();
                                     popup_blur = PopupBlur::default();
-                                    let rows = cx.update(|cx| {
-                                        refresh_state.update(cx, |app, cx| {
-                                            if matches!(
-                                                app.scale_preview,
-                                                Some(SurfaceId::Popup | SurfaceId::Tooltip)
-                                            ) {
-                                                app.scale_preview = None;
-                                                cx.notify();
-                                            }
-                                        });
-                                        if let Some(shell) = shell.borrow_mut().as_mut() {
-                                            shell.hide(SurfaceId::Tooltip);
-                                            shell.hide(SurfaceId::Menu);
-                                        }
-                                        let app = refresh_state.read(cx);
-                                        let connected = app
-                                            .store
-                                            .get("display_popup")
-                                            .and_then(serde_json::Value::as_str)
-                                            == Some("connected");
-                                        app.statuses
-                                            .iter()
-                                            .filter(|status| {
-                                                !connected || status.state != BatteryState::Absent
-                                            })
-                                            .count()
-                                    });
-                                    show_surface(
-                                        cx,
-                                        &shell,
-                                        &refresh_state,
-                                        SurfaceId::Popup,
-                                        rows,
-                                    )
-                                    .await;
-                                    cx.update(|cx| {
-                                        refresh_state.update(cx, |app, cx| {
-                                            if app.begin_refresh() {
-                                                cx.notify();
-                                            }
-                                        })
-                                    });
+                                    open_tray_popup(cx, &shell, &refresh_state).await;
                                 }
                                 vxe_win::tray::TrayEvent::HoverEnter => {
                                     tray_hovered = true;
@@ -1583,14 +1593,37 @@ fn main() {
                                     }
                                 }
                                 vxe_win::tray::TrayEvent::RightClick => {
-                                    cx.update(|_| {
-                                        if let Some(shell) = shell.borrow_mut().as_mut() {
-                                            shell.hide(SurfaceId::Tooltip);
-                                            shell.hide(SurfaceId::Popup);
-                                        }
+                                    open_tray_menu(cx, &shell, &refresh_state).await;
+                                }
+                                vxe_win::tray::TrayEvent::DeviceChanged => {
+                                    pending_device_refresh = Some(Instant::now());
+                                    // 插拔后无线/蓝牙链路恢复需要一点时间，再补扫一次。
+                                    pending_followup_rescan =
+                                        Some(Instant::now() + Duration::from_millis(2000));
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(rx) = &taskbar_rx {
+                        while let Ok(event) = rx.try_recv() {
+                            match event {
+                                // 左键只用于拖动，短按无内容；右键与托盘图标右键一致：打开托盘菜单。
+                                vxe_win::taskbar::TaskbarEvent::RightClick => {
+                                    open_tray_menu(cx, &shell, &refresh_state).await;
+                                }
+                                vxe_win::taskbar::TaskbarEvent::Dragged { offset } => {
+                                    cx.update(|cx| {
+                                        refresh_state.update(cx, |app, cx| {
+                                            if let Err(error) = app
+                                                .store
+                                                .set("taskbar_offset", serde_json::json!(offset))
+                                            {
+                                                eprintln!("[settings] taskbar_offset: {error}");
+                                            }
+                                            cx.notify();
+                                        });
                                     });
-                                    show_surface(cx, &shell, &refresh_state, SurfaceId::Menu, 1)
-                                        .await;
                                 }
                             }
                         }
@@ -1713,11 +1746,9 @@ fn main() {
                         if let Some(shell) = shell.borrow_mut().as_mut() {
                             let app = refresh_state.read(cx);
                             shell.refresh_tray(app);
+                            shell.refresh_taskbar_effect(app);
                             if refreshed {
-                                let rows = (
-                                    displayed_device_count(app, "display_popup"),
-                                    tooltip_rows(app),
-                                );
+                                let rows = (app.statuses.len(), tooltip_rows(app));
                                 shell.refresh_tray_card_sizes(cx, rows.0, rows.1);
                             }
                         }
@@ -1737,7 +1768,7 @@ fn main() {
                                     .update(|cx| {
                                         let app = refresh_state.read(cx);
                                         (
-                                            AlertMode::parse(app.store.alert_mode()),
+                                            AlertMode::from_store(&app.store),
                                             app.store.alert_sound(),
                                             app.store.alert_sound_file(),
                                             app.store.tray_blink_seconds() as u32,
@@ -1832,6 +1863,7 @@ fn main() {
                     cx.update(|cx| {
                         if let Some(shell) = shell.borrow_mut().as_mut() {
                             shell.poll_resize(cx);
+                            shell.sync_diag_fit(cx);
                         }
                     });
 
@@ -1930,17 +1962,13 @@ fn gpu_attached(shell: &SharedShell) -> bool {
         .is_some_and(|shell| shell.gpu_attached())
 }
 
-/// Tooltip row count: display_tip filtered, clamped to the card's 1..=6 rows.
+/// Tooltip row count: 悬停面板始终隐去未连接条目，限制在卡片的 1..=6 行。
 fn tooltip_rows(app: &AppState) -> usize {
-    displayed_device_count(app, "display_tip").clamp(1, 6)
-}
-
-fn displayed_device_count(app: &AppState, key: &str) -> usize {
-    let connected = app.store.get(key).and_then(|value| value.as_str()) == Some("connected");
     app.statuses
         .iter()
-        .filter(|status| !connected || status.state != BatteryState::Absent)
+        .filter(|status| status.state != BatteryState::Absent)
         .count()
+        .clamp(1, 6)
 }
 
 fn tray_hover_target(shell: &Shell, tray_hovered: bool) -> Option<(i32, i32, i32, i32)> {
@@ -2004,16 +2032,25 @@ fn hide_with_motion(
             let borrowed = shell.borrow();
             borrowed.as_ref().and_then(|s| s.flight(cx, id, true))
         };
-        // 收回目标必须真实可见：主窗可见、未最小化，且触发点中心的最上层窗口仍是主窗。
-        // 否则不画 capsule/landing，改走 fade_from + window_leave 的原地淡出。
+        // 收回目标按触发点所属窗口判定（主窗或添加窗）：目标窗可见、未最小化，
+        // 且触发点中心的最上层窗口仍是正在关闭的面板（或目标窗本身）才回飞；否则原地淡出。
+        let target_surface = cx
+            .try_global::<crate::fluid::Triggers>()
+            .and_then(|triggers| {
+                triggers
+                    .active
+                    .get(&id)
+                    .map(|key| crate::fluid::trigger_surface(key))
+            })
+            .unwrap_or(SurfaceId::Main);
         let flight = candidate.filter(|f| {
             if !crate::fluid::panel(id) {
                 return true;
             }
-            let Some((main_hwnd, main_visible)) = shell
+            let Some((target_hwnd, target_visible)) = shell
                 .borrow()
                 .as_ref()
-                .and_then(|s| s.main_surface())
+                .and_then(|s| s.surface_handle(target_surface))
             else {
                 return false;
             };
@@ -2021,16 +2058,38 @@ fn hide_with_motion(
                 (f.source[0] + f.source[2] * 0.5).round() as i32,
                 (f.source[1] + f.source[3] * 0.5).round() as i32,
             );
-            // 设备库会盖满主窗，但它是从主窗胶囊展开的，关闭时按「添加设备」同样回飞。
+            // 设备库会盖满来源窗，但它是从来源窗胶囊展开的，关闭时按「添加设备」同样回飞。
             if id == SurfaceId::Library {
-                vxe_win::hwnd::closing_target_visible_covered(main_hwnd, f.hwnd, main_visible, point)
+                let covered = vxe_win::hwnd::closing_target_visible_covered(
+                    target_hwnd,
+                    f.hwnd,
+                    target_visible,
+                    point,
+                );
+                covered
+                    || (target_surface == SurfaceId::Add
+                        && vxe_win::hwnd::closing_target_visible_owned(
+                            target_hwnd,
+                            f.hwnd,
+                            target_visible,
+                            point,
+                        ))
             } else {
-                vxe_win::hwnd::closing_target_visible_owned(main_hwnd, f.hwnd, main_visible, point)
+                vxe_win::hwnd::closing_target_visible_owned(
+                    target_hwnd,
+                    f.hwnd,
+                    target_visible,
+                    point,
+                )
             }
         });
         let handle = shell.borrow().as_ref().and_then(|s| s.motion_window(id));
         let landing = flight.and_then(|f| {
-            let (hwnd, true) = shell.borrow().as_ref()?.main_surface()? else {
+            let (hwnd, true) = shell
+                .borrow()
+                .as_ref()?
+                .surface_handle(target_surface)?
+            else {
                 return None;
             };
             services::theme_reveal::landing_backdrop(hwnd, f.source)
@@ -2107,9 +2166,13 @@ fn hide_with_motion(
             });
         }
         start_motion_ticker(cx, state);
-        Some((generation, state.read(cx).window_motion[&id].duration_ms()))
+        Some((
+            generation,
+            state.read(cx).window_motion[&id].duration_ms(),
+            target_surface,
+        ))
     });
-    let Some((generation, ms)) = generation else {
+    let Some((generation, ms, target_surface)) = generation else {
         return;
     };
     let shell = shell.clone();
@@ -2126,33 +2189,39 @@ fn hide_with_motion(
             {
                 return false;
             }
-            let main = shell
-                .borrow()
-                .as_ref()
-                .and_then(|s| s.motion_window(SurfaceId::Main));
-            let Some(main) = main else { return false };
+            let source_window = {
+                let borrowed = shell.borrow();
+                let shell_ref = borrowed.as_ref();
+                shell_ref
+                    .and_then(|s| s.motion_window(target_surface))
+                    .or_else(|| shell_ref.and_then(|s| s.motion_window(SurfaceId::Main)))
+            };
+            let Some(source_window) = source_window else {
+                return false;
+            };
             let shell = shell.clone();
             let state = state.clone();
-            main.update(cx, |_, window, _| {
-                window.on_next_frame(move |window, cx| {
-                    let app = state.read(cx);
-                    if app.motion_freeze.is_some() || !app.is_current_motion(id, generation) {
-                        return;
-                    }
-                    cx.default_global::<fluid::Triggers>().release(id);
+            source_window
+                .update(cx, |_, window, _| {
+                    window.on_next_frame(move |window, cx| {
+                        let app = state.read(cx);
+                        if app.motion_freeze.is_some() || !app.is_current_motion(id, generation) {
+                            return;
+                        }
+                        cx.default_global::<fluid::Triggers>().release(id);
+                        window.refresh();
+                        // GPUI presents the dirty window before the next foreground task runs.
+                        cx.spawn(async move |cx| {
+                            cx.update(|cx| finish_leave(cx, &shell, &state, id, generation));
+                        })
+                        .detach();
+                    });
                     window.refresh();
-                    // GPUI presents the dirty window before the next foreground task runs.
-                    cx.spawn(async move |cx| {
-                        cx.update(|cx| finish_leave(cx, &shell, &state, id, generation));
-                    })
-                    .detach();
-                });
-                window.refresh();
-            })
-            .is_ok()
+                })
+                .is_ok()
         });
         if queued {
-            // A minimized or closed main window may never get the requested frame.
+            // A minimized or closed source window may never get the requested frame.
             cx.background_executor()
                 .timer(Duration::from_millis(150))
                 .await;
@@ -2216,6 +2285,46 @@ async fn attach_windowing(cx: &mut AsyncApp, shell: &SharedShell) -> bool {
         }
     }
     true
+}
+
+/// 托盘左键：隐藏 Tooltip/Menu 后打开设备弹层并触发刷新。
+async fn open_tray_popup(cx: &mut AsyncApp, shell: &SharedShell, state: &Entity<AppState>) {
+    let rows = cx.update(|cx| {
+        state.update(cx, |app, cx| {
+            if matches!(
+                app.scale_preview,
+                Some(SurfaceId::Popup | SurfaceId::Tooltip)
+            ) {
+                app.scale_preview = None;
+                cx.notify();
+            }
+        });
+        if let Some(shell) = shell.borrow_mut().as_mut() {
+            shell.hide(SurfaceId::Tooltip);
+            shell.hide(SurfaceId::Menu);
+        }
+        let app = state.read(cx);
+        app.statuses.len()
+    });
+    show_surface(cx, shell, state, SurfaceId::Popup, rows).await;
+    cx.update(|cx| {
+        state.update(cx, |app, cx| {
+            if app.begin_refresh() {
+                cx.notify();
+            }
+        })
+    });
+}
+
+/// 托盘右键 / 任务栏效果右键：隐藏 Tooltip/Popup 后打开托盘菜单。
+async fn open_tray_menu(cx: &mut AsyncApp, shell: &SharedShell, state: &Entity<AppState>) {
+    cx.update(|_| {
+        if let Some(shell) = shell.borrow_mut().as_mut() {
+            shell.hide(SurfaceId::Tooltip);
+            shell.hide(SurfaceId::Popup);
+        }
+    });
+    show_surface(cx, shell, state, SurfaceId::Menu, 1).await;
 }
 
 async fn show_surface(

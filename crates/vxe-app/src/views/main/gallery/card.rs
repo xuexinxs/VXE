@@ -92,7 +92,7 @@ pub(super) fn compose(
     let show_link = saved.is_none_or(|a| a.link);
     let mut face = Face::new(d, dark);
     let wm = ink(Rgba([18, 39, 72, 18]), tokens.color("pcard-wm"));
-    if let Some(mask) = glyphs(watermark, 33.0, 800, 229.0, d) {
+    if let Some(mask) = glyphs(watermark, 33.0, 800, 229.0, d, false) {
         let rotated = imageops::rotate90(&mask);
         face.mask(
             &rotated,
@@ -112,7 +112,7 @@ pub(super) fn compose(
     let brand = saved.map_or(fields.brand.as_str(), |a| a.brand.as_str());
     let model = saved.map_or(fields.model.as_str(), |a| a.name.as_str());
     face.text(brand, (14.0, 25.2), 134.0, 21.0, 750, main);
-    face.text(model, (14.0, 48.1), 134.0, 13.0, 400, main);
+    face.text_ellipsis(model, (14.0, 48.1), 134.0, 13.0, 400, main);
     let outline = ink(Rgba([121, 130, 146, 255]), tokens.ink3());
     face.round_rect([14.0, 66.7, 21.0, 11.0], 3.0, outline, 1.1);
     face.round_rect([35.0, 69.7, 2.0, 5.0], 0.9, outline, 0.0);
@@ -383,7 +383,21 @@ impl Face {
         weight: i32,
         color: Rgba<u8>,
     ) {
-        if let Some(mask) = glyphs(text, size, weight, width, self.d) {
+        if let Some(mask) = glyphs(text, size, weight, width, self.d, false) {
+            self.mask(&mask, pos.0, pos.1, color);
+        }
+    }
+
+    fn text_ellipsis(
+        &mut self,
+        text: &str,
+        pos: (f32, f32),
+        width: f32,
+        size: f32,
+        weight: i32,
+        color: Rgba<u8>,
+    ) {
+        if let Some(mask) = glyphs(text, size, weight, width, self.d, true) {
             self.mask(&mask, pos.0, pos.1, color);
         }
     }
@@ -401,9 +415,30 @@ impl Face {
     }
 }
 
+/// 超宽时按字符边界截断并追加「…」，直到测量宽度不超过上限。
+fn fit_with_ellipsis(
+    text: &str,
+    limit: f32,
+    mut measure: impl FnMut(&str) -> f32,
+) -> String {
+    if measure(text) <= limit {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let mut candidate: String = chars.iter().collect();
+        candidate.push('…');
+        if measure(&candidate) <= limit {
+            return candidate;
+        }
+    }
+    "…".to_owned()
+}
+
 // Like services::vertical_text, rasterise white on black. Keep only coverage:
 // GDI's unused fourth byte is not alpha, and GPUI's BGRA conversion happens later.
-fn glyphs(text: &str, size: f32, weight: i32, width: f32, d: f32) -> Option<GrayImage> {
+fn glyphs(text: &str, size: f32, weight: i32, width: f32, d: f32, ellipsis: bool) -> Option<GrayImage> {
     use windows::Win32::Foundation::{COLORREF, SIZE};
     use windows::Win32::Graphics::Gdi::{
         ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
@@ -445,7 +480,6 @@ fn glyphs(text: &str, size: f32, weight: i32, width: f32, d: f32) -> Option<Gray
     } else {
         w!("Segoe UI")
     };
-    let text: Vec<u16> = text.encode_utf16().take(256).collect();
     let limit = (width * d).round().max(1.0) as u32;
     // SAFETY: font names are static UTF-16 strings. The text and SIZE outlive
     // every call. Run owns the handles until the DIB has been copied and flushed.
@@ -481,6 +515,22 @@ fn glyphs(text: &str, size: f32, weight: i32, width: f32, d: f32) -> Option<Gray
         if weight == 800 {
             SetTextCharacterExtra(dc, -(1.5 * d).round() as i32);
         }
+        let measure = |value: &str| -> f32 {
+            let wide: Vec<u16> = value.encode_utf16().take(256).collect();
+            let mut extent = SIZE::default();
+            // SAFETY: `dc` is the live memory DC with the selected font.
+            if wide.is_empty() || !GetTextExtentPoint32W(dc, &wide, &mut extent).as_bool() {
+                0.0
+            } else {
+                extent.cx as f32
+            }
+        };
+        let display = if ellipsis {
+            fit_with_ellipsis(text, limit as f32, measure)
+        } else {
+            text.to_owned()
+        };
+        let text: Vec<u16> = display.encode_utf16().take(256).collect();
         let mut extent = SIZE::default();
         if !GetTextExtentPoint32W(dc, &text, &mut extent).as_bool()
             || extent.cx <= 0
@@ -566,6 +616,26 @@ mod tests {
             tokens,
             density,
         )
+    }
+
+    #[test]
+    fn fit_with_ellipsis_keeps_short_names_and_truncates_long_ones() {
+        fn measure(value: &str) -> f32 {
+            value.chars().count() as f32 * 10.0
+        }
+        assert_eq!(
+            fit_with_ellipsis("PRO X2 SUPERSTRIKE", 190.0, measure),
+            "PRO X2 SUPERSTRIKE"
+        );
+        assert_eq!(
+            fit_with_ellipsis("PRO X2 SUPERSTRIKE", 120.0, measure),
+            "PRO X2 SUPE…"
+        );
+        assert_eq!(fit_with_ellipsis("鼠标键盘", 30.0, measure), "鼠标…");
+        assert_eq!(fit_with_ellipsis("键盘", 20.0, measure), "键盘");
+        let fitted = fit_with_ellipsis("PRO X SUPERLIGHT 2", 120.0, measure);
+        assert!(fitted.ends_with('…'));
+        assert_eq!(fitted.chars().count(), 12);
     }
 
     #[test]

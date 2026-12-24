@@ -32,7 +32,16 @@ pub struct DeviceSpec {
     pub label: String,
     pub vid: String,
     pub pid: String,
+    /// 有线连接时的 VID；空 = 与 `vid` 相同。
+    pub wired_vid: String,
     pub wired_pid: String,
+    /// 通过设备名称识别有线接入（用于没有固定 VID/PID 的 USB 音频设备）。
+    pub wired_match: String,
+    /// 无线接收器的 VID/PID（用于没有固定 HID 身份的 XInput 等设备识别 2.4G）。
+    pub wireless_vid: String,
+    pub wireless_pid: String,
+    /// 蓝牙连接时匹配的 PnP 设备名称关键词，多个关键词用逗号分隔。
+    pub bt_match: String,
     pub profile: String,
     pub link: String,
     pub bt_addr: String,
@@ -62,14 +71,26 @@ impl DeviceSpec {
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
+        let vid = text("vid");
+        // XInput 只由伪 VID 识别：旧配置里残留或误选的 HID profile 不得把它带回 HID 分支。
+        let profile = if vid.eq_ignore_ascii_case("XINPUT") {
+            "xinput".to_string()
+        } else {
+            text("profile")
+        };
         Self {
             id: if id.is_empty() { key.clone() } else { id },
             key,
             label: text("label"),
-            vid: text("vid"),
+            vid,
             pid: text("pid"),
+            wired_vid: text("wired_vid"),
             wired_pid: text("wired_pid"),
-            profile: text("profile"),
+            wired_match: text("wired_match"),
+            wireless_vid: text("wireless_vid"),
+            wireless_pid: text("wireless_pid"),
+            bt_match: text("bt_match"),
+            profile,
             link: if text("link").is_empty() {
                 "2.4G".to_string()
             } else {
@@ -130,7 +151,9 @@ pub struct ReadResult {
 }
 
 pub fn is_audio(dev: &DeviceSpec) -> bool {
-    dev.profile.eq_ignore_ascii_case(AUDIO_PROFILE_ID) || dev.link == AUDIO_LINK
+    dev.profile.eq_ignore_ascii_case(AUDIO_PROFILE_ID)
+        // 旧配置没有写 profile，只有 link=蓝牙；仍按经典蓝牙音频处理。
+        || (dev.profile.trim().is_empty() && dev.link == AUDIO_LINK)
 }
 
 pub fn describe(result: &ReadResult) -> (bool, String) {
@@ -196,15 +219,80 @@ mod tests {
     }
 
     #[test]
-    fn is_audio_matches_profile_or_link() {
+    fn device_spec_from_json_reads_connection_fields() {
+        // 北通 鲲鹏 40 的连接字段示例：有线 20DD:5127 / 2.4G 20BC:5127 / 蓝牙名称关键词。
+        let spec = DeviceSpec::from_json(&json!({
+            "id": "kp40",
+            "label": "北通 鲲鹏 40 手柄",
+            "vid": "XINPUT",
+            "pid": "0",
+            "link": "手柄",
+            "wired_vid": "20DD",
+            "wired_pid": "5127",
+            "wireless_vid": "20BC",
+            "wireless_pid": "5127",
+            "bt_match": "Xbox Wireless Controller,鲲鹏 40"
+        }));
+        assert_eq!(spec.profile, "xinput");
+        assert_eq!(spec.wired_vid, "20DD");
+        assert_eq!(spec.wired_pid, "5127");
+        assert_eq!(spec.wireless_vid, "20BC");
+        assert_eq!(spec.wireless_pid, "5127");
+        assert_eq!(spec.bt_match, "Xbox Wireless Controller,鲲鹏 40");
+        let l8 = DeviceSpec::from_json(&json!({
+            "id": "l8",
+            "vid": "369B",
+            "pid": "0054",
+            "wired_pid": "0053",
+            "profile": "iton-l8-air",
+            "wired_match": "L8 Air"
+        }));
+        assert_eq!(l8.wired_pid, "0053");
+        assert_eq!(l8.wired_match, "L8 Air");
+        assert!(l8.wired_vid.is_empty());
+    }
+
+    #[test]
+    fn xinput_vid_overrides_stale_hid_profile() {
+        let spec = DeviceSpec::from_json(&json!({
+            "id": "xinput0",
+            "vid": "XINPUT",
+            "pid": "0",
+            "profile": "flydigi-vader4",
+            "link": "手柄"
+        }));
+        assert_eq!(spec.profile, "xinput");
+        let lowercase = DeviceSpec::from_json(&json!({
+            "id": "xinput1",
+            "vid": "xinput",
+            "pid": "1"
+        }));
+        assert_eq!(lowercase.profile, "xinput");
+        let hid = DeviceSpec::from_json(&json!({
+            "vid": "04B4",
+            "pid": "2412",
+            "profile": "flydigi-vader4"
+        }));
+        assert_eq!(hid.profile, "flydigi-vader4");
+    }
+
+    #[test]
+    fn is_audio_matches_audio_profile_or_legacy_link() {
         let mut spec = DeviceSpec::default();
         assert!(!is_audio(&spec));
         spec.profile = "BT-AUDIO".to_string();
         assert!(is_audio(&spec), "协议 id 不区分大小写");
         spec.profile = "vxe-v3-nk".to_string();
         assert!(!is_audio(&spec));
+        // 旧配置：profile 为空且 link=蓝牙 仍按经典蓝牙音频处理。
+        spec.profile.clear();
         spec.link = AUDIO_LINK.to_string();
         assert!(is_audio(&spec));
+        // 专用蓝牙通道 profile 即使 link=蓝牙 也不能被音频表截走。
+        for profile in ["gatt", "bleadv", "rfcomm"] {
+            spec.profile = profile.to_string();
+            assert!(!is_audio(&spec), "{profile} 不应走经典蓝牙音频表");
+        }
     }
 
     #[test]

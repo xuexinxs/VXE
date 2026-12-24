@@ -126,6 +126,8 @@ pub struct DiagTargetView {
     pub link: String,
     pub profile: String,
     pub identity: String,
+    /// 身份一栏的标签：主窗为「实例」，添加设备窗口为「型号」。
+    pub identity_label: &'static str,
 }
 
 pub fn describe_target(spec: &DeviceSpec, label: &str) -> DiagTargetView {
@@ -156,7 +158,20 @@ pub fn describe_target(spec: &DeviceSpec, label: &str) -> DiagTargetView {
         link: spec.link.trim().to_string(),
         profile,
         identity,
+        identity_label: "实例",
     }
+}
+
+/// 添加设备窗口的目标摘要：身份一栏显示所选型号（未入库设备没有配置实例）。
+pub fn describe_add_target(spec: &DeviceSpec, label: &str, model_label: &str) -> DiagTargetView {
+    let mut target = describe_target(spec, label);
+    target.identity_label = "型号";
+    target.identity = if model_label.trim().is_empty() {
+        "未指定".to_string()
+    } else {
+        model_label.trim().to_string()
+    };
+    target
 }
 
 #[derive(Clone, Debug)]
@@ -1587,6 +1602,16 @@ fn model_code_text(snap: &discover::TargetSnapshot) -> String {
     }
 }
 
+fn user_claim_matches(displayed: &str, product: &str, claim: &str) -> bool {
+    let claim = claim.trim().to_lowercase();
+    if claim.is_empty() {
+        return false;
+    }
+    let displayed = displayed.trim().to_lowercase();
+    (!displayed.is_empty() && (displayed.contains(&claim) || claim.contains(&displayed)))
+        || product.trim().to_lowercase().contains(&claim)
+}
+
 fn log_hid_identity(ctx: &Ctx<'_>, spec: &DeviceSpec, snap: &discover::TargetSnapshot) {
     let mut shared = ctx.shared.borrow_mut();
     shared.section("");
@@ -1701,13 +1726,12 @@ fn log_hid_identity(ctx: &Ctx<'_>, spec: &DeviceSpec, snap: &discover::TargetSna
             ctx.req.actual_model.trim().to_string()
         }
     ));
-    let claim = ctx.req.actual_model.trim().to_lowercase();
-    if !claim.is_empty() {
-        let displayed = snap.selected_model_label.trim().to_lowercase();
-        let matches = displayed.is_empty()
-            || displayed.contains(&claim)
-            || claim.contains(&displayed)
-            || snap.product.trim().to_lowercase().contains(&claim);
+    if !ctx.req.actual_model.trim().is_empty() {
+        let matches = user_claim_matches(
+            &snap.selected_model_label,
+            &snap.product,
+            &ctx.req.actual_model,
+        );
         shared.section(&format!(
             "用户声明与显示型号校验: {}",
             if matches {
@@ -2641,7 +2665,7 @@ fn log_system_identity(
             spec.profile.trim()
         },
         if battery::is_audio(spec) {
-            "（is_audio 优先：link=蓝牙/profile=bt-audio → Windows 蓝牙系统属性）"
+            "（is_audio：profile=bt-audio，或旧配置空 profile + link=蓝牙 → Windows 蓝牙系统属性）"
         } else {
             ""
         }
@@ -3237,7 +3261,12 @@ mod tests {
             label: "测试离线串口耳机".to_string(),
             vid: "0000".to_string(),
             pid: "0000".to_string(),
+            wired_vid: String::new(),
             wired_pid: String::new(),
+            wired_match: String::new(),
+            wireless_vid: String::new(),
+            wireless_pid: String::new(),
+            bt_match: String::new(),
             profile: serial::PROFILE_ID.to_string(),
             link: serial::LINK.to_string(),
             bt_addr: String::new(),
@@ -3247,6 +3276,23 @@ mod tests {
             model: String::new(),
             instance: r"\\?\usb#vid_0000&pid_0000#offline-test#{e0d1e0e0-0000-0000-0000-000000000000}".to_string(),
         }
+    }
+
+    #[test]
+    fn user_claim_requires_known_display_or_product_match() {
+        assert!(!user_claim_matches("", "", "飞智黑武士4Pro游戏手柄"));
+        assert!(!user_claim_matches("", "X98", "前行者 EWEADN X98 Pro"));
+        assert!(user_claim_matches(
+            "前行者 EWEADN X98 Pro 键盘",
+            "X98",
+            "前行者 EWEADN X98 Pro"
+        ));
+        assert!(user_claim_matches("", "X98 Pro Receiver", "x98 pro"));
+        assert!(!user_claim_matches(
+            "狼蛛 AULA HERO 68 Air 键盘",
+            "X98",
+            "前行者 EWEADN X98 Pro"
+        ));
     }
 
     #[test]

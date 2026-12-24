@@ -686,6 +686,7 @@ pub fn closing_target_visible_parts(
 /// Whether a closing fluid panel may retract into the main window: the main
 /// window is visible, not minimized, and the trigger point's topmost window is
 /// still the main window (not covered by another app).
+#[cfg(test)]
 pub fn closing_target_visible(main_hwnd: isize, main_visible: bool, point: (i32, i32)) -> bool {
     closing_target_visible_owned(main_hwnd, 0, main_visible, point)
 }
@@ -784,6 +785,7 @@ fn closing_probe_points(main: PixelRect, owner: Option<PixelRect>) -> Vec<(i32, 
     points
 }
 
+#[cfg(test)]
 pub fn ex_style_update(current: u32, bits: u32, on: bool) -> u32 {
     if on { current | bits } else { current & !bits }
 }

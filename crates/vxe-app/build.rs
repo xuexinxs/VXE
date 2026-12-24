@@ -6,6 +6,8 @@ use std::process::Command;
 const ICONS: [(u16, &str); 3] = [(1, "icon.ico"), (2, "app_light.ico"), (3, "app_dark.ico")];
 
 fn main() {
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest dir"));
+    emit_version(&manifest);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -28,7 +30,6 @@ fn main() {
         println!("cargo:rerun-if-env-changed={var}");
     }
 
-    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest dir"));
     let source = manifest.join("../../src/assets/windows-icons");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output dir"));
     let mut script = String::new();
@@ -63,6 +64,40 @@ fn main() {
         "cargo:rustc-link-arg-bin=VXE={}",
         out.join("vxe-icons.res").display()
     );
+}
+
+fn emit_version(manifest: &Path) {
+    let root = manifest.join("../..");
+    for watch in [".git/HEAD", ".git/refs/heads", ".git/refs/tags"] {
+        let path = root.join(watch);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    let tag = Command::new("git")
+        .current_dir(&root)
+        .args(["describe", "--tags", "--abbrev=0"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    println!("cargo:rerun-if-env-changed=VXE_RELEASE_VERSION");
+    let raw = env::var("VXE_RELEASE_VERSION")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or(tag)
+        .unwrap_or_else(|| {
+            env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_owned())
+        });
+    let version = if raw.starts_with('v') || raw.starts_with('V') {
+        raw
+    } else {
+        format!("v{raw}")
+    };
+    println!("cargo:rustc-env=VXE_VERSION={version}");
 }
 
 fn find_rc() -> PathBuf {

@@ -27,7 +27,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use vxe_core::tray_icon::{self, IconStyle};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Devices::HumanInterfaceDevice::GUID_DEVINTERFACE_HID;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_BITFIELDS, BITMAPINFO, BITMAPV5HEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, HGDIOBJ,
@@ -38,9 +39,12 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateIconIndirect, DefWindowProcW, DestroyIcon, DestroyWindow,
-    HICON, ICONINFO, KillTimer, MSGFLT_ALLOW, PostMessageW, PostQuitMessage,
-    RegisterWindowMessageW, SetTimer, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_TIMER,
+    ChangeWindowMessageFilterEx, CreateIconIndirect, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
+    DBT_DEVTYP_DEVICEINTERFACE, DEVICE_NOTIFY_WINDOW_HANDLE, DEV_BROADCAST_DEVICEINTERFACE_W,
+    DEV_BROADCAST_HDR, DefWindowProcW, DestroyIcon, DestroyWindow, HDEVNOTIFY, HICON, ICONINFO,
+    KillTimer, MSGFLT_ALLOW, PostMessageW, PostQuitMessage, RegisterDeviceNotificationW,
+    RegisterWindowMessageW, SetTimer, UnregisterDeviceNotification, WM_APP, WM_CLOSE,
+    WM_CONTEXTMENU, WM_DESTROY, WM_DEVICECHANGE, WM_TIMER,
 };
 use windows::core::{GUID, PCWSTR};
 
@@ -77,6 +81,8 @@ pub enum TrayEvent {
     HoverEnter,
     /// Cursor left the icon / overflow (`NIN_POPUPCLOSE`).
     HoverLeave,
+    /// USB / HID 设备插拔（`WM_DEVICECHANGE`）：请求应用刷新一次设备状态。
+    DeviceChanged,
 }
 
 /// Startup options. `icon_rgba` must be exactly 64×64 straight-alpha RGBA
@@ -228,6 +234,14 @@ impl TrayHandle {
         )
     }
 
+    /// Shows or hides the notification-area icon (`NIM_DELETE` / `NIM_ADD`).
+    /// Hidden keeps the tray thread and hidden window alive; `TaskbarCreated`
+    /// only re-adds while visible, and `icon_rect` reports `None`.
+    pub fn set_visible(&self, visible: bool) -> bool {
+        let (reply, reply_rx) = mpsc::channel();
+        self.exec_bool(TrayCommand::SetVisible { visible, reply }, reply_rx)
+    }
+
     /// Starts (or restarts) a blink with explicit alert frames.
     pub fn blink_with_style(&self, seconds: u32, style: IconStyle) -> bool {
         if seconds == 0 {
@@ -342,6 +356,10 @@ enum TrayCommand {
         style: IconStyle,
         reply: Sender<bool>,
     },
+    SetVisible {
+        visible: bool,
+        reply: Sender<bool>,
+    },
     IconRect {
         reply: Sender<Option<(i32, i32, i32, i32)>>,
     },
@@ -381,6 +399,9 @@ impl TrayState {
                 } => {
                     let _ = reply.send(self.tray.start_blink(seconds, style));
                 }
+                TrayCommand::SetVisible { visible, reply } => {
+                    let _ = reply.send(self.tray.set_visible(visible));
+                }
                 TrayCommand::IconRect { reply } => {
                     let _ = reply.send(self.tray.icon_rect());
                 }
@@ -392,10 +413,12 @@ impl TrayState {
 
 struct Tray {
     window: HiddenWindow,
+    device_notify: Vec<HDEVNOTIFY>,
     taskbar_created: u32,
     icon: HICON,
     tooltip: String,
     added: bool,
+    visible: bool,
     blink_left: u32,
     blink_tick: u32,
     blink_on: Option<HICON>,
@@ -414,8 +437,12 @@ impl Tray {
     }
 
     /// `NIM_ADD` + v4 version + standard tooltip. Safe to call again after
-    /// `TaskbarCreated`.
+    /// `TaskbarCreated`; hidden icons do not re-add.
     fn readd(&mut self) -> bool {
+        if !self.visible {
+            self.added = false;
+            return false;
+        }
         let added = self.add_icon();
         self.added = added;
         if added {
@@ -423,6 +450,27 @@ impl Tray {
             let _ = self.show_standard_tooltip();
         }
         added
+    }
+
+    fn set_visible(&mut self, visible: bool) -> bool {
+        if self.visible == visible {
+            return if visible && !self.added {
+                self.readd()
+            } else {
+                true
+            };
+        }
+        self.visible = visible;
+        if visible {
+            self.readd()
+        } else {
+            self.clear_blink();
+            if self.added {
+                let _ = self.delete_icon();
+                self.added = false;
+            }
+            true
+        }
     }
 
     fn add_icon(&mut self) -> bool {
@@ -482,9 +530,8 @@ impl Tray {
             return false;
         };
         let previous = self.icon;
-        if self.blink_timer {
-            // The blink frames keep showing; swap the stored icon (destroy the
-            // old one only after it is no longer the stored icon).
+        if self.blink_timer || !self.added {
+            // 闪烁中或图标隐藏/未挂上：只替换存图标，显示时再 `NIM_ADD`/切回。
             self.icon = next;
             // SAFETY: `previous` was created by `make_hicon` on this thread and
             // is no longer referenced anywhere.
@@ -510,7 +557,7 @@ impl Tray {
     }
 
     fn start_blink(&mut self, seconds: u32, style: IconStyle) -> bool {
-        if seconds == 0 || blink_frames(seconds) == 0 {
+        if seconds == 0 || !self.visible || blink_frames(seconds) == 0 {
             return false;
         }
         self.clear_blink();
@@ -579,6 +626,39 @@ impl Tray {
         let _ = self.modify_icon(icon);
     }
 
+    /// 订阅 HID、蓝牙与音频接口的插拔通知；蓝牙耳机连上/断开也会触发即时刷新。
+    fn register_device_notify(&mut self) {
+        let interfaces = [
+            GUID_DEVINTERFACE_HID,
+            // GUID_DEVINTERFACE_BLUETOOTH
+            GUID::from_u128(0x0850302A_B344_4FDA_9BE9_90576B8D46F0),
+            // GUID_DEVINTERFACE_AUDIO_RENDER
+            GUID::from_u128(0xE6327CAD_DCEC_4949_AE8A_991E976A79D2),
+            // GUID_DEVINTERFACE_AUDIO_CAPTURE
+            GUID::from_u128(0x2EEF81BE_33FA_4800_9670_1CD474972C3F),
+            // GUID_DEVINTERFACE_USB_DEVICE：任意 USB 插拔（有线设备/接收器）都触发刷新
+            GUID::from_u128(0xA5DCBF10_6530_11D2_901F_00C04FB951ED),
+        ];
+        for classguid in interfaces {
+            let filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+                dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+                dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+                dbcc_classguid: classguid,
+                ..Default::default()
+            };
+            // SAFETY: `filter` outlives the call; the window belongs to this thread.
+            if let Ok(notify) = unsafe {
+                RegisterDeviceNotificationW(
+                    HANDLE(self.window.hwnd.0),
+                    (&raw const filter).cast(),
+                    DEVICE_NOTIFY_WINDOW_HANDLE,
+                )
+            } {
+                self.device_notify.push(notify);
+            }
+        }
+    }
+
     fn clear_blink(&mut self) {
         if self.blink_timer {
             // SAFETY: the timer id was armed on this window above.
@@ -609,7 +689,7 @@ impl Tray {
     }
 
     fn icon_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        if !self.added {
+        if !self.added || !self.visible {
             return None;
         }
         let identifier = NOTIFYICONIDENTIFIER {
@@ -635,6 +715,10 @@ impl Tray {
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        for notify in self.device_notify.drain(..) {
+            // SAFETY: handle from RegisterDeviceNotificationW on this thread.
+            let _ = unsafe { UnregisterDeviceNotification(notify) };
+        }
         self.clear_blink();
         if self.added {
             let _ = self.delete_icon();
@@ -706,10 +790,12 @@ fn build_state(
 
     let mut tray = Tray {
         window,
+        device_notify: Vec::new(),
         taskbar_created,
         icon,
         tooltip: options.tooltip,
         added: false,
+        visible: true,
         blink_left: 0,
         blink_tick: 0,
         blink_on: None,
@@ -717,6 +803,7 @@ fn build_state(
         blink_timer: false,
     };
     let _ = tray.readd();
+    tray.register_device_notify();
     if options.blink_seconds > 0 {
         // Startup blink has no style in the options; bolt frames are the old
         // app default. Runtime blinks use `blink_with_style`.
@@ -782,6 +869,24 @@ unsafe extern "system" fn window_proc(
                 }
             }
             LRESULT(0)
+        }
+        WM_DEVICECHANGE => {
+            let kind = wparam.0 as u32;
+            if (kind == DBT_DEVICEARRIVAL || kind == DBT_DEVICEREMOVECOMPLETE) && lparam.0 != 0 {
+                // SAFETY: lparam is a DEV_BROADCAST_HDR* owned by the system for
+                // the duration of this message; we only read its device type.
+                let device_type =
+                    unsafe { (*(lparam.0 as *const DEV_BROADCAST_HDR)).dbch_devicetype };
+                if device_type == DBT_DEVTYP_DEVICEINTERFACE {
+                    TRAY.with(|slot| {
+                        if let Some(state) = slot.borrow().as_ref() {
+                            let _ = state.events.send(TrayEvent::DeviceChanged);
+                        }
+                    });
+                }
+            }
+            // SAFETY: default handling for messages the tray pipeline does not consume.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_TIMER if wparam.0 == BLINK_TIMER_ID => {
             TRAY.with(|slot| {

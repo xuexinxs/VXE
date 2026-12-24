@@ -16,10 +16,12 @@ use vxe_core::surface::{
     AnchorRule, EnterMotion, FocusPolicy, PhysicalSurface, SizeInputs, SurfaceId, WindowSpec,
     window_spec,
 };
+use vxe_core::taskbar::{TaskbarColor, TaskbarEffectKey, TaskbarMode, TaskbarStyle};
 use vxe_core::tray_icon::IconStyle;
 use vxe_win::hotkey::{self, HotkeyCombo, HotkeyEvent, HotkeyHandle};
 use vxe_win::hwnd::Surface;
 use vxe_win::sound;
+use vxe_win::taskbar::{BrandIcon, TaskbarHandle, TaskbarUpdate};
 use vxe_win::tray::{TrayHandle, rect_looks_like_chevron};
 use vxe_win::winutil;
 
@@ -290,24 +292,40 @@ impl Entry {
 pub struct Shell {
     entries: Vec<Entry>,
     tray: Option<TrayHandle>,
+    taskbar: Option<TaskbarHandle>,
     hotkey: Option<(HotkeyHandle, Receiver<HotkeyEvent>)>,
     state: Entity<AppState>,
     gpu_attached: bool,
     last_window_gone: Option<Instant>,
     /// Last tray icon key + tooltip applied, so unchanged refreshes skip GDI.
     tray_key: RefCell<Option<(TrayKey, String)>>,
+    /// Notification-area icon visibility currently applied to the tray thread.
+    tray_visible: Cell<bool>,
+    /// Last taskbar effect key + visibility pushed to the overlay.
+    taskbar_key: RefCell<Option<(TaskbarEffectKey, bool)>>,
+    /// Pre-expansion Add window size while an Add-flow test window is open.
+    diag_fit_restore: Option<(f64, f64)>,
 }
 
 impl Shell {
-    pub fn new(tray: Option<TrayHandle>, state: Entity<AppState>, gpu_attached: bool) -> Self {
+    pub fn new(
+        tray: Option<TrayHandle>,
+        taskbar: Option<TaskbarHandle>,
+        state: Entity<AppState>,
+        gpu_attached: bool,
+    ) -> Self {
         Self {
             entries: Vec::new(),
             tray,
+            taskbar,
             hotkey: None,
             state,
             gpu_attached,
             last_window_gone: None,
             tray_key: RefCell::new(None),
+            tray_visible: Cell::new(true),
+            taskbar_key: RefCell::new(None),
+            diag_fit_restore: None,
         }
     }
 
@@ -337,11 +355,8 @@ impl Shell {
     }
 
     /// Raw main HWND plus its current visibility (theme reveal target).
-    pub fn main_surface(&self) -> Option<(isize, bool)> {
-        let entry = self
-            .entries
-            .iter()
-            .find(|entry| entry.id == SurfaceId::Main)?;
+    pub fn surface_handle(&self, id: SurfaceId) -> Option<(isize, bool)> {
+        let entry = self.entries.iter().find(|entry| entry.id == id)?;
         Some((entry.hwnd, Surface::from_raw(entry.hwnd).is_visible()))
     }
 
@@ -389,13 +404,27 @@ impl Shell {
     /// Unchanged keys skip the GDI round-trip. Returns `true` when a tray command
     /// was applied.
     pub fn refresh_tray(&self, state: &AppState) -> bool {
+        let visible = state.store.tray_taskbar_mode() != "taskbar";
+        let mut acted = false;
+        if self.tray_visible.get() != visible {
+            if let Some(tray) = &self.tray {
+                tray.set_visible(visible);
+            }
+            self.tray_visible.set(visible);
+            acted = true;
+        }
+        if !visible {
+            // 隐藏时清缓存，恢复显示后强制重推当前 icon/tip。
+            let had_cache = self.tray_key.borrow_mut().take().is_some();
+            return acted || had_cache;
+        }
         let (key, tooltip) = tray_key(&state.store, &state.statuses);
         let (icon_changed, tip_changed) = match self.tray_key.borrow().as_ref() {
             Some((cached, cached_tip)) => (*cached != key, cached_tip != &tooltip),
             None => (true, true),
         };
         if !icon_changed && !tip_changed {
-            return false;
+            return acted;
         }
         let icon_ok = !icon_changed || self.set_tray_icon(&key.icon());
         let tip_ok = !tip_changed || self.set_tray_tooltip(&tooltip);
@@ -412,8 +441,81 @@ impl Shell {
             // Only remember a successful apply; a failed NIM_MODIFY must be
             // retried on the next refresh instead of being cached as done.
             *self.tray_key.borrow_mut() = Some((key, tooltip));
+            acted = true;
         }
-        ok
+        ok || acted
+    }
+
+    /// Recompute the taskbar battery effect from settings, statuses, theme and
+    /// taskbar DPI. Unchanged [`TaskbarEffectKey`] + visibility skips the push.
+    pub fn refresh_taskbar_effect(&self, state: &AppState) {
+        let Some(taskbar) = &self.taskbar else {
+            return;
+        };
+        let mode = TaskbarMode::parse(state.store.tray_taskbar_mode());
+        let style = TaskbarStyle::parse(state.store.taskbar_style());
+        let color = TaskbarColor::parse(state.store.taskbar_color());
+        let items = if mode == TaskbarMode::Tray {
+            Vec::new()
+        } else {
+            vxe_core::taskbar::effect_items(&state.store, &state.statuses)
+        };
+        let selected_empty = state.store.taskbar_device_mode() == "selected" && items.is_empty();
+        let visible = mode != TaskbarMode::Tray && !selected_empty;
+        let empty = visible && items.is_empty();
+        let (scale, scale_percent) = if visible {
+            let scale = taskbar_scale();
+            (
+                scale,
+                (scale * 100.0).round().clamp(10.0, 1000.0) as u32,
+            )
+        } else {
+            (1.0, 100)
+        };
+        let offset = state.store.taskbar_offset();
+        let good = state.store.good_level().clamp(0, 100) as u8;
+        let warn = state.store.warn_level().clamp(0, 100) as u8;
+        let key = TaskbarEffectKey {
+            style,
+            color,
+            good,
+            warn,
+            scale_percent,
+            items: items.clone(),
+            empty,
+            offset,
+        };
+        let signature = (key, visible);
+        if self.taskbar_key.borrow().as_ref() == Some(&signature) {
+            return;
+        }
+        let brand = if empty {
+            taskbar_brand(scale)
+        } else {
+            None
+        };
+        let update = TaskbarUpdate {
+            visible,
+            empty,
+            style,
+            color,
+            scale_percent,
+            offset,
+            good,
+            warn,
+            items,
+            brand,
+        };
+        if taskbar.set_update(update) {
+            *self.taskbar_key.borrow_mut() = Some(signature);
+        }
+    }
+
+    /// Destroy the taskbar overlay before the app exits.
+    pub fn shutdown_taskbar(&mut self) {
+        if let Some(handle) = self.taskbar.take() {
+            handle.shutdown();
+        }
     }
 
     /// Show the low-battery capsule (Step 7C).
@@ -614,15 +716,31 @@ impl Shell {
         let entry = self.entries.iter().find(|e| e.id == id)?;
         let motion = self.state.read(cx).window_motion.get(&id);
         let source = || {
+            let triggers = cx.try_global::<crate::fluid::Triggers>()?;
+            let key = triggers.active.get(&id)?;
+            let b = triggers.source(id)?;
+            if crate::fluid::trigger_surface(key) == SurfaceId::Add {
+                let entry = self.entries.iter().find(|entry| {
+                    entry.id == SurfaceId::Add && entry.hidden_at.get().is_none()
+                })?;
+                let surface = Surface::from_raw(entry.hwnd);
+                if !surface.is_visible() || surface.is_minimized() {
+                    return None;
+                }
+                // 与主窗同约定：用 outer 原点折算（飞行窗内容的 client 偏移会补回对齐）。
+                let rect = surface.outer_rect()?;
+                return Some(trigger_source_rect(
+                    (rect.left, rect.top),
+                    surface.scale_factor(),
+                    b,
+                ));
+            }
             let main = self.beside_main_anchor(0)?;
-            let b = cx.try_global::<crate::fluid::Triggers>()?.source(id)?;
-            let d = main.dpi;
-            Some([
-                main.main.left as f32 + f32::from(b.origin.x) * d,
-                main.main.top as f32 + f32::from(b.origin.y) * d,
-                f32::from(b.size.width) * d,
-                f32::from(b.size.height) * d,
-            ])
+            Some(trigger_source_rect(
+                (main.main.left, main.main.top),
+                main.dpi,
+                b,
+            ))
         };
         if closing
             && let Some(m) = motion
@@ -1124,11 +1242,31 @@ impl Shell {
             ui_scale,
             saved,
         );
+        self.entries[index].rows = row_count;
+        self.apply_surface_size(cx, id, width, height);
+    }
+
+    /// Move/resize a surface to `(width, height)` logical px, keeping its centre
+    /// and clamping it to the monitor work area.
+    fn apply_surface_size(&mut self, cx: &mut App, id: SurfaceId, width: f64, height: f64) {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.id == id && entry.hidden_at.get().is_none())
+        else {
+            return;
+        };
+        let app = self.state.read(cx);
+        let ui_scale = f64::from(app.ui_scale());
         let tray = self
-            .tray_placement(entry.spec, width, height, app.scale_preview == Some(id))
+            .tray_placement(
+                self.entries[index].spec,
+                width,
+                height,
+                app.scale_preview == Some(id),
+            )
             .map(|placement| (placement.x, placement.y, placement.width, placement.height));
         let entry = &mut self.entries[index];
-        entry.rows = row_count;
         let surface = Surface::from_raw(entry.hwnd);
         if entry.spec.is_normal()
             && let Some((min_w, min_h)) = min_surface_size(id, ui_scale)
@@ -1177,6 +1315,54 @@ impl Shell {
         }
     }
 
+    /// Add-flow 「测试反馈」 reuses the device-page test window size: expand the
+    /// Add window to host that modal while the session is open, then restore.
+    pub fn sync_diag_fit(&mut self, cx: &mut App) {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.id == SurfaceId::Add)
+        else {
+            self.diag_fit_restore = None;
+            return;
+        };
+        if self.entries[index].hidden_at.get().is_some() {
+            return;
+        }
+        let (active, settled, ui_scale) = {
+            let app = self.state.read(cx);
+            let active = app
+                .diag
+                .session
+                .as_ref()
+                .is_some_and(|session| session.origin == crate::state::DiagOrigin::Add);
+            let settled = app.window_motion.get(&SurfaceId::Add).is_none_or(|motion| {
+                motion.kind == crate::state::WindowMotionKind::Settled && motion.flight.is_none()
+            });
+            (active, settled, app.ui_scale())
+        };
+        if !settled {
+            return;
+        }
+        if active {
+            let (modal_w, modal_h) = crate::views::diag::device_page_test_modal_size(ui_scale);
+            let current = self.entries[index].applied_client;
+            if self.diag_fit_restore.is_none() {
+                self.diag_fit_restore = Some(current);
+            }
+            // 会话期间添加窗只显示测试模态本身（透明窗口），尺寸与设备页测试窗一致。
+            let fit = (f64::from(modal_w), f64::from(modal_h));
+            if (current.0 - fit.0).abs() > 0.5 || (current.1 - fit.1).abs() > 0.5 {
+                self.apply_surface_size(cx, SurfaceId::Add, fit.0, fit.1);
+            }
+        } else if let Some(restore) = self.diag_fit_restore.take() {
+            let current = self.entries[index].applied_client;
+            if (current.0 - restore.0).abs() > 0.5 || (current.1 - restore.1).abs() > 0.5 {
+                self.apply_surface_size(cx, SurfaceId::Add, restore.0, restore.1);
+            }
+        }
+    }
+
     /// Save user-dragged window sizes once they settle.
     ///
     /// Called from the 50 ms UI loop. Programmatic placements update each
@@ -1185,8 +1371,12 @@ impl Shell {
     pub fn poll_resize(&mut self, cx: &mut App) {
         let now = Instant::now();
         let mut settled: Vec<(SurfaceId, (f64, f64))> = Vec::new();
+        let diag_expanded = self.diag_fit_restore.is_some();
         for entry in &mut self.entries {
             if !entry.spec.is_normal() || entry.hidden_at.get().is_some() {
+                continue;
+            }
+            if diag_expanded && entry.id == SurfaceId::Add {
                 continue;
             }
             let surface = Surface::from_raw(entry.hwnd);
@@ -1598,6 +1788,31 @@ pub(crate) fn alert_sound_dirs() -> Vec<PathBuf> {
     sound::search_dirs(Some(&vxe_core::config::program_dir()), None, None)
 }
 
+fn taskbar_scale() -> f32 {
+    if let Some(rect) = winutil::taskbar_rect() {
+        winutil::scale_for_point((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)
+    } else {
+        winutil::system_scale_factor()
+    }
+}
+
+type TaskbarBrandCache = std::sync::Mutex<std::collections::HashMap<(ThemeId, u32), Option<BrandIcon>>>;
+
+fn taskbar_brand(scale: f32) -> Option<BrandIcon> {
+    static CACHE: std::sync::OnceLock<TaskbarBrandCache> = std::sync::OnceLock::new();
+    let side = (18.0 * scale).round().clamp(1.0, 256.0) as u32;
+    let key = (ThemeId::Dark, side);
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = guard.get(&key) {
+        return hit.clone();
+    }
+    let icon = crate::views::assets::window_icon_rgba(ThemeId::Dark, side)
+        .map(|rgba| BrandIcon { side, rgba });
+    guard.insert(key, icon.clone());
+    icon
+}
+
 pub(crate) fn qa_tray_hover() -> bool {
     cfg!(debug_assertions) && std::env::var_os("VXE_QA_HOVER").is_some()
 }
@@ -1812,6 +2027,16 @@ fn logical_client_size(surface: Surface) -> (f64, f64) {
         .unwrap_or((0.0, 0.0))
 }
 
+/// 触发点 bounds（窗口 client 逻辑 px）→ 屏幕物理 px 矩形。
+fn trigger_source_rect(origin: (i32, i32), dpi: f32, bounds: Bounds<Pixels>) -> [f32; 4] {
+    [
+        origin.0 as f32 + f32::from(bounds.origin.x) * dpi,
+        origin.1 as f32 + f32::from(bounds.origin.y) * dpi,
+        f32::from(bounds.size.width) * dpi,
+        f32::from(bounds.size.height) * dpi,
+    ]
+}
+
 /// One step of the resize-save state machine.
 ///
 /// A fluid enter/leave transition parks the HWND on the union canvas (clipped
@@ -2014,6 +2239,18 @@ fn beside_main(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trigger_source_uses_owning_window_origin_and_dpi() {
+        let bounds = Bounds::new(
+            gpui::point(gpui::px(10.), gpui::px(20.)),
+            gpui::size(gpui::px(93.), gpui::px(29.)),
+        );
+        assert_eq!(
+            trigger_source_rect((200, 150), 1.5, bounds),
+            [215., 180., 139.5, 43.5]
+        );
+    }
 
     #[test]
     fn inspector_opens_beside_main_within_its_monitor_work_area() {

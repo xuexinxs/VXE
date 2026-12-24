@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use gpui::prelude::*;
 use gpui::{ElementId, relative};
 
 use super::*;
@@ -162,7 +163,45 @@ fn seg_control(
     metrics: Metrics,
     on_change: impl Fn(&str, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    seg_control_state(id, options, selected, &[], "", pal, metrics, on_change)
+}
+
+struct MinimalHintTip(SharedString, Pal, Metrics);
+
+impl Render for MinimalHintTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(self.2.s(10.0)))
+            .py(px(self.2.s(6.0)))
+            .rounded(px(self.2.s(8.0)))
+            .border_1()
+            .border_color(self.1.line)
+            .bg(self.1.surface3)
+            .text_color(self.1.ink)
+            .child(txt(
+                self.0.clone(),
+                11.5,
+                FontWeight::NORMAL,
+                self.1.ink,
+                self.2,
+            ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn seg_control_state(
+    id: &str,
+    options: &[(&'static str, &'static str)],
+    selected: &str,
+    disabled: &[&'static str],
+    disabled_hint: &'static str,
+    pal: Pal,
+    metrics: Metrics,
+    on_change: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_change: Rc<dyn Fn(&str, &mut Window, &mut App)> = Rc::new(on_change);
+    let disabled: Rc<Vec<&'static str>> = Rc::new(disabled.to_vec());
+    let hint: SharedString = disabled_hint.into();
     let mut seg = div()
         .flex_none()
         .flex()
@@ -173,32 +212,41 @@ fn seg_control(
         .bg(pal.surface2);
     for (value, label) in options {
         let active = *value == selected;
+        let off = disabled.contains(value);
         let cb = on_change.clone();
         let val = *value;
-        seg = seg.child(
-            div()
-                .id(format!("{id}-{value}"))
-                .h(px(metrics.s(28.0)))
-                .px(px(metrics.s(11.0)))
-                .rounded(px(metrics.s(6.0)))
-                .flex()
-                .items_center()
+        let mut item = div()
+            .id(format!("{id}-{value}"))
+            .h(px(metrics.s(28.0)))
+            .px(px(metrics.s(11.0)))
+            .rounded(px(metrics.s(6.0)))
+            .flex()
+            .items_center()
+            .when(active, |el| el.bg(pal.knob))
+            .child(txt(
+                *label,
+                12.5,
+                if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+                if active { pal.ink } else { pal.ink3 },
+                metrics,
+            ));
+        if off {
+            let hint = hint.clone();
+            item = item.opacity(0.45).cursor_default().tooltip(move |_, cx| {
+                cx.new(|_| MinimalHintTip(hint.clone(), pal, metrics))
+                    .into()
+            });
+        } else {
+            item = item
                 .cursor_pointer()
-                .when(active, |el| el.bg(pal.knob))
                 .when(!active, move |el| el.hover(move |s| s.bg(pal.hover)))
-                .on_click(move |_, window, cx| cb(val, window, cx))
-                .child(txt(
-                    *label,
-                    12.5,
-                    if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
-                    },
-                    if active { pal.ink } else { pal.ink3 },
-                    metrics,
-                )),
-        );
+                .on_click(move |_, window, cx| cb(val, window, cx));
+        }
+        seg = seg.child(item);
     }
     seg.into_any_element()
 }
@@ -397,8 +445,28 @@ fn fold_header(
     metrics: Metrics,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    fold_header_state(id, title, expanded, false, pal, metrics, on_toggle)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fold_header_state(
+    id: &str,
+    title: &'static str,
+    expanded: bool,
+    disabled: bool,
+    pal: Pal,
+    metrics: Metrics,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let data = fold_chevron(expanded);
-    div()
+    let hint = if disabled {
+        "已关闭"
+    } else if expanded {
+        "收起"
+    } else {
+        "展开设置"
+    };
+    let mut header = div()
         .id(id.to_owned())
         .w_full()
         .min_h(px(metrics.s(46.0)))
@@ -409,9 +477,6 @@ fn fold_header(
         .gap(px(metrics.s(10.0)))
         .border_b_1()
         .border_color(pal.line)
-        .cursor_pointer()
-        .hover(move |s| s.bg(pal.hover))
-        .on_click(on_toggle)
         .child(
             svg()
                 .data(data.as_bytes())
@@ -420,13 +485,21 @@ fn fold_header(
         )
         .child(txt(title, 14.0, FontWeight::SEMIBOLD, pal.ink, metrics))
         .child(div().ml_auto().child(txt(
-            if expanded { "收起" } else { "展开设置" },
+            hint,
             12.0,
             FontWeight::NORMAL,
             pal.ink3,
             metrics,
-        )))
-        .into_any_element()
+        )));
+    if disabled {
+        header = header.opacity(0.45).cursor_default();
+    } else {
+        header = header
+            .cursor_pointer()
+            .hover(move |s| s.bg(pal.hover))
+            .on_click(on_toggle);
+    }
+    header.into_any_element()
 }
 
 fn fold_body(rows: Vec<AnyElement>, indent: f32, metrics: Metrics) -> AnyElement {
@@ -437,6 +510,353 @@ fn fold_body(rows: Vec<AnyElement>, indent: f32, metrics: Metrics) -> AnyElement
         .flex_col()
         .children(rows)
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn minimal_taskbar_pills(
+    snap: &Snapshot,
+    state: &Entity<AppState>,
+    view: &Entity<MainView>,
+    pal: Pal,
+    metrics: Metrics,
+    drag_source: Option<&str>,
+    drag_target: Option<(&str, bool)>,
+) -> AnyElement {
+    let devices = device_options_with_online(&snap.device_options, &snap.statuses);
+    let selected = taskbar_selected_entries(&snap.taskbar_selected, &devices);
+    let unselected = taskbar_unselected_entries(&snap.taskbar_selected, &devices);
+    let any_online = devices.iter().any(|(_, _, online)| *online);
+    let mut col = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(metrics.s(8.0)))
+        .py(px(metrics.s(10.0)))
+        .px(px(metrics.s(4.0)))
+        .border_b_1()
+        .border_color(pal.line);
+    if snap.statuses.is_empty() {
+        return col
+            .child(txt(
+                taskbar_empty_text(&snap.statuses),
+                12.5,
+                FontWeight::NORMAL,
+                pal.ink3,
+                metrics,
+            ))
+            .into_any_element();
+    }
+
+    if snap.taskbar_device_mode == "selected" || !selected.is_empty() {
+        let mut selected_block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(8.0)))
+            .child(txt(
+                "已选 · 按显示顺序（拖拽或 ‹ › 调顺序，点设备名移除）",
+                11.5,
+                FontWeight::NORMAL,
+                pal.ink3,
+                metrics,
+            ));
+        if selected.is_empty() {
+            selected_block = selected_block.child(txt(
+                "还未选择设备（任务栏不显示）",
+                12.5,
+                FontWeight::NORMAL,
+                pal.ink3,
+                metrics,
+            ));
+        } else {
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(metrics.s(8.0)));
+            for (index, (id, label, online)) in selected.iter().enumerate() {
+                row = row.child(minimal_selected_pill(
+                    index,
+                    selected.len(),
+                    id,
+                    label,
+                    *online,
+                    state,
+                    view,
+                    pal,
+                    metrics,
+                    drag_source,
+                    drag_target,
+                ));
+            }
+            selected_block = selected_block.child(row);
+        }
+        col = col.child(selected_block);
+    }
+
+    if !any_online {
+        col = col.child(txt(
+            taskbar_empty_text(&snap.statuses),
+            12.5,
+            FontWeight::NORMAL,
+            pal.ink3,
+            metrics,
+        ));
+    } else if !unselected.is_empty() {
+        let mut add_block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(8.0)))
+            .child(txt(
+                "添加设备（点击加入末尾）",
+                11.5,
+                FontWeight::NORMAL,
+                pal.ink3,
+                metrics,
+            ));
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(metrics.s(8.0)));
+        for (id, label) in &unselected {
+            let add_state = state.clone();
+            let add_id = id.clone();
+            row = row.child(
+                div()
+                    .id(format!("min-taskbar-add-{id}"))
+                    .flex_none()
+                    .h(px(metrics.s(30.0)))
+                    .px(px(metrics.s(14.0)))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(pal.line)
+                    .bg(pal.surface)
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(pal.hover))
+                    .on_click(move |_, _, cx| {
+                        let add_state = add_state.clone();
+                        let add_id = add_id.clone();
+                        add_state.update(cx, |app, cx| {
+                            let next =
+                                taskbar_selected_toggle(&app.store.taskbar_selected(), &add_id);
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    })
+                    .child(txt(
+                        label.clone(),
+                        12.5,
+                        FontWeight::SEMIBOLD,
+                        pal.ink,
+                        metrics,
+                    )),
+            );
+        }
+        add_block = add_block.child(row);
+        col = col.child(add_block);
+    }
+    col.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn minimal_selected_pill(
+    index: usize,
+    count: usize,
+    id: &str,
+    label: &str,
+    online: bool,
+    state: &Entity<AppState>,
+    view: &Entity<MainView>,
+    pal: Pal,
+    metrics: Metrics,
+    drag_source: Option<&str>,
+    drag_target: Option<(&str, bool)>,
+) -> AnyElement {
+    let dragged = drag_source == Some(id);
+    let before = !dragged && matches!(drag_target, Some((target, false)) if target == id);
+    let after = !dragged && matches!(drag_target, Some((target, true)) if target == id);
+
+    let remove_state = state.clone();
+    let remove_id = id.to_owned();
+    let name = div()
+        .id(format!("min-taskbar-name-{id}"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .pr(px(metrics.s(3.0)))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            let remove_state = remove_state.clone();
+            let remove_id = remove_id.clone();
+            remove_state.update(cx, |app, cx| {
+                let next = taskbar_selected_toggle(&app.store.taskbar_selected(), &remove_id);
+                if let Err(error) = app.store.set("taskbar_selected", serde_json::json!(next)) {
+                    eprintln!("[settings] taskbar_selected: {error}");
+                }
+                ensure_taskbar_selected_mode(&mut app.store);
+                cx.notify();
+            });
+        })
+        .child(txt(
+            label,
+            12.5,
+            FontWeight::SEMIBOLD,
+            if online { pal.ink } else { pal.ink3 },
+            metrics,
+        ));
+
+    let arrow = |direction: i32, disabled: bool| -> AnyElement {
+        let move_state = state.clone();
+        let move_id = id.to_owned();
+        let icon = taskbar_arrow_svg(direction);
+        let mut button = div()
+            .id(format!("min-taskbar-move-{id}-{direction}"))
+            .flex_none()
+            .size(px(metrics.s(20.0)))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center();
+        if disabled {
+            button = button.opacity(0.3).cursor_default();
+        } else {
+            button = button
+                .cursor_pointer()
+                .hover(move |el| el.bg(pal.hover))
+                .on_click(move |_, _, cx| {
+                    let current = move_state.read(cx).store.taskbar_selected();
+                    if let Some(next) = taskbar_selected_move(&current, &move_id, direction) {
+                        move_state.update(cx, |app, cx| {
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    }
+                });
+        }
+        button
+            .child(
+                svg()
+                    .data(icon.as_bytes())
+                    .size(px(metrics.s(11.0)))
+                    .text_color(pal.ink),
+            )
+            .into_any_element()
+    };
+
+    let drag_start_view = view.clone();
+    let move_view = view.clone();
+    let move_target_id = id.to_owned();
+    let drop_view = view.clone();
+    let mut pill = div()
+        .id(format!("min-taskbar-pill-{id}"))
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(metrics.s(1.0)))
+        .h(px(metrics.s(30.0)))
+        .pl(px(metrics.s(12.0)))
+        .pr(px(metrics.s(5.0)))
+        .rounded_full()
+        .border_1()
+        .border_color(pal.accent)
+        .bg(pal.accent_soft)
+        .cursor_pointer()
+        .when(dragged, |el| el.opacity(0.4))
+        .when(!online, |el| el.opacity(0.6))
+        .on_drag(
+            TaskbarPillDrag {
+                id: id.to_owned(),
+                label: label.to_owned(),
+            },
+            move |payload, _, _, cx| {
+                drag_start_view.update(cx, |view, cx| {
+                    view.taskbar_drag_source = Some(payload.id.clone());
+                    view.taskbar_drag_target = None;
+                    cx.notify();
+                });
+                let label: SharedString = payload.label.clone().into();
+                cx.new(move |_| DragGhost { label, photo: None })
+            },
+        )
+        .on_drag_move::<TaskbarPillDrag>(move |event, _, cx| {
+            let source = event.drag(cx).id.clone();
+            if source == move_target_id {
+                return;
+            }
+            let after = event.event.position.x > event.bounds.center().x;
+            let next = (move_target_id.clone(), after);
+            move_view.update(cx, |view, cx| {
+                if view.taskbar_drag_target.as_ref() != Some(&next) {
+                    view.taskbar_drag_target = Some(next);
+                    cx.notify();
+                }
+            });
+        })
+        .on_drop(move |payload: &TaskbarPillDrag, _, cx| {
+            let source = payload.id.clone();
+            drop_view.update(cx, |view, cx| {
+                let target = view.taskbar_drag_target.take();
+                view.taskbar_drag_source = None;
+                if let Some((to, after)) = target {
+                    let current = view.state.read(cx).store.taskbar_selected();
+                    if let Some(next) = taskbar_selected_reorder(&current, &source, &to, after) {
+                        view.state.update(cx, |app, cx| {
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .child(name)
+        .child(arrow(-1, index == 0))
+        .child(arrow(1, index + 1 >= count));
+    if before {
+        pill = pill.child(
+            div()
+                .absolute()
+                .top(px(metrics.s(4.0)))
+                .bottom(px(metrics.s(4.0)))
+                .left(px(metrics.s(-6.0)))
+                .w(px(metrics.s(2.0)))
+                .rounded(px(metrics.s(2.0)))
+                .bg(pal.accent),
+        );
+    }
+    if after {
+        pill = pill.child(
+            div()
+                .absolute()
+                .top(px(metrics.s(4.0)))
+                .bottom(px(metrics.s(4.0)))
+                .right(px(metrics.s(-6.0)))
+                .w(px(metrics.s(2.0)))
+                .rounded(px(metrics.s(2.0)))
+                .bg(pal.accent),
+        );
+    }
+    pill.into_any_element()
 }
 
 fn band_level_color(level: Option<f32>, snap: &Snapshot, pal: Pal) -> Hsla {
@@ -452,6 +872,24 @@ fn band_level_color(level: Option<f32>, snap: &Snapshot, pal: Pal) -> Hsla {
         logic::BatteryBand::Mid => pal.mid,
         logic::BatteryBand::Low => pal.low,
     }
+}
+
+/// 设备卡片档位色：按该设备的三档颜色（覆盖 → 全局 → 出厂）着色。
+fn minimal_device_band_color(
+    level: Option<f32>,
+    colors: &serde_json::Map<String, serde_json::Value>,
+    snap: &Snapshot,
+    pal: Pal,
+) -> Hsla {
+    let device = crate::views::surfaces::panels::band_colors_from(Some(colors));
+    crate::views::minimal_style::device_band_color(
+        level,
+        snap.good,
+        snap.warn,
+        &snap.band_colors,
+        &device,
+        pal,
+    )
 }
 
 fn device_icon_name(status: &BatteryStatus) -> vxe_ui::icons::DeviceIconName {
@@ -512,13 +950,14 @@ fn minimal_device_card(
     let scale = (card_w / MINIMAL_CARD_BASE_W).max(0.2);
     let fields = card_display(status, snap.good, snap.warn);
     let level = fields.level;
-    let band_color = band_level_color(level, snap, pal);
+    let band_color = minimal_device_band_color(level, &status.colors, snap, pal);
     let (state_color, state_text, charging) = status_visual(status, pal);
     let name = if status.label.is_empty() {
         status.id.clone()
     } else {
-        status.label.clone()
+        logic::display_label(&status.label)
     };
+    let name_tip: SharedString = name.clone().into();
     let low = matches!(
         level.map(|value| logic::band_of(
             Some(f64::from(value)),
@@ -550,7 +989,7 @@ fn minimal_device_card(
         pct_text,
         24.0 * scale,
         FontWeight::BOLD,
-        if low { pal.low } else { pal.ink },
+        if low { band_color } else { pal.ink },
         metrics,
     ));
     if level.is_some() {
@@ -597,10 +1036,15 @@ fn minimal_device_card(
                         .justify_end()
                         .child(
                             txt(name, 15.0 * scale, FontWeight::SEMIBOLD, pal.ink, metrics)
+                                .id(format!("min-card-name-{}", status.id))
                                 .flex_shrink_1()
                                 .min_w(px(0.0))
                                 .overflow_hidden()
-                                .truncate(),
+                                .truncate()
+                                .tooltip(move |_, cx| {
+                                    cx.new(|_| MinimalHintTip(name_tip.clone(), pal, metrics))
+                                        .into()
+                                }),
                         ),
                 ),
         )
@@ -1416,18 +1860,6 @@ impl MainView {
                     snap.display_devices.as_str(),
                     "显示全部：含未连接设备；显示已连接：只列接在本机上的",
                 ),
-                (
-                    "预览卡片显示设备",
-                    "display_popup",
-                    snap.display_popup.as_str(),
-                    "托盘左键小窗的设备列表，最多显示 3 台",
-                ),
-                (
-                    "悬停卡片显示设备",
-                    "display_tip",
-                    snap.display_tip.as_str(),
-                    "托盘悬停卡的设备列表，最多显示 6 行",
-                ),
             ] {
                 let st = state.clone();
                 sub.push(row(
@@ -1730,109 +2162,6 @@ impl MainView {
         {
             let st = state.clone();
             rows.push(row(
-                "min-tray-level-row",
-                "托盘图标取值方式",
-                Some("托盘图标显示哪一路电量".to_owned()),
-                seg_control(
-                    "min-tray-level",
-                    &[
-                        ("average", "设备平均值"),
-                        ("device", "自选设备"),
-                        ("min", "最低电量"),
-                    ],
-                    &snap.tray_level_mode,
-                    pal,
-                    metrics,
-                    move |id, _, cx| {
-                        persist_store(&st, "tray_level_mode", serde_json::json!(id), cx);
-                    },
-                ),
-                pal,
-                metrics,
-            ));
-        }
-        if snap.tray_level_mode == "device" {
-            let mut pick = div().flex().items_center().gap(px(metrics.s(6.0)));
-            if snap.device_options.is_empty() {
-                pick = pick.child(txt(
-                    "尚未选择",
-                    12.5,
-                    FontWeight::NORMAL,
-                    pal.ink2,
-                    metrics,
-                ));
-            } else {
-                for (id, label) in &snap.device_options {
-                    let active = *id == snap.tray_level_device;
-                    let st = state.clone();
-                    let id_owned = id.clone();
-                    pick = pick.child(
-                        div()
-                            .id(format!("min-tray-device-{id}"))
-                            .flex_none()
-                            .h(px(metrics.s(28.0)))
-                            .px(px(metrics.s(10.0)))
-                            .rounded(px(metrics.s(7.0)))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(active, |el| el.bg(pal.accent_soft))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(pal.hover))
-                            .on_click(move |_, _, cx| {
-                                persist_store(
-                                    &st,
-                                    "tray_level_device",
-                                    serde_json::json!(id_owned.clone()),
-                                    cx,
-                                );
-                            })
-                            .child(txt(
-                                label.clone(),
-                                12.5,
-                                if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                },
-                                if active { pal.accent } else { pal.ink2 },
-                                metrics,
-                            )),
-                    );
-                }
-            }
-            rows.push(row(
-                "min-tray-device-row",
-                "自选设备",
-                Some("选择用于托盘显示电量的设备".to_owned()),
-                pick.into_any_element(),
-                pal,
-                metrics,
-            ));
-        }
-        {
-            let st = state.clone();
-            rows.push(row(
-                "min-tray-style-row",
-                "托盘图标样式",
-                Some("托盘图标外观：闪电 / 圆环 / 电池".to_owned()),
-                seg_control(
-                    "min-tray-style",
-                    &[("bolt", "闪电"), ("ring", "圆环"), ("battery", "电池")],
-                    &snap.tray_icon_style,
-                    pal,
-                    metrics,
-                    move |id, _, cx| {
-                        persist_store(&st, "tray_icon_style", serde_json::json!(id), cx);
-                    },
-                ),
-                pal,
-                metrics,
-            ));
-        }
-        {
-            let st = state.clone();
-            rows.push(row(
                 "min-notify-low-row",
                 "低电量通知",
                 Some("低于设定数值时按提醒方式通知；持续低电量按通知时间重复提醒".to_owned()),
@@ -1906,23 +2235,32 @@ impl MainView {
                 metrics,
             ));
         }
+        let tray_hidden = snap.tray_taskbar_mode == "taskbar";
+        let effective_alert =
+            vxe_core::taskbar::effective_alert_mode(&snap.alert_mode, &snap.tray_taskbar_mode);
+        let disabled_alert_modes: &[&str] = if tray_hidden { &["tray", "both"] } else { &[] };
         {
             let st = state.clone();
             rows.push(row(
                 "min-alert-mode-row",
                 "提醒方式",
                 Some("弹窗提醒 / 托盘图标提醒，或两者同时提醒".to_owned()),
-                seg_control(
+                seg_control_state(
                     "min-alert-mode",
                     &[
                         ("popup", "弹窗提醒"),
                         ("tray", "托盘闪烁"),
                         ("both", "两者同时"),
                     ],
-                    &snap.alert_mode,
+                    effective_alert,
+                    disabled_alert_modes,
+                    "托盘图标隐藏时不可用",
                     pal,
                     metrics,
                     move |id, _, cx| {
+                        if tray_hidden {
+                            return;
+                        }
                         persist_store(&st, "alert_mode", serde_json::json!(id), cx);
                     },
                 ),
@@ -1931,6 +2269,254 @@ impl MainView {
             ));
         }
 
+        // ---- 托盘-任务栏 ---------------------------------------------------
+        {
+            let st = state.clone();
+            rows.push(row(
+                "min-tray-taskbar-row",
+                "托盘-任务栏",
+                Some("开启托盘样式、任务栏样式，或两者同时".to_owned()),
+                seg_control(
+                    "min-tray-taskbar",
+                    &[("tray", "托盘"), ("taskbar", "任务栏"), ("both", "两者同时")],
+                    &snap.tray_taskbar_mode,
+                    pal,
+                    metrics,
+                    move |id, _, cx| {
+                        persist_store(&st, "tray_taskbar_mode", serde_json::json!(id), cx);
+                    },
+                ),
+                pal,
+                metrics,
+            ));
+        }
+        if snap.tray_taskbar_mode != "taskbar" {
+            {
+                let st = state.clone();
+                rows.push(row(
+                    "min-tray-level-row",
+                    "托盘图标取值方式",
+                    Some("托盘图标显示哪一路电量".to_owned()),
+                    seg_control(
+                        "min-tray-level",
+                        &[
+                            ("average", "设备平均值"),
+                            ("device", "自选设备"),
+                            ("min", "最低电量"),
+                        ],
+                        &snap.tray_level_mode,
+                        pal,
+                        metrics,
+                        move |id, _, cx| {
+                            let id = id.to_owned();
+                            st.update(cx, |app, cx| {
+                                if let Err(error) =
+                                    app.store.set("tray_level_mode", serde_json::json!(id.clone()))
+                                {
+                                    eprintln!("[settings] tray_level_mode: {error}");
+                                }
+                                if id == "device"
+                                    && app.store.tray_level_device().is_empty()
+                                    && let Some(first) = app
+                                        .devices
+                                        .first()
+                                        .and_then(|device| device.get("id"))
+                                        .and_then(|value| value.as_str())
+                                    && let Err(error) = app
+                                        .store
+                                        .set("tray_level_device", serde_json::json!(first))
+                                {
+                                    eprintln!("[settings] tray_level_device: {error}");
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+            if snap.tray_level_mode == "device" {
+                let mut pick = div().flex().items_center().gap(px(metrics.s(6.0)));
+                if snap.device_options.is_empty() {
+                    pick = pick.child(txt(
+                        "尚未选择",
+                        12.5,
+                        FontWeight::NORMAL,
+                        pal.ink2,
+                        metrics,
+                    ));
+                } else {
+                    for (id, label) in &snap.device_options {
+                        let active = *id == snap.tray_level_device;
+                        let st = state.clone();
+                        let id_owned = id.clone();
+                        pick = pick.child(
+                            div()
+                                .id(format!("min-tray-device-{id}"))
+                                .flex_none()
+                                .h(px(metrics.s(28.0)))
+                                .px(px(metrics.s(10.0)))
+                                .rounded(px(metrics.s(7.0)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(active, |el| el.bg(pal.accent_soft))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(pal.hover))
+                                .on_click(move |_, _, cx| {
+                                    persist_store(
+                                        &st,
+                                        "tray_level_device",
+                                        serde_json::json!(id_owned.clone()),
+                                        cx,
+                                    );
+                                })
+                                .child(txt(
+                                    label.clone(),
+                                    12.5,
+                                    if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    },
+                                    if active { pal.accent } else { pal.ink2 },
+                                    metrics,
+                                )),
+                        );
+                    }
+                }
+                rows.push(row(
+                    "min-tray-device-row",
+                    "自选设备",
+                    Some("选择用于托盘显示电量的设备".to_owned()),
+                    pick.into_any_element(),
+                    pal,
+                    metrics,
+                ));
+            }
+            {
+                let st = state.clone();
+                rows.push(row(
+                    "min-tray-style-row",
+                    "托盘图标样式",
+                    Some("托盘图标外观：闪电 / 圆环 / 电池".to_owned()),
+                    seg_control(
+                        "min-tray-style",
+                        &[("bolt", "闪电"), ("ring", "圆环"), ("battery", "电池")],
+                        &snap.tray_icon_style,
+                        pal,
+                        metrics,
+                        move |id, _, cx| {
+                            persist_store(&st, "tray_icon_style", serde_json::json!(id), cx);
+                        },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+        }
+        if snap.tray_taskbar_mode != "tray" {
+            {
+                let st = state.clone();
+                rows.push(row(
+                    "min-taskbar-style-row",
+                    "任务栏外观",
+                    Some("任务栏电量外观：数值 / 填充 / 环形".to_owned()),
+                    seg_control(
+                        "min-taskbar-style",
+                        &[("value", "数值"), ("fill", "填充"), ("ring", "环形")],
+                        &snap.taskbar_style,
+                        pal,
+                        metrics,
+                        move |id, _, cx| {
+                            persist_store(&st, "taskbar_style", serde_json::json!(id), cx);
+                        },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+            {
+                let st = state.clone();
+                rows.push(row(
+                    "min-taskbar-color-row",
+                    "任务栏颜色",
+                    Some("任务栏电量配色：彩色 / 纯白 / 纯黑".to_owned()),
+                    seg_control(
+                        "min-taskbar-color",
+                        &[("color", "彩色"), ("white", "纯白"), ("black", "纯黑")],
+                        &snap.taskbar_color,
+                        pal,
+                        metrics,
+                        move |id, _, cx| {
+                            persist_store(&st, "taskbar_color", serde_json::json!(id), cx);
+                        },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+            {
+                let st = state.clone();
+                let first_online = online_device_options(&snap.statuses)
+                    .first()
+                    .map(|(id, _)| id.clone());
+                rows.push(row(
+                    "min-taskbar-device-row",
+                    "显示设备",
+                    Some("全部设备按电量从低到高；自选可排序".to_owned()),
+                    seg_control(
+                        "min-taskbar-device",
+                        &[("all", "全部设备"), ("selected", "自选设备")],
+                        &snap.taskbar_device_mode,
+                        pal,
+                        metrics,
+                        move |id, _, cx| {
+                            let id = id.to_owned();
+                            let first = first_online.clone();
+                            st.update(cx, |app, cx| {
+                                if let Err(error) = app.store.set(
+                                    "taskbar_device_mode",
+                                    serde_json::json!(id),
+                                ) {
+                                    eprintln!("[settings] taskbar_device_mode: {error}");
+                                }
+                                if id == "selected"
+                                    && app.store.taskbar_selected().is_empty()
+                                    && let Some(first) = first
+                                    && let Err(error) = app.store.set(
+                                        "taskbar_selected",
+                                        serde_json::json!([first]),
+                                    )
+                                {
+                                    eprintln!("[settings] taskbar_selected: {error}");
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+            if snap.taskbar_device_mode == "selected" {
+                rows.push(minimal_taskbar_pills(
+                    snap,
+                    state,
+                    view,
+                    pal,
+                    metrics,
+                    self.taskbar_drag_source.as_deref(),
+                    self.taskbar_drag_target
+                        .as_ref()
+                        .map(|(id, after)| (id.as_str(), *after)),
+                ));
+            }
+        }
+
+        let fold_popup_disabled = effective_alert == "tray";
+        let fold_tray_disabled = effective_alert == "popup";
         let fold_popup_toggle = {
             let view = view.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1941,15 +2527,16 @@ impl MainView {
                 });
             }
         };
-        rows.push(fold_header(
+        rows.push(fold_header_state(
             "min-fold-popup-alert",
             "弹窗提醒",
             fold_popup_alert,
+            fold_popup_disabled,
             pal,
             metrics,
             fold_popup_toggle,
         ));
-        if fold_popup_alert {
+        if fold_popup_alert && !fold_popup_disabled {
             let mut sub: Vec<AnyElement> = Vec::new();
             {
                 let st = state.clone();
@@ -2126,15 +2713,16 @@ impl MainView {
                 });
             }
         };
-        rows.push(fold_header(
+        rows.push(fold_header_state(
             "min-fold-tray-alert",
             "托盘图标提醒",
             fold_tray_alert,
+            fold_tray_disabled,
             pal,
             metrics,
             fold_tray_toggle,
         ));
-        if fold_tray_alert {
+        if fold_tray_alert && !fold_tray_disabled {
             let mut sub: Vec<AnyElement> = Vec::new();
             {
                 let st = state.clone();
@@ -2307,6 +2895,48 @@ impl MainView {
                 metrics,
             ));
         }
+
+        // ---- 关于 ---------------------------------------------------------
+        rows.push(sec_label("关于", pal, metrics));
+        rows.push(
+            div()
+                .w_full()
+                .min_h(px(metrics.s(56.0)))
+                .py(px(metrics.s(8.0)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(metrics.s(24.0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(metrics.s(6.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(metrics.s(8.0)))
+                                .child(txt("VXE", 14.0, FontWeight::SEMIBOLD, pal.ink, metrics))
+                                .child(about_version_pill(
+                                    metrics,
+                                    pal.accent,
+                                    snap.theme.is_light(),
+                                )),
+                        )
+                        .child(wrapped(
+                            ABOUT_DESCRIPTION,
+                            12.0,
+                            FontWeight::NORMAL,
+                            pal.ink3,
+                            metrics,
+                        )),
+                )
+                .child(about_github_button(metrics))
+                .into_any_element(),
+        );
 
         let scroll = self.settings_scroll.clone();
         let focus = self.settings_focus.clone();

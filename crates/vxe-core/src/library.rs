@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use crate::battery::models::{self, Model};
 use crate::battery::profiles::{KnownId, Profile};
+use crate::ui_logic::display_label;
 
 /// 每张品牌卡最多直接露出的型号行数。
 pub const CARD_LIMIT: usize = 5;
@@ -353,6 +354,16 @@ pub fn collect(profiles: &HashMap<String, Profile>, named: &[NamedChannelModel])
     }
 }
 
+fn display_keywords(keywords: &str, raw_label: &str, displayed: &str) -> String {
+    if displayed == raw_label || raw_label.is_empty() {
+        keywords.trim().to_owned()
+    } else if keywords.trim().is_empty() {
+        raw_label.to_owned()
+    } else {
+        format!("{} {raw_label}", keywords.trim())
+    }
+}
+
 fn entry_from_model(model: &Model) -> LibraryEntry {
     let brand = normalize_brand(&model.vendor);
     let kind = DeviceKind::from_icon(&model.icon);
@@ -362,11 +373,13 @@ fn entry_from_model(model: &Model) -> LibraryEntry {
         model.link.trim().to_owned()
     };
     let ids = entry_ids(&model.known_ids);
-    let keywords = model.keywords.trim().to_owned();
+    let raw_label = model.label.trim();
+    let label = display_label(raw_label);
+    let keywords = display_keywords(model.keywords.trim(), raw_label, &label);
     let protocol = model.profile.trim().to_owned();
-    let haystack = build_haystack(&brand, &model.label, &keywords, &ids, &link, &protocol);
+    let haystack = build_haystack(&brand, &label, &keywords, &ids, &link, &protocol);
     LibraryEntry {
-        label: model.label.clone(),
+        label,
         brand,
         kind,
         link,
@@ -381,7 +394,9 @@ fn entry_from_model(model: &Model) -> LibraryEntry {
 fn entry_from_named(extra: &NamedChannelModel) -> LibraryEntry {
     let brand = normalize_brand(&extra.vendor);
     let link = extra.link.trim().to_owned();
-    let keywords = extra.keywords.trim().to_owned();
+    let raw_label = extra.label.trim();
+    let label = display_label(raw_label);
+    let keywords = display_keywords(extra.keywords.trim(), raw_label, &label);
     let protocol = extra.protocol.trim().to_owned();
     let ids: Vec<String> = extra
         .ids
@@ -389,9 +404,9 @@ fn entry_from_named(extra: &NamedChannelModel) -> LibraryEntry {
         .map(|id| id.trim().to_uppercase())
         .filter(|id| !id.is_empty())
         .collect();
-    let haystack = build_haystack(&brand, &extra.label, &keywords, &ids, &link, &protocol);
+    let haystack = build_haystack(&brand, &label, &keywords, &ids, &link, &protocol);
     LibraryEntry {
-        label: extra.label.trim().to_owned(),
+        label,
         brand,
         kind: extra.kind,
         link,
@@ -994,7 +1009,7 @@ mod tests {
         assert!(catalog.entries.iter().all(|e| e.brand != "AJAZZ" && e.brand != "WOB"));
         assert!(catalog.entries.iter().any(|e| e.brand == "黑爵 AJAZZ"));
         assert!(catalog.brands.iter().any(|brand| brand == "罗技 Logitech"));
-        assert!(catalog.entries.iter().any(|e| e.label == "罗技 Logitech G733 耳机（HID++）" && e.generic));
+        assert!(catalog.entries.iter().any(|e| e.label == "罗技 Logitech G733 无线耳机" && e.generic));
         // Brands are unique and ordered with 其他 last.
         let mut seen = std::collections::HashSet::new();
         for brand in &catalog.brands {
@@ -1011,7 +1026,7 @@ mod tests {
         let r1 = catalog
             .entries
             .iter()
-            .find(|e| e.label.contains("VXE R1"))
+            .find(|e| e.label.contains("VXE R1") && e.haystack.contains("373b:10c9"))
             .expect("VXE R1 in catalog");
         assert!(r1.haystack.contains("373b:10c9"));
         assert!(r1.haystack.contains("vxe"));
@@ -1058,7 +1073,7 @@ mod tests {
         assert_eq!(row.why, Some(WhyReason::Protocol("hidpp".to_owned())));
 
         let vid = catalog.layout("373B:10C9", LibraryTab::All, 24.8);
-        assert_eq!(vid.tab_counts[0], 2);
+        assert_eq!(vid.tab_counts[0], 5);
         let row = &vid.cards[0].rows[0];
         assert_eq!(row.why, Some(WhyReason::Vids("373B:10C9".to_owned())));
         assert_eq!(row.why.as_ref().unwrap().prefix(), "VID:PID ");
@@ -1116,7 +1131,7 @@ mod tests {
         assert!(!kb.count_zero);
         assert!(kb.empty.is_none());
         let row = &kb.cards[0].rows[0];
-        assert_eq!(kb.cards[0].count_text, "2 / 9 款");
+        assert_eq!(kb.cards[0].count_text, "2 / 12 款");
         assert!(catalog.entries[row.entry].label.contains("G75"));
         assert_eq!(catalog.entries[row.entry].kind, DeviceKind::Keyboard);
     }

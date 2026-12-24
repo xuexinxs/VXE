@@ -243,6 +243,199 @@ pub fn notification_area_rect() -> Option<(i32, i32, i32, i32)> {
     }
 }
 
+/// 桌面窗口（Progman / WorkerW / 桌面图标宿主）不是全屏应用：点击桌面、刷新或显示桌面时
+/// 前台就是它，不能因此把任务栏效果当成全屏隐藏。
+#[cfg(windows)]
+fn desktop_window(window: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetDesktopWindow, GetShellWindow,
+    };
+    // SAFETY: window handle comes from the OS; class buffer is valid for the call.
+    unsafe {
+        if window == GetDesktopWindow() || window == GetShellWindow() {
+            return true;
+        }
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(window, &mut class).max(0) as usize;
+        is_desktop_class(&String::from_utf16_lossy(&class[..len]))
+    }
+}
+
+fn is_desktop_class(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "SHELLDLL_DefView")
+}
+
+/// 前台窗口是否全屏覆盖了它所在的显示器（全屏游戏 / 视频时隐藏任务栏效果）。
+///
+/// 普通最大化窗口不会覆盖到显示器底边（工作区在任务栏上方留出空间），
+/// 所以只有真正铺满整个显示器的窗口才算全屏；桌面窗口不算全屏。
+#[cfg(windows)]
+pub fn foreground_fullscreen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow, GetWindowRect};
+    use windows::core::w;
+    // SAFETY: window handles are queried; rect is a valid out-parameter.
+    unsafe {
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null() || desktop_window(foreground) {
+            return false;
+        }
+        if let Ok(shell) = FindWindowW(w!("Shell_TrayWnd"), None)
+            && foreground == shell
+        {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(foreground, &mut rect).is_err() {
+            return false;
+        }
+        let Some((monitor, _)) = monitor_and_work_area_for_point(rect.left, rect.top) else {
+            return false;
+        };
+        covers_monitor(
+            Rect {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            },
+            monitor,
+        )
+    }
+}
+
+/// 窗口矩形是否覆盖了整个显示器（用于判定全屏）。
+#[must_use]
+pub fn covers_monitor(window: Rect, monitor: Rect) -> bool {
+    window.left <= monitor.left
+        && window.top <= monitor.top
+        && window.right >= monitor.right
+        && window.bottom >= monitor.bottom
+}
+
+/// 主屏任务栏矩形（`Shell_TrayWnd`，物理像素）。
+// shortcut: 只读主屏 Shell_TrayWnd；Win10 副屏 Shell_SecondaryTrayWnd 不处理，后续需要再扩。
+#[cfg(windows)]
+pub fn taskbar_rect() -> Option<Rect> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+    use windows::core::w;
+    // SAFETY: class name is NUL-terminated and the out rect is valid for the call.
+    unsafe {
+        let taskbar = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let mut rect = RECT::default();
+        GetWindowRect(taskbar, &mut rect).ok()?;
+        Some(Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        })
+    }
+}
+
+/// 任务栏形态：任务栏矩形、托盘区矩形、需避让的第三方贴片矩形、横向/纵向、自动隐藏收起判定。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskbarState {
+    pub taskbar: Rect,
+    pub tray: Option<Rect>,
+    /// 任务栏上贴着托盘的第三方贴片（如联想电源管理 deskband）；效果窗默认位置会逐片左移避让。
+    pub obstacles: Vec<Rect>,
+    pub vertical: bool,
+    /// 任务栏厚度 ≤ 4px 视为自动隐藏收起（此时隐藏任务栏效果窗）。
+    pub collapsed: bool,
+}
+
+/// 读取主屏任务栏状态；任务栏不存在（explorer 重启间隙）时返回 `None`。
+#[cfg(windows)]
+pub fn taskbar_state() -> Option<TaskbarState> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
+    use windows::core::w;
+    // SAFETY: Explorer class names are NUL-terminated and each out rect is valid.
+    unsafe {
+        let taskbar_window = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let mut rect = RECT::default();
+        GetWindowRect(taskbar_window, &mut rect).ok()?;
+        let taskbar = Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        };
+        let tray = FindWindowExW(Some(taskbar_window), None, w!("TrayNotifyWnd"), None)
+            .ok()
+            .and_then(|area| {
+                let mut tray_rect = RECT::default();
+                GetWindowRect(area, &mut tray_rect)
+                    .ok()
+                    .map(|_| Rect {
+                        left: tray_rect.left,
+                        top: tray_rect.top,
+                        right: tray_rect.right,
+                        bottom: tray_rect.bottom,
+                    })
+            });
+        let obstacles = taskbar_obstacles(taskbar_window);
+        let vertical = taskbar.height() > taskbar.width();
+        let thickness = if vertical {
+            taskbar.width()
+        } else {
+            taskbar.height()
+        };
+        Some(TaskbarState {
+            taskbar,
+            tray,
+            obstacles,
+            vertical,
+            collapsed: thickness <= 4,
+        })
+    }
+}
+
+/// `ReBarWindow32` 下除运行中应用列表（`MSTaskSwWClass` / `MSTaskListWClass`）外的可见子窗口，
+/// 即任务栏上的第三方贴片/工具栏（本机实测联想电源管理为 `MgrDeskBandClass`）。
+#[cfg(windows)]
+fn taskbar_obstacles(taskbar_window: windows::Win32::Foundation::HWND) -> Vec<Rect> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetClassNameW, GetWindowRect, IsWindowVisible,
+    };
+    use windows::core::w;
+    let mut obstacles = Vec::new();
+    // SAFETY: handles come from the live taskbar; out rects/buffers are valid for each call.
+    unsafe {
+        let Ok(rebar) = FindWindowExW(Some(taskbar_window), None, w!("ReBarWindow32"), None) else {
+            return obstacles;
+        };
+        // 用 FindWindowExW 逐个子窗枚举：GetWindow(GW_CHILD/GW_HWNDNEXT) 在开始菜单打开、
+        // 窗口最小化/最大化等任务栏重排瞬间会瞬时返回空，避让列表变空会导致效果窗跳位。
+        let mut child = FindWindowExW(Some(rebar), None, None::<&windows::core::PCWSTR>, None);
+        while let Ok(current) = child {
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(current, &mut class).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..len]);
+            let is_task_list = class == "MSTaskSwWClass" || class == "MSTaskListWClass";
+            if !is_task_list && IsWindowVisible(current).as_bool() {
+                let mut rect = RECT::default();
+                if GetWindowRect(current, &mut rect).is_ok() {
+                    let rect = Rect {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                    };
+                    if rect.width() > 0 && rect.height() > 0 {
+                        obstacles.push(rect);
+                    }
+                }
+            }
+            child = FindWindowExW(Some(rebar), Some(current), None::<&windows::core::PCWSTR>, None);
+        }
+    }
+    obstacles
+}
+
 /// Native HMONITOR handle under a physical screen point (matches GPUI `DisplayId`).
 #[cfg(windows)]
 pub fn monitor_id_for_point(x: i32, y: i32) -> Option<u64> {
@@ -402,6 +595,46 @@ mod tests {
             anchor_for_rect(tray_icon, 200, 100, 6, MONITOR, work),
             (1676, 465)
         );
+    }
+
+    #[test]
+    fn covers_monitor_only_for_true_fullscreen_bounds() {
+        let monitor = Rect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(super::covers_monitor(monitor, monitor));
+        assert!(super::covers_monitor(
+            Rect {
+                left: -8,
+                top: -8,
+                right: 1928,
+                bottom: 1088,
+            },
+            monitor
+        ));
+        // 普通最大化窗口止于任务栏上沿，不算全屏。
+        assert!(!super::covers_monitor(
+            Rect {
+                left: -8,
+                top: -8,
+                right: 1928,
+                bottom: 1040,
+            },
+            monitor
+        ));
+    }
+
+    #[test]
+    fn desktop_classes_are_not_fullscreen() {
+        for class in ["Progman", "WorkerW", "SHELLDLL_DefView"] {
+            assert!(super::is_desktop_class(class), "{class}");
+        }
+        for class in ["Shell_TrayWnd", "Chrome_WidgetWin_1", "Zed::Window", ""] {
+            assert!(!super::is_desktop_class(class), "{class}");
+        }
     }
 
     #[test]

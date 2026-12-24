@@ -38,7 +38,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
@@ -93,6 +93,7 @@ pub const STEPPER_HEIGHT: f32 = 44.0;
 pub const STEPPER_BUTTON: f32 = 32.0;
 
 /// Default icon button side.
+#[cfg(test)]
 pub const ICON_BUTTON_SIZE: u16 = 44;
 /// Text field height.
 pub const TEXT_FIELD_HEIGHT: f32 = 44.0;
@@ -672,6 +673,14 @@ fn settings_menu_icon(side: Pixels, color: Rgba, progress: f32) -> impl IntoElem
 // Segmented control
 // -------------------------------------------------------------------------
 
+/// Taskbar appearance preview styles (数值 / 填充 / 环形).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TaskbarStylePreview {
+    Value,
+    Fill,
+    Ring,
+}
+
 /// Optional leading preview inside a segmented option.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SegmentedPreview {
@@ -684,6 +693,11 @@ pub enum SegmentedPreview {
     },
     /// Device silhouette (add window icon grid).
     Device(DeviceIconName),
+    /// Taskbar appearance preview (数值 / 填充 / 环形 at 90% green); `side_px` = 物理边长.
+    Taskbar {
+        kind: TaskbarStylePreview,
+        side_px: u32,
+    },
 }
 
 /// One segmented control option (`options[]`).
@@ -697,6 +711,10 @@ pub struct SegmentedOption {
     pub expandable: bool,
     /// Optional preview icon before the label.
     pub preview: Option<SegmentedPreview>,
+    /// Disabled options render at 0.45 opacity and ignore clicks.
+    pub disabled: bool,
+    /// Hover tooltip shown on a disabled option.
+    pub disabled_hint: Option<SharedString>,
 }
 
 impl SegmentedOption {
@@ -707,6 +725,8 @@ impl SegmentedOption {
             label: label.into(),
             expandable: false,
             preview: None,
+            disabled: false,
+            disabled_hint: None,
         }
     }
 
@@ -799,7 +819,7 @@ pub fn segmented_with_progress(
     let active_border = tokens.color("seg-on-line");
     let active_shadow = box_shadows(style, "seg-on-shadow");
 
-    let items: Vec<_> = options
+    let items: Vec<AnyElement> = options
         .iter()
         .enumerate()
         .map(|(index, option)| {
@@ -833,27 +853,30 @@ pub fn segmented_with_progress(
                 item = item
                     .bg(solid_background(transparent))
                     .border_color(transparent)
-                    .text_color(ink3)
-                    .hover(move |refinement| refinement.text_color(ink));
+                    .text_color(ink3);
+                if !option.disabled {
+                    item = item.hover(move |refinement| refinement.text_color(ink));
+                }
             }
 
             if option.expandable {
                 let option_id = option.id.clone();
                 let toggle = on_toggle.clone();
                 let progress = progress_of(option);
-                let expander = div()
+                let mut expander = div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_center()
                     .size(style.px(SEGMENTED_EXPANDER))
-                    .cursor_pointer()
                     .child(parts.part(settings_menu_icon(style.px(14.0), item_color, progress)))
-                    .id(ElementId::named_usize(base.clone(), index * 2 + 1))
-                    .on_click(move |_, window, cx| {
+                    .id(ElementId::named_usize(base.clone(), index * 2 + 1));
+                if !option.disabled {
+                    expander = expander.cursor_pointer().on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         (toggle)(option_id.as_ref(), window, cx);
                     });
+                }
                 item = item.child(expander);
             }
 
@@ -865,9 +888,19 @@ pub fn segmented_with_progress(
             let select = on_select.clone();
             let item = item
                 .child(parts.part(option.label.clone()))
-                .id(ElementId::named_usize(base.clone(), index * 2))
+                .id(ElementId::named_usize(base.clone(), index * 2));
+            if option.disabled {
+                let mut item = item.opacity(0.45).cursor_default();
+                if let Some(hint) = option.disabled_hint.clone() {
+                    item = item.tooltip(move |_, cx| {
+                        cx.new(|_| DisabledHintTip(hint.clone(), style)).into()
+                    });
+                }
+                return item.into_any_element();
+            }
+            let item = item
                 .on_click(move |_, window, cx| (select)(option_id.as_ref(), window, cx));
-            parts.button(item, style.metrics)
+            parts.button(item, style.metrics).into_any_element()
         })
         .collect();
 
@@ -885,28 +918,137 @@ pub fn segmented_with_progress(
         .children(items)
 }
 
+struct DisabledHintTip(SharedString, ControlStyle);
+
+impl Render for DisabledHintTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(self.1.px(9.0))
+            .py(self.1.px(6.0))
+            .rounded(self.1.px(8.0))
+            .bg(self.1.color("menu-solid"))
+            .text_color(self.1.color("ink"))
+            .font(font(FONT_BODY))
+            .text_size(px(self.1.font_size(11.5)))
+            .line_height(px(self.1.font_size(11.5) * 1.45))
+            .child(self.0.clone())
+    }
+}
+
+thread_local! {
+    static TASKBAR_PREVIEW_CACHE: RefCell<Vec<(u8, u32, Arc<gpui::RenderImage>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn taskbar_preview_image(kind: TaskbarStylePreview, side_px: u32) -> Arc<gpui::RenderImage> {
+    use vxe_core::taskbar_icon::{DeviceIcon, render_fill, render_ring};
+    use vxe_core::tray_icon::GREEN;
+    let variant = match kind {
+        TaskbarStylePreview::Fill => 0,
+        TaskbarStylePreview::Ring => 1,
+        TaskbarStylePreview::Value => 2,
+    };
+    TASKBAR_PREVIEW_CACHE.with_borrow_mut(|cache| {
+        if let Some((_, _, image)) = cache
+            .iter()
+            .find(|(v, side, _)| *v == variant && *side == side_px)
+        {
+            return Arc::clone(image);
+        }
+        let raster = match kind {
+            TaskbarStylePreview::Fill => {
+                render_fill(DeviceIcon::Mouse, 90, false, GREEN, false, side_px)
+            }
+            TaskbarStylePreview::Ring => render_ring(DeviceIcon::Mouse, 90, false, GREEN, side_px),
+            TaskbarStylePreview::Value => {
+                unreachable!("Value 预览走独立线框绘制，不经缓存栅格化")
+            }
+        };
+        let mut raw = raster.rgba;
+        for pixel in raw.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let bgra = image::RgbaImage::from_raw(raster.width, raster.height, raw)
+            .expect("BGRA swap keeps the buffer length");
+        let image = Arc::new(gpui::RenderImage::new(vec![image::Frame::new(bgra)]));
+        if cache.len() >= 12 {
+            cache.remove(0);
+        }
+        cache.push((variant, side_px, Arc::clone(&image)));
+        image
+    })
+}
+
 fn segmented_preview(
     preview: SegmentedPreview,
     color: Rgba,
     style: ControlStyle,
     parts: &PressParts,
 ) -> impl IntoElement + use<> {
-    let cell = div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(style.px(24.0));
+    use vxe_core::tray_icon::GREEN;
+    let green = gpui::rgb(u32::from_be_bytes([0, GREEN[0], GREEN[1], GREEN[2]]));
     match preview {
-        SegmentedPreview::Tray { kind, level } => cell.child(parts.part(icons::tray_style_icon(
-            kind,
-            level,
-            style.metrics.s(24.0),
-            gpui::rgb(0x3ce28a),
-        ))),
-        SegmentedPreview::Device(name) => {
-            cell.child(parts.part(icons::device_icon(name, style.metrics.s(20.0), color)))
+        SegmentedPreview::Taskbar {
+            kind: TaskbarStylePreview::Value,
+            ..
+        } => {
+            // 45px 槽：24px 鼠标线框（与填充图标同高）+ 2px 间距 + 16px 粗体绿色「90」。
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(style.metrics.s(2.0)))
+                .w(style.px(45.0))
+                .h(style.px(24.0))
+                .child(parts.part(icons::device_icon(
+                    DeviceIconName::Mouse,
+                    style.metrics.s(24.0),
+                    gpui::rgb(0x9aa6b8),
+                )))
+                .child(parts.part(
+                    div()
+                        .font(font(FONT_BODY))
+                        .text_size(px(style.font_size(16.0)))
+                        .line_height(px(style.font_size(16.0)))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(green)
+                        .child("90"),
+                ))
         }
+        SegmentedPreview::Taskbar { kind, side_px } => {
+            // 按显示端物理像素栅格化（1:1 贴图），避免 GPU 缩小/直通 alpha 过滤出暗边黑点。
+            let image = taskbar_preview_image(kind, side_px);
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(style.px(24.0))
+                .child(parts.part(
+                    gpui::img(gpui::ImageSource::Render(image))
+                        .size(style.px(24.0))
+                        .object_fit(gpui::ObjectFit::Contain),
+                ))
+        }
+        SegmentedPreview::Tray { kind, level } => div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(style.px(24.0))
+            .child(parts.part(icons::tray_style_icon(
+                kind,
+                level,
+                style.metrics.s(24.0),
+                green,
+            ))),
+        SegmentedPreview::Device(name) => div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(style.px(24.0))
+            .child(parts.part(icons::device_icon(name, style.metrics.s(20.0), color))),
     }
 }
 
@@ -1732,6 +1874,7 @@ pub fn state_chip_color(charging: bool, fallback: Rgba, good: Rgba) -> Rgba {
 /// Bold 15 px `--font-body` text; `charging` forces the `--ink-good` colour and
 /// prefixes the bolt glyph, otherwise `color` is used (the caller resolves
 /// `ok`/`sleep`/`absent`/`error` from the device state).
+#[cfg(test)]
 pub fn state_chip(
     state_text: impl Into<SharedString>,
     charging: bool,
@@ -1863,7 +2006,13 @@ pub fn fold_section_with_progress(
         RowSize::Sub => 18.0,
     };
     let body_padding = fold_body_padding(size);
-    let hint_text = if expanded { "收起" } else { "展开设置" };
+    let hint_text = if disabled {
+        "已关闭"
+    } else if expanded {
+        "收起"
+    } else {
+        "展开设置"
+    };
     let hint_size = match size {
         RowSize::Row => 13.0,
         RowSize::Sub => 12.5,
@@ -2079,6 +2228,8 @@ enum TextFieldPresentation {
     Framed,
     Bare,
     StepperValue,
+    /// Centered text in an accent-bordered, transparent frame (diagnostic model input).
+    CenteredAccent,
 }
 
 /// Build a [`TextField`] view entity (`cx.new(|cx| text_field(...))`).
@@ -2169,6 +2320,14 @@ impl TextField {
         self
     }
 
+    /// Centered text in an accent-bordered field with no fill (diagnostic model input).
+    pub fn with_centered_accent(mut self, cx: &mut Context<Self>) -> Self {
+        self.presentation = TextFieldPresentation::CenteredAccent;
+        self.input
+            .update(cx, |input, cx| input.set_text_align(TextAlign::Center, cx));
+        self
+    }
+
     /// The underlying editing engine.
     pub fn input(&self) -> &Entity<InputState> {
         &self.input
@@ -2251,7 +2410,17 @@ impl Render for TextField {
             if bare {
                 editor.h_full().text_size(px(style.font_size(11.9)))
             } else {
-                let (border, shadow) = if handle.is_focused(window) {
+                let accent_frame = self.presentation == TextFieldPresentation::CenteredAccent;
+                let (border, shadow) = if accent_frame {
+                    (
+                        tokens.color("accent"),
+                        if handle.is_focused(window) {
+                            box_shadows(style, "focus-shadow")
+                        } else {
+                            Vec::new()
+                        },
+                    )
+                } else if handle.is_focused(window) {
                     (tokens.color("focus"), box_shadows(style, "focus-shadow"))
                 } else {
                     (tokens.color("ctrl-line"), box_shadows(style, "ctrl-shadow"))
@@ -2262,7 +2431,9 @@ impl Render for TextField {
                     .rounded(style.px(tokens.r_ctrl()))
                     .border_1()
                     .border_color(border)
-                    .bg(gradient_or(tokens, "ctrl-bg", tokens.color("card-hi")))
+                    .when(!accent_frame, |el| {
+                        el.bg(gradient_or(tokens, "ctrl-bg", tokens.color("card-hi")))
+                    })
                     .shadow(shadow)
                     .text_size(px(style.font_size(15.0)));
                 editor

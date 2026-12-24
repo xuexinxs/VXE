@@ -36,9 +36,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
-    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
-    SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    DIGCF_ALLCLASSES, DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+    SP_DEVICE_INTERFACE_DETAIL_DATA_W, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME,
+    SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiEnumDeviceInterfaces,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceInterfaceDetailW,
+    SetupDiGetDeviceRegistryPropertyW,
 };
 use windows::Win32::Devices::HumanInterfaceDevice::{
     HIDP_CAPS, HidD_FreePreparsedData, HidD_GetFeature, HidD_GetInputReport,
@@ -533,31 +535,6 @@ pub struct ReportCaps {
     pub in_len: u16,
     pub out_len: u16,
     pub feat_len: u16,
-}
-
-/// 扫描列表用：不读产品/厂商字符串（个别驱动会阻塞），只要 VID/PID/usage。
-pub fn list_hid_basic(read_only: bool) -> Vec<HidDevice> {
-    list_interfaces(0, read_only, false)
-        .into_iter()
-        .map(|interface| interface.dev)
-        .collect()
-}
-
-/// 同 [`list_hid_basic`]，同时带上接口声明的报告长度。
-pub fn list_hid_basic_with_caps(read_only: bool) -> Vec<(HidDevice, ReportCaps)> {
-    list_interfaces(0, read_only, false)
-        .into_iter()
-        .map(|interface| {
-            (
-                interface.dev,
-                ReportCaps {
-                    in_len: interface.in_len,
-                    out_len: interface.out_len,
-                    feat_len: interface.feat_len,
-                },
-            )
-        })
-        .collect()
 }
 
 /// 带产品/厂商字符串的扫描：型号目录需要产品名区分共用 VID:PID。
@@ -1086,6 +1063,15 @@ fn interface_ok(
     true
 }
 
+/// 只有 `profile_interface_ok` 会读产品串的协议才在枚举时读取字符串，
+/// 避免全量读取被个别驱动阻塞。
+fn profile_needs_product_strings(profile: &Profile) -> bool {
+    matches!(
+        profile.id.as_str(),
+        "mchose-v9-headset" | "xiberia-k03s" | "nuphy-io"
+    )
+}
+
 /// 协议私有接口门控：按报告长度、usage 和产品串排除同 VID:PID 下的错误集合。
 fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
     match profile.id.as_str() {
@@ -1172,7 +1158,17 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
         "hyperx-pulsefire-wireless" => interface.in_len >= 6 && interface.out_len >= 2,
         "razer-avnera-headset" => interface.feat_len >= 64,
         "razer-barracuda-2-4" => interface.in_len >= 17 && interface.out_len >= 64,
-        "razer-kraken-v4" => interface.in_len >= 63 && interface.out_len >= 64,
+        "razer-kraken-v4" => {
+            matches!(interface.dev.usage_page, 0xFF14 | 0xFF00)
+                && interface.in_len >= 63
+                && interface.out_len >= 64
+        }
+        "razer-blackshark-hyperspeed" => {
+            matches!(interface.dev.usage_page, 0xFF14 | 0xFF00)
+                && interface.in_len >= 64
+                && interface.out_len >= 64
+        }
+        "razer-blackshark-v3x" => interface.dev.interface_no == Some(0) && interface.feat_len >= 64,
         "astro-a30-f2" => interface.in_len == 271 && interface.out_len == 271,
         "rog-strix-go-wired" => interface.dev.interface_no == Some(3) && interface.feat_len >= 23,
         "roccat-kone-pro-air" => interface.in_len == 65 && interface.out_len == 65,
@@ -1208,6 +1204,47 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
         }
         "rawm-mouse" => interface.in_len >= 65 && interface.out_len >= 65,
         "turtle-beach-stealth-pro" => interface.in_len >= 16 && interface.out_len >= 62,
+        "vxe-v3-nk" => interface.in_len == 17 && interface.out_len == 17,
+        "hecate-g5m-pro-dual8k" => interface.in_len == 64 && interface.out_len == 64,
+        "aula-hfd-2g4-keyboard" => interface.in_len == 33 && interface.out_len == 33,
+        "gamebooster-gb" => interface.feat_len == 41,
+        "scuf-blitzwave" => interface.in_len >= 65 && interface.out_len >= 65,
+        "akko-hfd-receiver" => interface.dev.interface_no == Some(0) && interface.feat_len == 65,
+        "xiaomi-mouse4-pro" => interface.in_len >= 32 && interface.out_len >= 32,
+        "atk-nearlink-evision" => interface.in_len >= 64 && interface.out_len >= 64,
+        "zhuaudio-dailing" => {
+            interface.dev.interface_no == Some(4)
+                && interface.in_len == 64
+                && interface.out_len == 64
+                && ((interface.dev.usage_page == 0xFF05 && interface.dev.usage == 0x0001)
+                    || (interface.dev.usage_page == 0xFF02 && interface.dev.usage == 0x0002))
+        }
+        "durgod-k330w-passive" => interface.in_len == 65,
+        "rog-raikiri-2" => interface.in_len >= 64 && interface.out_len >= 64,
+        "turtle-beach-stealth600" => interface.out_len >= 62 && interface.in_len >= 4,
+        "cosmic-byte-orbit" => interface.in_len >= 2,
+        "io-graphite-2-pro" => interface.feat_len == 64,
+        "pulsar-es" => interface.feat_len == 64,
+        "powercolor-am10" => interface.in_len >= 10 && interface.out_len >= 65,
+        "hyperx-haste2-s" => interface.in_len >= 8 && interface.out_len >= 8,
+        "sony-inzone-mouse-a" => {
+            interface.dev.interface_no == Some(2)
+                && interface.in_len >= 64
+                && interface.out_len >= 64
+                && ((interface.dev.usage_page == 0xFF90 && interface.dev.usage == 0xFF00)
+                    || (interface.dev.usage_page == 0xFF00 && interface.dev.usage == 0x0001))
+        }
+        "corsair-slipstream-v2" => {
+            interface.dev.usage_page == 0xFF42
+                && interface.dev.usage == 0x0001
+                && interface.in_len >= 16
+                && interface.out_len >= 64
+        }
+        "ajazz-ak820-pro-qmk" => {
+            interface.dev.interface_no == Some(3)
+                && interface.in_len >= 31
+                && interface.out_len >= 33
+        }
         _ => true,
     }
 }
@@ -1740,10 +1777,102 @@ fn parse_mchose_v9(raw: &[u8]) -> (Option<i64>, bool) {
         return (None, false);
     }
     let level = i64::from(raw[2]);
+    if level > 100 {
+        return (None, false);
+    }
     match raw[3] {
-        0x02 if level <= 100 => (Some(level), false),
+        0x00 if (1..=100).contains(&level) => (Some(level), false),
+        0x02 => (Some(level), false),
+        0x03 => (Some(level), true),
         0x04 if level == 100 => (Some(level), false),
         _ => (None, false),
+    }
+}
+
+fn parse_durgod_k330w(raw: &[u8]) -> (Option<i64>, bool) {
+    let r = strip_report_zero(raw);
+    if r.len() < 9 || r[0] != 0x83 || r[1] != 0x07 || r[2] != 0xE3 {
+        return (None, false);
+    }
+    if (r[3] & 0xEF) != 0 || r[4] != 0xC1 || r[5] != 0x01 || r[6] != 0x00 || r[7] != 0x01 {
+        return (None, false);
+    }
+    let level = r[8];
+    (1..=100).contains(&level).then_some(i64::from(level)).map_or((None, false), |v| (Some(v), false))
+}
+
+/// 内部哨兵：设备明确回复「充电中、电量不可用」时传给采样流程，最终汇总为
+/// `Ok` 且 `level = None`（展示层回退到上次电量）。
+const LEVEL_UNKNOWN_CHARGING: i64 = -1;
+
+fn parse_iton_battery(bat: u8) -> Option<(i64, bool)> {
+    match bat {
+        // 机械师/ITON：0xBC = 充电中、电量不可用；0xBD = 已充满 100%。
+        0xBC => Some((LEVEL_UNKNOWN_CHARGING, true)),
+        0xBD => Some((100, false)),
+        1..=100 => Some((i64::from(bat), false)),
+        _ => None,
+    }
+}
+
+/// 走 `A1 02 04 ...` 的标签尾部（`(tag, len)` 后跟固定载荷长度）。
+fn iton_walk_info_tlvs(raw: &[u8], start: usize) -> Option<u8> {
+    let mut at = start;
+    let mut bat = None;
+    while at < raw.len() {
+        if raw[at] == 0 {
+            if raw[at..].iter().any(|byte| *byte != 0) {
+                return None;
+            }
+            break;
+        }
+        if at + 2 > raw.len() {
+            return None;
+        }
+        let length = match (raw[at], raw[at + 1]) {
+            (0x02, 0x11) => 4,
+            (0x02, 0x13) => 6,
+            (0x02, 0x25) => 1,
+            (0x02, 0x26) => 1,
+            _ => return None,
+        };
+        if at + 2 + length > raw.len() {
+            return None;
+        }
+        if (raw[at], raw[at + 1]) == (0x02, 0x25) {
+            if bat.is_some() {
+                return None;
+            }
+            bat = raw.get(at + 2).copied();
+        }
+        at += 2 + length;
+    }
+    bat
+}
+
+fn parse_iton_l8_air(raw: &[u8]) -> (Option<i64>, bool) {
+    if raw.len() != 64 || raw[0] != 0xA1 || raw[1] != 0x02 {
+        return (None, false);
+    }
+    let bat = if raw[2] == 0x25 {
+        if raw[4..].iter().any(|byte| *byte != 0) {
+            return (None, false);
+        }
+        raw[3]
+    } else if raw[2] == 0x04 {
+        let Some(bat) = [5usize, 6usize]
+            .into_iter()
+            .find_map(|start| iton_walk_info_tlvs(raw, start))
+        else {
+            return (None, false);
+        };
+        bat
+    } else {
+        return (None, false);
+    };
+    match parse_iton_battery(bat) {
+        Some((level, charging)) => (Some(level), charging),
+        None => (None, false),
     }
 }
 
@@ -1796,6 +1925,15 @@ fn special_reject_reason(profile: &Profile, raw: &[u8]) -> String {
                     }
                 }
                 other => format!("状态不符（raw[3]=0x{other:02X}，允许 0x02/0x04）"),
+            }
+        }
+        "iton-l8-air" => {
+            if raw.len() != 64 {
+                format!("长度不符（收到 {} 字节，期望 64）", raw.len())
+            } else if raw.first() != Some(&0xA1) || raw.get(1) != Some(&0x02) {
+                "标记不符（期望 A1 02 帧头）".to_string()
+            } else {
+                "电量字节无效（0x25 标签值不是 1..=100 / 0xBC / 0xBD）".to_string()
             }
         }
         "rapoo-v700diy-passive" => {
@@ -1878,6 +2016,9 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     if profile.id == "mchose-v9-headset" {
         special!(parse_mchose_v9(raw));
     }
+    if profile.id == "durgod-k330w-passive" {
+        special!(parse_durgod_k330w(raw));
+    }
     if profile.id == "xiberia-k03s" {
         special!(parse_xiberia_k03s(raw));
     }
@@ -1892,6 +2033,9 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     }
     if profile.id == "rainy75-v2" {
         special!(parse_rainy75_v2(raw));
+    }
+    if profile.id == "iton-l8-air" {
+        special!(parse_iton_l8_air(raw));
     }
     if profile.id == "rapoo-v700diy-passive" {
         special!(parse_rapoo_v700diy(raw));
@@ -2315,6 +2459,206 @@ fn matches_instance(device: &HidDevice, instance: &str) -> bool {
     instance.is_empty() || device.instance == instance
 }
 
+/// 实例匹配：接收器按绑定实例严格匹配；有线 PID 的实例路径与接收器不同，
+/// 同一 VID 下出现该有线 PID 的接口时允许命中。
+fn wired_identity(dev: &DeviceSpec) -> (&str, &str) {
+    let vid = dev.wired_vid.trim();
+    (
+        if vid.is_empty() { dev.vid.trim() } else { vid },
+        dev.wired_pid.trim(),
+    )
+}
+
+fn matches_instance_for(device: &HidDevice, dev: &DeviceSpec) -> bool {
+    let (wired_vid, wired) = wired_identity(dev);
+    (!wired.is_empty()
+        && device.vid.eq_ignore_ascii_case(wired_vid)
+        && device.pid.eq_ignore_ascii_case(wired))
+        || matches_instance(device, &dev.instance)
+}
+
+fn is_bluetooth_instance(id: &str) -> bool {
+    id.starts_with("bthenum\\")
+        || id.starts_with("bthle\\")
+        || id.starts_with("bth\\")
+        || id.starts_with("bthhfenum\\")
+        || id.starts_with("bluetooth\\")
+}
+
+fn is_usb_instance(id: &str) -> bool {
+    id.starts_with("usb\\") || id.starts_with("hid\\")
+}
+
+/// 枚举当前在位的 PnP 设备（实例路径小写 + 友好名/设备描述小写），短暂缓存避免同一次刷新重复枚举。
+pub fn pnp_devices() -> Vec<(String, String)> {
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<(String, String)>)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = cache.lock() else {
+        return Vec::new();
+    };
+    if let Some((at, list)) = guard.as_ref()
+        && at.elapsed() < Duration::from_millis(250)
+    {
+        return list.clone();
+    }
+    let list = enumerate_pnp_devices();
+    *guard = Some((Instant::now(), list.clone()));
+    list
+}
+
+fn enumerate_pnp_devices() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    // SAFETY: class/enumerator are documented optional (NULL); present+all classes is valid.
+    let set = unsafe {
+        SetupDiGetClassDevsW(
+            None,
+            PCWSTR::null(),
+            None,
+            DIGCF_PRESENT | DIGCF_ALLCLASSES,
+        )
+    };
+    let Ok(set) = set else {
+        return out;
+    };
+    let mut index = 0u32;
+    loop {
+        let mut data = SP_DEVINFO_DATA {
+            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `set` is live and `data` is an initialized out-parameter.
+        if unsafe { SetupDiEnumDeviceInfo(set, index, &mut data) }.is_err() {
+            break;
+        }
+        index += 1;
+        let mut id_buf = [0u16; 512];
+        // SAFETY: `data` comes from the enumeration; buffer is valid.
+        if unsafe { SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut id_buf), None) }.is_err() {
+            continue;
+        }
+        let end = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
+        let id = String::from_utf16_lossy(&id_buf[..end]).to_ascii_lowercase();
+        let mut name = String::new();
+        for prop in [SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC] {
+            let mut bytes = [0u8; 512];
+            let mut required = 0u32;
+            // SAFETY: `data` is live; buffer/out-size are valid.
+            if unsafe {
+                SetupDiGetDeviceRegistryPropertyW(
+                    set,
+                    &data,
+                    prop,
+                    None,
+                    Some(&mut bytes),
+                    Some(&mut required),
+                )
+            }
+            .is_ok()
+            {
+                let byte_len = (required as usize).min(bytes.len());
+                let mut units = Vec::with_capacity(byte_len / 2);
+                for chunk in bytes[..byte_len - byte_len % 2].chunks_exact(2) {
+                    let code = u16::from_le_bytes([chunk[0], chunk[1]]);
+                    if code == 0 {
+                        break;
+                    }
+                    units.push(code);
+                }
+                if !units.is_empty() {
+                    name = String::from_utf16_lossy(&units).to_ascii_lowercase();
+                    break;
+                }
+            }
+        }
+        out.push((id, name));
+    }
+    // SAFETY: `set` came from SetupDiGetClassDevsW and is released exactly once.
+    let _ = unsafe { SetupDiDestroyDeviceInfoList(set) };
+    out
+}
+
+fn usb_instance_has(id: &str, vid: &str, pid: &str) -> bool {
+    is_usb_instance(id)
+        && !is_bluetooth_instance(id)
+        && id.contains(&format!(
+            "vid_{}&pid_{}",
+            vid.to_ascii_lowercase(),
+            pid.to_ascii_lowercase()
+        ))
+}
+
+/// 当前在位的 PnP/USB 设备中是否存在指定 VID:PID（不含蓝牙节点）。
+pub fn present_usb_device(vid: &str, pid: &str) -> bool {
+    pnp_devices()
+        .iter()
+        .any(|(id, _)| usb_instance_has(id, vid, pid))
+}
+
+/// 当前在位的 USB/HID 设备中是否存在指定厂商 VID（不限 PID）。
+pub fn present_usb_vendor(vid: &str) -> bool {
+    let needle = format!("vid_{}&", vid.to_ascii_lowercase());
+    pnp_devices().iter().any(|(id, _)| {
+        is_usb_instance(id) && !is_bluetooth_instance(id) && id.contains(&needle)
+    })
+}
+
+/// 当前在位的蓝牙节点中是否有名称包含任一关键词的设备。
+pub fn present_bluetooth_name_contains(needles: &[&str]) -> bool {
+    pnp_devices().iter().any(|(id, name)| {
+        is_bluetooth_instance(id)
+            && needles
+                .iter()
+                .any(|needle| !needle.is_empty() && name.contains(&needle.to_ascii_lowercase()))
+    })
+}
+
+/// 当前是否插着有线 USB（`wired_vid`/`wired_pid` 或 `wired_match` 命中在位设备）。
+pub fn wired_connected(dev: &DeviceSpec) -> bool {
+    let explicit_vid = dev.wired_vid.trim();
+    let vid = if explicit_vid.is_empty() {
+        dev.vid.trim()
+    } else {
+        explicit_vid
+    };
+    let pid = dev.wired_pid.trim();
+    // 配置了 wired_vid 但没写 wired_pid 时，按整个 VID 匹配。
+    let has_identity = !vid.is_empty() && (!pid.is_empty() || !explicit_vid.is_empty());
+    if has_identity {
+        if !pid.is_empty()
+            && list_interfaces(0, true, false).into_iter().any(|interface| {
+                !interface.dev.is_bluetooth
+                    && interface.dev.vid.eq_ignore_ascii_case(vid)
+                    && interface.dev.pid.eq_ignore_ascii_case(pid)
+            })
+        {
+            return true;
+        }
+        let devices = pnp_devices();
+        if pid.is_empty() {
+            if present_usb_vendor(vid) {
+                return true;
+            }
+        } else if devices
+            .iter()
+            .any(|(id, _)| usb_instance_has(id, vid, pid))
+        {
+            return true;
+        }
+    }
+    let needle = dev.wired_match.trim();
+    if !needle.is_empty() {
+        let needle = needle.to_ascii_lowercase();
+        if pnp_devices().iter().any(|(id, name)| {
+            is_usb_instance(id)
+                && !is_bluetooth_instance(id)
+                && (name.contains(&needle) || id.contains(&needle))
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn matches_profile_pid(device: &HidDevice, profile: &Profile) -> bool {
     // New filtered protocols never widen a read to another product of the vendor.
     !profile.request.read_matching
@@ -2357,6 +2701,13 @@ fn matching_result(
             charging,
         };
     }
+    if samples.contains(&LEVEL_UNKNOWN_CHARGING) {
+        return ReadResult {
+            state: BatteryState::Ok,
+            level: None,
+            charging: true,
+        };
+    }
     if validates_zero(profile) {
         ReadResult {
             state: BatteryState::Ok,
@@ -2370,6 +2721,11 @@ fn matching_result(
             charging,
         }
     }
+}
+
+/// 2.4G 唤醒瞬间首帧可能被丢（上游 SONiX 同款做法），无回包时立即再问一次。
+fn retries_silent(profile: &Profile) -> bool {
+    matches!(profile.id.as_str(), "sonix-keyboard" | "eweadn-x87")
 }
 
 /// Try every candidate interface in order; the first one that answers wins.
@@ -2387,6 +2743,7 @@ fn try_interfaces(
     let attempts = (profile.sampling.attempts as usize).max(1);
     let stable = (profile.sampling.stable_count as usize).max(1);
     let pick = profile.sampling.pick;
+    let retry_silent = retries_silent(profile);
 
     for interface in candidates {
         if CLOUD_FLIGHT_PROFILES.contains(&profile.id.as_str()) {
@@ -2402,7 +2759,12 @@ fn try_interfaces(
         // An interface whose PID is the wired PID is charging by definition.
         let wired_by_pid = !wired_pid.is_empty() && interface.dev.pid == wired_pid;
         let (samples, charging) = collect_samples(attempts, stable, wired_by_pid, |wired| {
-            sample(interface, wired, profile, payload)
+            let first = sample(interface, wired, profile, payload);
+            if retry_silent && first.0.is_none() {
+                sample(interface, wired, profile, payload)
+            } else {
+                first
+            }
         });
         let result = if profile.request.read_matching && !samples.is_empty() {
             Some(matching_result(profile, &samples, charging, pick))
@@ -2441,7 +2803,7 @@ fn read_zowie_dw(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             interface.dev.vid == dev.vid
                 && interface.dev.usage_page == 0xFF03
                 && interface.out_len == 16
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         });
     let reply = list_interfaces(0xFF00, true, false)
         .into_iter()
@@ -2449,7 +2811,7 @@ fn read_zowie_dw(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             interface.dev.vid == dev.vid
                 && interface.dev.usage_page == 0xFF04
                 && interface.in_len == 16
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         });
     let (Some(command), Some(reply)) = (command, reply) else {
         return None;
@@ -2586,10 +2948,10 @@ fn read_evision_keyboard(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResu
     } else {
         0
     };
-    let targets: Vec<Interface> = list_interfaces(floor, true, false)
+    let targets: Vec<Interface> = list_interfaces(floor, true, true)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .filter(|interface| profile_interface_ok(profile, interface))
         .collect();
@@ -2853,6 +3215,16 @@ fn hero_battery_from_packet(packet: &[u8]) -> Option<(u8, bool)> {
     (level <= 100).then_some((level, packet[7] & 0xF0 != 0))
 }
 
+const HERO68_AIR_UUID: &[u8] = &[0x12, 0, 0, 0, 0, 0x0A];
+const EWEADN_X98_UUID: &[u8] = &[0x14, 0, 0, 0, 0, 0x03];
+
+fn hero_identity_ok(packet: &[u8]) -> bool {
+    hero_response_matches(packet, 0x82, 1, 6)
+        && packet
+            .get(6..12)
+            .is_some_and(|uuid| uuid == HERO68_AIR_UUID || uuid == EWEADN_X98_UUID)
+}
+
 fn read_hero68_air(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     let rule = &profile.match_rule;
     let vid = dev.vid.to_ascii_uppercase();
@@ -2861,15 +3233,13 @@ fn read_hero68_air(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
         .into_iter()
         .find(|interface| {
             interface_ok(interface, &vid, rule, want_bluetooth)
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
                 && matches_profile_pid(&interface.dev, profile)
                 && profile_interface_ok(profile, interface)
         })?;
     let handle = open_path_with(&interface.dev.path, Access::Write, true)?;
     let identity = hero_exchange(&handle, &hero_command(0x82, 0x01, 6), 1_200)?;
-    if !hero_response_matches(&identity, 0x82, 1, 6)
-        || identity.get(6..12) != Some(&[0x12, 0, 0, 0, 0, 0x0A])
-    {
+    if !hero_identity_ok(&identity) {
         return None;
     }
     let battery = hero_exchange(&handle, &hero_command(0x87, 0x00, 2), 1_200)?;
@@ -2909,7 +3279,7 @@ fn read_razer_90b(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     let matching: Vec<Interface> = list_interfaces(floor, true, false)
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
     let all: Vec<&Interface> = matching.iter().collect();
@@ -3004,6 +3374,55 @@ fn strip_report_zero(buffer: &[u8]) -> &[u8] {
     }
 }
 
+/// 专用协议（ROG Omni 等）的原始 HID 交换结果。
+#[derive(Debug)]
+pub(crate) enum RogExchange {
+    Frame(Vec<u8>),
+    Asleep,
+    None,
+}
+
+/// 写查询帧（补零到报告长度），按 `accept` 等目标回包；`FF AA` 视为休眠。
+pub(crate) fn raw_exchange(
+    path: &str,
+    request: &[u8],
+    out_len: usize,
+    in_len: usize,
+    timeout_ms: u32,
+    accept: impl Fn(&[u8]) -> bool,
+) -> RogExchange {
+    let Some(handle) = open_path_with(path, Access::Write, true) else {
+        return RogExchange::None;
+    };
+    let in_len = in_len.max(1);
+    drain_handle(&handle, in_len, 16);
+    if !handle_write_sized(&handle, request, out_len.max(request.len()).max(1), 600) {
+        return RogExchange::None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return RogExchange::None;
+        }
+        let left = deadline
+            .saturating_duration_since(now)
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let Some(frame) = handle_read(&handle, in_len, left) else {
+            return RogExchange::None;
+        };
+        if (frame.len() >= 3 && frame[1] == 0xFF && frame[2] == 0xAA)
+            || (frame.len() >= 2 && frame[0] == 0xFF && frame[1] == 0xAA)
+        {
+            return RogExchange::Asleep;
+        }
+        if accept(&frame) {
+            return RogExchange::Frame(frame);
+        }
+    }
+}
+
 /// 按 profile 的匹配规则、实例与 known_ids 选出候选接口（精确 PID 优先）。
 fn custom_interfaces(dev: &DeviceSpec, profile: &Profile) -> Vec<Interface> {
     let rule = &profile.match_rule;
@@ -3016,13 +3435,14 @@ fn custom_interfaces(dev: &DeviceSpec, profile: &Profile) -> Vec<Interface> {
     } else {
         0
     };
-    let targets: Vec<Interface> = list_interfaces(floor, true, false)
-        .into_iter()
-        .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
-        .filter(|interface| matches_profile_pid(&interface.dev, profile))
-        .filter(|interface| profile_interface_ok(profile, interface))
-        .collect();
+    let targets: Vec<Interface> =
+        list_interfaces(floor, true, profile_needs_product_strings(profile))
+            .into_iter()
+            .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
+            .filter(|interface| matches_instance_for(&interface.dev, dev))
+            .filter(|interface| matches_profile_pid(&interface.dev, profile))
+            .filter(|interface| profile_interface_ok(profile, interface))
+            .collect();
     let mut ordered: Vec<&Interface> = Vec::new();
     if !pid.is_empty() || !wired_pid.is_empty() {
         for interface in targets.iter().filter(|interface| {
@@ -3109,6 +3529,9 @@ fn parse_nuphy_battery(raw: &[u8], offset: u16) -> Option<(u8, bool)> {
 }
 
 fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    if dev.pid.eq_ignore_ascii_case("8F01") {
+        return read_nuphy_dongle(dev, profile);
+    }
     for interface in custom_interfaces(dev, profile) {
         let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
             continue;
@@ -3747,7 +4170,7 @@ fn read_bloody_esignal(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult
                 && interface.dev.usage_page == 0xFF02
                 && interface.dev.usage == 0x0001
                 && interface.feat_len == 9
-                && matches_instance(&interface.dev, &dev.instance)
+                && matches_instance_for(&interface.dev, dev)
         }) else {
             continue;
         };
@@ -3938,7 +4361,7 @@ fn read_areson_25a7(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             && interface.dev.usage_page == 0xFF02
             && interface.dev.usage == 0x0002
             && interface.feat_len >= 17
-            && matches_instance(&interface.dev, &dev.instance)
+            && matches_instance_for(&interface.dev, dev)
     })?;
     let input = interfaces.iter().find(|interface| {
         interface.dev.vid == vid
@@ -4740,7 +5163,7 @@ fn waizowl_request(cmd: [u8; 4]) -> [u8; 65] {
 }
 
 fn read_waizowl_ogm(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
-    let cable = dev.pid.eq_ignore_ascii_case("07A0");
+    let cable = matches!(dev.pid.to_ascii_uppercase().as_str(), "07A0" | "072D");
     let cmd = if cable {
         [0x01, 0x00, 0x81, 0x01]
     } else {
@@ -5636,7 +6059,8 @@ fn razer_kraken_ask(
 }
 
 fn read_razer_kraken_v4(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
-    let domain = if dev.pid.eq_ignore_ascii_case("056C") {
+    let pid = dev.pid.to_ascii_uppercase();
+    let domain = if matches!(pid.as_str(), "056C" | "0568" | "0588") {
         0x80
     } else {
         0x00
@@ -5656,6 +6080,1449 @@ fn read_razer_kraken_v4(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResul
         let charging = razer_kraken_ask(&handle, in_len, out_len, domain, 0x2A)
             .is_some_and(|value| value == 1);
         return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+// ---- Plan §12-23: Razer HyperSpeed / V3 X, HECATE Dual 8K, GAMEBOOSTER, AULA HFD, SCUF,
+// Akko 25A7:2420, Xiaomi 4 Pro, ATK NearLink EVISION, ZhuAudio, Turtle Beach 600, Cosmic Byte,
+// IO Graphite 2 Pro, NuPhy WH80 dongle, DURGOD K330W ----
+
+fn parse_razer_mtk_reply(raw: &[u8], seq: u8, cmd: u8) -> Option<u8> {
+    if raw.len() < 64 || raw[0] != 0x02 {
+        return None;
+    }
+    if (raw[2] & 0x1F) != (seq & 0x1F) || raw[10] != cmd || raw[12] < 1 {
+        return None;
+    }
+    let checksum = raw[1..62].iter().fold(0u8, |acc, &byte| acc ^ byte);
+    if raw[62] != checksum && raw[62] != (checksum ^ 0x02) {
+        return None;
+    }
+    Some(raw[13])
+}
+
+fn razer_hyperspeed_ask(handle: &Handle, in_len: usize, domain: u8, cmd: u8) -> Option<u8> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let seq = (SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0x1F) as u8;
+    let mut frame = [0u8; 64];
+    frame[0] = 0x02;
+    frame[2] = 0x60 | seq;
+    frame[6] = 0x04;
+    frame[9] = domain;
+    frame[10] = cmd;
+    frame[62] = frame[..62].iter().fold(0u8, |acc, &byte| acc ^ byte);
+    drain_handle(handle, in_len, 4);
+    if !handle_write_sized(handle, &frame, 64, 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(650);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 200) as u32;
+        if let Some(raw) = handle_read(handle, in_len.max(64), left)
+            && let Some(value) = parse_razer_mtk_reply(&raw, seq, cmd)
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn read_razer_hyperspeed(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let domain = if dev.pid.eq_ignore_ascii_case("056E") {
+        0x00
+    } else {
+        0x80
+    };
+    let mut interfaces = custom_interfaces(dev, profile);
+    interfaces.sort_by_key(|interface| interface.dev.usage_page != 0xFF14);
+    for interface in interfaces {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let Some(level) =
+            razer_hyperspeed_ask(&handle, in_len, domain, 0x21).filter(|&level| level <= 100)
+        else {
+            continue;
+        };
+        let charging = razer_hyperspeed_ask(&handle, in_len, domain, 0x2A).is_some_and(|v| v > 0);
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn razer_v3x_get(path: &str, txid: u8, cmd: u8) -> Option<u8> {
+    for attempt in 0..4 {
+        if attempt > 0 {
+            thread::sleep(Duration::from_millis(30));
+        }
+        let mut request = [0u8; 64];
+        request[0] = 0x07;
+        request[2] = txid;
+        request[6] = 0x02;
+        request[7] = 0x07;
+        request[8] = cmd;
+        request[62] = request[3..=60].iter().fold(0u8, |acc, &byte| acc ^ byte);
+        if !set_feature_access(path, &request, 64, Access::Zero) {
+            return None;
+        }
+        thread::sleep(Duration::from_millis(60));
+        let Some(reply) = read_feature_compat(path, 0x07, 64) else {
+            continue;
+        };
+        if reply.len() < 63
+            || reply[2] != txid
+            || reply[7] != 0x07
+            || reply[8] != cmd
+            || reply[6] < 2
+        {
+            continue;
+        }
+        if reply[1] != 0x02 && reply[1] != 0x01 {
+            return None;
+        }
+        return Some(reply[10]);
+    }
+    None
+}
+
+fn read_razer_v3x(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static TXID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x40);
+    for interface in custom_interfaces(dev, profile) {
+        if interface.dev.interface_no != Some(0) {
+            continue;
+        }
+        let txid = (0x40 + (TXID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0x3F)) as u8;
+        let Some(level) =
+            razer_v3x_get(&interface.dev.path, txid, 0x80).filter(|&level| level <= 100)
+        else {
+            continue;
+        };
+        let charging = razer_v3x_get(&interface.dev.path, txid.wrapping_add(1), 0x84) == Some(1);
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn parse_hecate_dual8k_reply(raw: &[u8], cable: bool) -> Option<ReadResult> {
+    if raw.len() != 64 || raw[0] != 0xA1 || raw[1] != 0x02 {
+        return None;
+    }
+    if raw[26] != 0x02 || raw[27] != 0x25 || raw[28] != 1 {
+        return None;
+    }
+    let usb = cable && raw[30] == 0x02 && raw[31] == 0x26 && raw[32] == 0x01 && raw[33] == 0x03;
+    if raw[29] <= 100 {
+        if cable && raw[29] == 100 && !usb {
+            return None;
+        }
+        return Some(ok_reading(raw[29], false));
+    }
+    if !usb || raw[29] != 0xBC {
+        return None;
+    }
+    Some(ReadResult {
+        state: BatteryState::Ok,
+        level: None,
+        charging: true,
+    })
+}
+
+fn read_hecate_dual8k(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.in_len != 64 || interface.out_len != 64 {
+            continue;
+        }
+        let cable = interface.dev.pid.eq_ignore_ascii_case("D3F8");
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        drain_handle(&handle, 64, 4);
+        let mut request = [0u8; 64];
+        request[0] = 0xA0;
+        request[1] = 0x02;
+        if !handle_write_sized(&handle, &request, 64, 300) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 200) as u32;
+            if let Some(raw) = handle_read(&handle, 64, left)
+                && let Some(reading) = parse_hecate_dual8k_reply(&raw, cable)
+            {
+                return Some(reading);
+            }
+        }
+    }
+    None
+}
+
+fn parse_aula_hfd_reply(raw: &[u8]) -> Option<u8> {
+    let r = strip_report_zero(raw);
+    let r = if r.len() == 33 && r[0] == 0x55 {
+        &r[..32]
+    } else {
+        r
+    };
+    if r.len() != 32 || r[0] != 0x55 || r[1] != 0x10 || r[2] != 0x18 || r[3] != 0x00 {
+        return None;
+    }
+    let level = r[25];
+    (1..=100).contains(&level).then_some(level)
+}
+
+fn read_aula_hfd(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.in_len != 33 || interface.out_len != 33 {
+            continue;
+        }
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        for attempt in 0..2 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(60));
+            }
+            drain_handle(&handle, 33, 4);
+            let mut request = [0u8; 33];
+            request[1] = 0xAA;
+            request[2] = 0x10;
+            request[3] = 0x18;
+            if !handle_write(&handle, &request, 300) {
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_millis(750);
+            while Instant::now() < deadline && !read_should_abort() {
+                let left = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .clamp(1, 200) as u32;
+                if let Some(raw) = handle_read(&handle, 33, left)
+                    && let Some(level) = parse_aula_hfd_reply(&raw)
+                {
+                    return Some(ok_reading(level, false));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn gamebooster_selector(dev: &DeviceSpec) -> u8 {
+    if dev.vid.eq_ignore_ascii_case("B832") {
+        0x10
+    } else {
+        0
+    }
+}
+
+fn gamebooster_cable(pid: &str) -> bool {
+    matches!(
+        pid.to_ascii_uppercase().as_str(),
+        "4000" | "4100" | "4080" | "0010"
+    )
+}
+
+fn parse_gamebooster_reply(raw: &[u8], selector: u8, seq: u8) -> Option<Option<(u8, bool, u8)>> {
+    if raw.len() < 12 || raw[0] != 0x06 {
+        return None;
+    }
+    if raw[3] == 0 && raw[8] == 0 && raw[1..].iter().all(|&b| b == 0) {
+        return Some(None);
+    }
+    if raw[2] != selector || raw[3] != 0x81 || raw[4] != seq || raw[8] == 0 {
+        return None;
+    }
+    let value = raw[10];
+    Some(Some((value & 0x7F, value & 0x80 != 0, raw[9])))
+}
+
+fn read_gamebooster(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let selector = gamebooster_selector(dev);
+    let cable = gamebooster_cable(&dev.pid);
+    let attempts = if selector != 0 { 3 } else { 5 };
+    let wait_ms = if selector != 0 { 310 } else { 80 };
+    for interface in custom_interfaces(dev, profile) {
+        if interface.feat_len != 41 {
+            continue;
+        }
+        let path = interface.dev.path.as_str();
+        let mut silent = false;
+        for _ in 0..attempts {
+            let mut seq = (SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFF) as u8;
+            if seq == 0 {
+                seq = 1;
+            }
+            let mut request = [0u8; 41];
+            request[0] = 0x06;
+            request[2] = selector;
+            request[3] = 0x81;
+            request[4] = seq;
+            request[8] = 3;
+            if !set_feature_access(path, &request, 41, Access::Write) {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(wait_ms));
+            let Some(reply) = read_feature_compat(path, 0x06, 41) else {
+                continue;
+            };
+            match parse_gamebooster_reply(&reply, selector, seq) {
+                Some(None) => silent = true,
+                Some(Some((level, charging, link))) => {
+                    if !cable && link == 0 {
+                        continue;
+                    }
+                    return Some(ok_reading(level.min(100), charging));
+                }
+                None => continue,
+            }
+        }
+        if silent {
+            return None;
+        }
+    }
+    None
+}
+
+fn scuf_crc16(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn scuf_cobs_encode(input: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8];
+    let mut code = 0usize;
+    let mut dist = 1u8;
+    for &byte in input {
+        if byte == 0 {
+            out[code] = dist;
+            code = out.len();
+            out.push(0);
+            dist = 1;
+            continue;
+        }
+        out.push(byte);
+        dist = dist.wrapping_add(1);
+        if dist == 0 {
+            out[code] = 0xFF;
+            code = out.len();
+            out.push(0);
+            dist = 1;
+        }
+    }
+    out[code] = dist;
+    out
+}
+
+fn scuf_cobs_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < input.len() {
+        let code = usize::from(input[i]);
+        i += 1;
+        if code == 0 {
+            break;
+        }
+        for _ in 1..code {
+            if i >= input.len() {
+                return None;
+            }
+            out.push(input[i]);
+            i += 1;
+        }
+        if code < 0xFF && i < input.len() {
+            out.push(0);
+        }
+    }
+    Some(out)
+}
+
+fn scuf_build_frame(host: u8, session: u8, cmd: u16, payload: &[u8]) -> Vec<u8> {
+    let h0 = ((host & 7) << 2) | ((4u8 & 7) << 5);
+    let h1 = 1u8 | ((session & 0x0F) << 4);
+    let mut crc_in = vec![h0, h1, (cmd & 0xFF) as u8, (cmd >> 8) as u8];
+    crc_in.extend_from_slice(payload);
+    let crc = scuf_crc16(&crc_in);
+    let mut body = crc_in[2..].to_vec();
+    body.push(crc as u8);
+    body.push((crc >> 8) as u8);
+    let mut frame = vec![h0, h1];
+    frame.extend_from_slice(&scuf_cobs_encode(&body));
+    frame.push(0);
+    frame
+}
+
+fn scuf_looks_like_header(data: &[u8]) -> bool {
+    if data.len() < 2 {
+        return false;
+    }
+    let src = (data[0] >> 2) & 7;
+    let dst = (data[0] >> 5) & 7;
+    let pipe = data[1] & 0x0F;
+    (data[0] & 3) == 0
+        && (1..=5).contains(&src)
+        && (1..=5).contains(&dst)
+        && (1..=3).contains(&pipe)
+}
+
+fn scuf_parse_frame(raw: &[u8]) -> Option<(u8, u8, u16, u8, Vec<u8>)> {
+    let mut data = raw;
+    if data.len() >= 3
+        && (data[0] == 0x01 || data[0] == 0x02 || data[0] == 0x03)
+        && scuf_looks_like_header(&data[1..])
+    {
+        data = &data[1..];
+    }
+    if !scuf_looks_like_header(data) {
+        return None;
+    }
+    let mut end = 2usize;
+    while end < data.len() && data[end] != 0 {
+        end += 1;
+    }
+    if end >= data.len() {
+        return None;
+    }
+    let decoded = scuf_cobs_decode(&data[2..end])?;
+    if decoded.len() < 4 {
+        return None;
+    }
+    let len = decoded.len() - 2;
+    let crc_got = u16::from_le_bytes([decoded[len], decoded[len + 1]]);
+    let mut chk = vec![data[0], data[1]];
+    chk.extend_from_slice(&decoded[..len]);
+    if scuf_crc16(&chk) != crc_got {
+        return None;
+    }
+    let source = (data[0] >> 2) & 7;
+    let pipe = data[1] & 0x0F;
+    let cmd = u16::from_le_bytes([decoded[0], decoded[1]]);
+    let status = if len >= 3 { decoded[2] } else { 0xFF };
+    let payload = if len >= 3 {
+        decoded[3..len].to_vec()
+    } else {
+        Vec::new()
+    };
+    Some((source, pipe, cmd, status, payload))
+}
+
+fn scuf_command(
+    handle: &Handle,
+    in_len: usize,
+    host: u8,
+    session: u8,
+    cmd: u16,
+    payload: &[u8],
+    timeout_ms: u64,
+) -> Option<(u8, Vec<u8>)> {
+    let frame = scuf_build_frame(host, session, cmd, payload);
+    let mut report = vec![0x02u8];
+    report.extend_from_slice(&frame);
+    drain_handle(handle, in_len, 4);
+    if !handle_write_sized(handle, &report, 65, 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 250) as u32;
+        if let Some(raw) = handle_read(handle, in_len.max(65), left)
+            && let Some((source, pipe, got_cmd, status, data)) = scuf_parse_frame(&raw)
+        {
+            if pipe != 2 || got_cmd != cmd || source != 4 {
+                continue;
+            }
+            return Some((status, data));
+        }
+    }
+    None
+}
+
+fn read_scuf(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static TOKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x9E37_79B9);
+    let pid = dev.pid.to_ascii_uppercase();
+    let dongle = matches!(pid.as_str(), "3A41" | "3A42");
+    let cable = matches!(pid.as_str(), "3A3F" | "3A40");
+    if !dongle && !cable || pid == "3A42" {
+        return None;
+    }
+    let host = if dongle { 3 } else { 2 };
+    let timeout_ms = if dongle { 3000 } else { 1000 };
+    for interface in custom_interfaces(dev, profile) {
+        if interface.in_len < 65 || interface.out_len < 65 {
+            continue;
+        }
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(65);
+        let token = TOKEN
+            .fetch_add(0x9E37_79B9, std::sync::atomic::Ordering::Relaxed)
+            ^ std::process::id();
+        let tok = token.to_le_bytes();
+        let Some((status, data)) = scuf_command(&handle, in_len, host, 0, 0, &tok, timeout_ms)
+        else {
+            continue;
+        };
+        if status == 5 {
+            return None;
+        }
+        if status != 0 || data.len() < 5 || data[1..5] != tok[..] {
+            continue;
+        }
+        let session = data[0];
+        let reading = scuf_command(&handle, in_len, host, session, 29, &[], timeout_ms)
+            .filter(|(status, data)| *status == 0 && data.len() >= 2 && data[0] <= 100)
+            .map(|(_, data)| ok_reading(data[0], data[1] == 1 || data[1] == 2));
+        for attempt in 0..2 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(30));
+            }
+            if let Some((status, _)) =
+                scuf_command(&handle, in_len, host, session, 1, &[session], timeout_ms)
+                && status != 4
+                && status != 6
+            {
+                break;
+            }
+        }
+        if let Some(result) = reading {
+            return Some(result);
+        }
+    }
+    None
+}
+
+fn akko2420_exchange(path: &str, payload: &[u8; 64]) -> Option<Option<[u8; 64]>> {
+    let mut request = [0u8; 65];
+    request[1..].copy_from_slice(payload);
+    if !set_feature_access(path, &request, 65, Access::Zero) {
+        return None;
+    }
+    for _ in 0..4 {
+        thread::sleep(Duration::from_millis(20));
+        let Some(reply) = read_feature_compat(path, 0x00, 65) else {
+            return None;
+        };
+        if reply.len() != 65 {
+            continue;
+        }
+        let mut data = [0u8; 64];
+        data.copy_from_slice(&reply[1..]);
+        if data.iter().any(|&b| b != 0) && data[..] != payload[..] {
+            return Some(Some(data));
+        }
+    }
+    Some(None)
+}
+
+fn read_akko_2420(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.dev.interface_no != Some(0) || interface.feat_len != 65 {
+            continue;
+        }
+        let path = interface.dev.path.as_str();
+        let mut status_payload = [0u8; 64];
+        status_payload[0] = 0x83;
+        status_payload[7] = !0x83u8;
+        let status = akko2420_exchange(path, &status_payload);
+        if let Some(Some(reply)) = status {
+            let level = reply[1];
+            if (1..=100).contains(&level) {
+                if reply[3] == 0x01 && reply[4] == 0x00 && reply[5] == 0x01 {
+                    return Some(ok_reading(level, reply[2] != 0));
+                }
+                if reply[0] == 0x00 && reply[3] == 0x00 && reply[4] == 0x00 && reply[5] == 0x00 {
+                    return None;
+                }
+            }
+            return None;
+        }
+        if status.is_none() {
+            continue;
+        }
+        let mut link_payload = [0u8; 64];
+        link_payload[0] = 0xFD;
+        let linked = matches!(
+            akko2420_exchange(path, &link_payload),
+            Some(Some(reply)) if reply[0] == 0xAA && reply[1] == 0x55
+        );
+        if !linked {
+            continue;
+        }
+        let mut battery_payload = [0u8; 64];
+        battery_payload[0] = 0xFB;
+        return match akko2420_exchange(path, &battery_payload) {
+            Some(Some(reply)) => {
+                if reply[0] > 1
+                    || reply[2] > 1
+                    || reply[3] > 1
+                    || !(1..=100).contains(&reply[1])
+                {
+                    None
+                } else if reply[0] == 1 && reply[2] == 0 {
+                    Some(ok_reading(reply[1], false))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
+fn parse_xiaomi_mouse4_reply(raw: &[u8]) -> Option<u8> {
+    let at = if raw.len() >= 5 && raw[0] == 0 && raw[1] == 0x16 {
+        1
+    } else {
+        0
+    };
+    if raw.len() < at + 4 || raw[at] != 0x16 || raw[at + 1] != 0x02 || raw[at + 2] != 0x01 {
+        return None;
+    }
+    let level = raw[at + 3];
+    (level <= 100).then_some(level)
+}
+
+fn read_xiaomi_mouse4(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(32);
+        let out_len = usize::from(interface.out_len).max(32);
+        drain_handle(&handle, in_len, 8);
+        let mut query = vec![0u8; out_len];
+        query[2] = 0x16;
+        if !handle_write(&handle, &query, 400) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 250) as u32;
+            if let Some(raw) = handle_read(&handle, in_len, left)
+                && let Some(level) = parse_xiaomi_mouse4_reply(&raw)
+            {
+                return Some(ok_reading(level, false));
+            }
+        }
+    }
+    None
+}
+
+fn parse_atk_nearlink_reply(raw: &[u8], report_id: u8, seq: u8) -> Option<(u8, bool)> {
+    if raw.len() != 64
+        || raw[0] != report_id
+        || raw[1] != seq
+        || raw[2] != 0x00
+        || raw[3] == 0xFF
+    {
+        return None;
+    }
+    if raw[1..].iter().all(|&b| b == 0) {
+        return None;
+    }
+    let level = raw[8];
+    (1..=100).contains(&level).then_some((level, raw[9] == 1))
+}
+
+fn read_atk_nearlink(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let pid = dev.pid.to_ascii_uppercase();
+    let report_id = if matches!(pid.as_str(), "108C" | "1179") {
+        0x05u8
+    } else {
+        0x04u8
+    };
+    for interface in custom_interfaces(dev, profile) {
+        if interface.in_len < 64 || interface.out_len < 64 {
+            continue;
+        }
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        for _ in 0..2 {
+            let seq = (SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 0xFE + 1) as u8;
+            let mut request = [0u8; 64];
+            request[0] = report_id;
+            request[1] = seq;
+            request[3] = 0x1A;
+            if !handle_write_sized(&handle, &request, 64, 400) {
+                break;
+            }
+            let deadline = Instant::now() + Duration::from_millis(350);
+            while Instant::now() < deadline && !read_should_abort() {
+                let left = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .clamp(1, 200) as u32;
+                if let Some(raw) = handle_read(&handle, in_len, left) {
+                    if raw == request {
+                        continue;
+                    }
+                    if let Some((level, charging)) =
+                        parse_atk_nearlink_reply(&raw, report_id, seq)
+                    {
+                        return Some(ok_reading(level, charging));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn zhuaudio_crc16_arc(data: &[u8]) -> u16 {
+    let mut crc = 0u16;
+    for &byte in data {
+        crc ^= u16::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc
+}
+
+fn zhuaudio_hello(step: u8) -> [u8; 64] {
+    let crc = zhuaudio_crc16_arc(&[0x01, step]);
+    let mut frame = [0u8; 64];
+    frame[..9].copy_from_slice(&[
+        0xCD,
+        0x07,
+        0xAA,
+        0x5A,
+        0xCC,
+        crc as u8,
+        (crc >> 8) as u8,
+        0x01,
+        step,
+    ]);
+    frame
+}
+
+fn zhuaudio_subscribe(side: u8) -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    let head = [
+        0xCD, 0xEE, 0x80, 0x00, 0x13, 0x00, 0xFF, side, 0x0F, 0xFE, 0x05, 0x07, 0x04, 0x06, 0x24,
+        0x1B, 0x22, 0x2C, 0x1C, 0x2D, 0x26, 0x27, 0x1F, 0x2E, 0xAA,
+    ];
+    frame[..head.len()].copy_from_slice(&head);
+    frame
+}
+
+fn parse_zhuaudio_level(raw: &[u8]) -> Option<u8> {
+    let r = strip_report_zero(raw);
+    if r.len() < 14
+        || r[0] != 0xCE
+        || r[1] != 0xEE
+        || r[2] != 0x80
+        || r[3] != 0
+        || r[4] != 0x08
+        || r[5] != 0x00
+        || r[6] != 0xFF
+        || !(r[7] == 0x07 || r[7] == 0x08)
+        || r[8] != 0x04
+        || r[9] != 0x07
+        || r[13] != 0xAA
+    {
+        return None;
+    }
+    let level = r[10];
+    (1..=100).contains(&level).then_some(level)
+}
+
+fn zhuaudio_send_frame(handle: &Handle, frame: &[u8; 64], window_ms: u64) -> Option<u8> {
+    if !handle_write_sized(handle, frame, 64, 300) {
+        return None;
+    }
+    let end = Instant::now() + Duration::from_millis(window_ms);
+    while Instant::now() < end && !read_should_abort() {
+        let left = end
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 80) as u32;
+        if let Some(raw) = handle_read(handle, 64, left)
+            && let Some(level) = parse_zhuaudio_level(&raw)
+        {
+            return Some(level);
+        }
+    }
+    None
+}
+
+fn read_zhuaudio(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.dev.interface_no != Some(4)
+            || interface.in_len != 64
+            || interface.out_len != 64
+        {
+            continue;
+        }
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        drain_handle(&handle, 64, 8);
+        for step in 2..=7u8 {
+            if let Some(level) = zhuaudio_send_frame(&handle, &zhuaudio_hello(step), 60) {
+                return Some(ok_reading(level, false));
+            }
+        }
+        for side in [0x07u8, 0x08] {
+            if let Some(level) = zhuaudio_send_frame(&handle, &zhuaudio_subscribe(side), 60) {
+                return Some(ok_reading(level, false));
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 200) as u32;
+            if let Some(raw) = handle_read(&handle, 64, left)
+                && let Some(level) = parse_zhuaudio_level(&raw)
+            {
+                return Some(ok_reading(level, false));
+            }
+        }
+    }
+    None
+}
+
+fn turtle_find_charging(payload: &str) -> Option<bool> {
+    let key = "\"250\":\"";
+    let at = payload.rfind(key)? + key.len();
+    match payload.as_bytes().get(at).copied()? {
+        b'1' => Some(true),
+        b'0' => Some(false),
+        _ => None,
+    }
+}
+
+fn read_turtle_beach_600(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    for interface in custom_interfaces(dev, profile) {
+        if interface.out_len < 62 || interface.in_len < 4 {
+            continue;
+        }
+        let Some(write_handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let Some(read_handle) = open_path_with(&interface.dev.path, Access::Read, false)
+            .or_else(|| open_path_with(&interface.dev.path, Access::Zero, false))
+        else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(4);
+        let out_len = usize::from(interface.out_len).max(62);
+        for _ in 0..3 {
+            let id = (ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFF) as u8;
+            for _ in 0..3 {
+                let _ = get_input_report_handle(&read_handle, 0x07, in_len);
+            }
+            let race = [
+                0x05u8, 0x5A, 0x12, 0x00, 0x02, 0x99, 0x48, 0x01, 0x42, id, b'B', b'a', b't', b'H',
+                b'u', b'b', 0x00, id, 0xB3, b'G', b'S', b'I',
+            ];
+            if !turtle_send_race(&write_handle, &race, out_len) {
+                continue;
+            }
+            let mut payload = String::new();
+            let mut level = None;
+            for _ in 0..20 {
+                thread::sleep(Duration::from_millis(30));
+                let Some(report) = get_input_report_handle(&read_handle, 0x07, in_len) else {
+                    continue;
+                };
+                if report.len() < 3 || report[0] != 0x07 {
+                    continue;
+                }
+                let count = usize::from(report[1]).min(report.len() - 3);
+                payload.push_str(&String::from_utf8_lossy(&report[3..3 + count]));
+                level = turtle_find_level(&payload);
+                if let (Some(level), Some(charging)) = (level, turtle_find_charging(&payload)) {
+                    return Some(ok_reading(level, charging));
+                }
+            }
+            if let Some(level) = level {
+                return Some(ok_reading(level, false));
+            }
+        }
+    }
+    None
+}
+
+fn read_cosmic_byte(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let cable = dev.pid.eq_ignore_ascii_case("5B49");
+    for interface in custom_interfaces(dev, profile) {
+        let path = interface.dev.path.as_str();
+        let mut hello = [0u8; 64];
+        hello[0] = 0x09;
+        hello[1] = 0x81;
+        hello[2] = 0x01;
+        let _ = set_feature_access(path, &hello, 64, Access::Write);
+        let in_len = usize::from(interface.in_len).max(64);
+        let Some(handle) = open_path_with(path, Access::Read, true)
+            .or_else(|| open_path_with(path, Access::Write, true))
+        else {
+            continue;
+        };
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 250) as u32;
+            let Some(raw) = handle_read(&handle, in_len, left) else {
+                continue;
+            };
+            let r = strip_report_zero(&raw);
+            if r.len() < 2 || r[0] != 0x09 || r[1] == 0 || r[1] > 100 {
+                continue;
+            }
+            if cable {
+                return Some(ReadResult {
+                    state: BatteryState::Ok,
+                    level: None,
+                    charging: true,
+                });
+            }
+            return Some(ok_reading(r[1], false));
+        }
+    }
+    None
+}
+
+fn graphite_read_memory(path: &str, address: u32, len: u8) -> Option<Vec<u8>> {
+    if len == 0 || len > 58 {
+        return None;
+    }
+    let mut request = [0u8; 64];
+    request[0] = 0xAA;
+    request[1] = 0x03;
+    request[3] = 0x01;
+    request[4] = len;
+    request[5] = (address >> 24) as u8;
+    request[6] = (address >> 16) as u8;
+    request[7] = (address >> 8) as u8;
+    request[8] = address as u8;
+    if !set_feature_access(path, &request, 64, Access::Zero) {
+        return None;
+    }
+    let mut waited = 0u64;
+    while waited <= 600 && !read_should_abort() {
+        thread::sleep(Duration::from_millis(10));
+        waited += 10;
+        let Some(reply) = read_feature_compat(path, 0xAA, 64) else {
+            continue;
+        };
+        if reply.len() == 64 && reply[0] == 0xAA && reply[1] == 0x03 && reply[2] == len {
+            return Some(reply[3..3 + usize::from(len)].to_vec());
+        }
+    }
+    None
+}
+
+fn graphite_percent_from_voltage(mv: i32) -> u8 {
+    if mv > 4049 {
+        100
+    } else if mv >= 3960 {
+        90
+    } else if mv >= 3890 {
+        80
+    } else if mv >= 3810 {
+        70
+    } else if mv >= 3760 {
+        60
+    } else if mv >= 3700 {
+        50
+    } else if mv >= 3630 {
+        40
+    } else if mv >= 3530 {
+        30
+    } else if mv >= 3360 {
+        20
+    } else {
+        10
+    }
+}
+
+fn read_graphite(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.feat_len != 64 {
+            continue;
+        }
+        let path = interface.dev.path.as_str();
+        let mut hello = [0u8; 64];
+        hello[0] = 0xAA;
+        hello[1] = 0x01;
+        if !set_feature_access(path, &hello, 64, Access::Zero) {
+            continue;
+        }
+        let mut acked = false;
+        for _ in 0..60 {
+            thread::sleep(Duration::from_millis(10));
+            let Some(reply) = read_feature_compat(path, 0xAA, 64) else {
+                continue;
+            };
+            if reply.len() == 64 && reply[0] == 0xAA && reply[1] == 0x01 && reply[2] == 0x00 {
+                acked = true;
+                break;
+            }
+        }
+        if !acked {
+            continue;
+        }
+        let Some(pointer_raw) = graphite_read_memory(path, 0x0100_F9F8, 4) else {
+            continue;
+        };
+        if pointer_raw.len() != 4 {
+            continue;
+        }
+        let pointer = u32::from_le_bytes([
+            pointer_raw[0],
+            pointer_raw[1],
+            pointer_raw[2],
+            pointer_raw[3],
+        ]);
+        if pointer != 0x0100_F9C0 {
+            continue;
+        }
+        let Some(state) = graphite_read_memory(path, 0x0100_A078 + 0x142, 32) else {
+            continue;
+        };
+        if state.len() < 32 {
+            continue;
+        }
+        let charging = state[0] == 1;
+        let mv = i32::from(state[30]) | (i32::from(state[31]) << 8);
+        if !(2000..=5000).contains(&mv) {
+            continue;
+        }
+        let cached = graphite_read_memory(path, 0x0100_A078 + 0x1D5, 1)
+            .and_then(|value| value.first().copied());
+        let level = match cached {
+            Some(value) if value <= 100 => value,
+            _ => graphite_percent_from_voltage(mv),
+        };
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn parse_nuphy_dongle(raw: &[u8]) -> Option<u8> {
+    let raw = strip_report_zero(raw);
+    if raw.len() != 64
+        || raw[0] != 0xAA
+        || raw[1] != 0x05
+        || raw[2] != 0
+        || raw[4] != 0x36
+        || raw[5] != 0x40
+        || raw[6] != 0
+        || raw[7] != 0
+    {
+        return None;
+    }
+    let sum = raw[4..]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    if sum != raw[3] {
+        return None;
+    }
+    let level = raw[40];
+    (level <= 100).then_some(level)
+}
+
+fn read_nuphy_dongle(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        if interface.in_len < 65 || interface.out_len < 65 {
+            continue;
+        }
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(65);
+        drain_handle(&handle, in_len, 8);
+        let mut request = vec![0u8; 65];
+        request[1] = 0x55;
+        request[2] = 0x05;
+        request[4] = 0x76;
+        request[5] = 0x36;
+        request[6] = 0x40;
+        if !handle_write(&handle, &request, 400) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 200) as u32;
+            if let Some(raw) = handle_read(&handle, in_len, left)
+                && let Some(level) = parse_nuphy_dongle(&raw)
+            {
+                return Some(ok_reading(level, false));
+            }
+        }
+    }
+    None
+}
+
+/// HID++ 1.0 短报告寄存器读（老 Unifying 鼠标/键盘，`10 <dev> 81 <reg> 00 00 00`）。
+pub(crate) fn hidpp_old_register(
+    path: &str,
+    dev_idx: u8,
+    register: u8,
+    timeout_ms: u32,
+) -> Option<Vec<u8>> {
+    let handle = open_path_with(path, Access::Write, true)?;
+    let frame = [0x10u8, dev_idx, 0x81, register, 0x00, 0x00, 0x00];
+    let write = io_once(handle.raw(), IoOp::Write(&frame), timeout_ms);
+    if write.leaked {
+        return None;
+    }
+    if write.transferred? as usize != 7 {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let mut buffer = vec![0u8; 7];
+        let read = io_once(
+            handle.raw(),
+            IoOp::Read(&mut buffer),
+            remaining.as_millis().clamp(1, u128::from(u32::MAX)) as u32,
+        );
+        if read.leaked {
+            return None;
+        }
+        let count = read.transferred? as usize;
+        if count < 4 {
+            continue;
+        }
+        buffer.truncate(count.min(7));
+        if buffer[0] != 0x10 || buffer[1] != dev_idx {
+            continue;
+        }
+        if buffer[2] == 0x81 && buffer[3] == register {
+            return Some(buffer);
+        }
+        if buffer.len() >= 6 && buffer[2] == 0x8F && buffer[3] == 0x81 && buffer[4] == register {
+            return Some(buffer);
+        }
+    }
+}
+
+// ---- 2026-12-23 batch 2: Sony INZONE Mouse-A, Corsair Slipstream v2, AJAZZ AK820 Pro (RAW81) ----
+
+fn sony_mouse_parse(raw: &[u8], index: u8) -> Option<u8> {
+    let data = if raw.len() == 65 && raw[0] == 0x00 {
+        &raw[1..]
+    } else {
+        raw
+    };
+    if data.len() < 5 || data[3] < 1 {
+        return None;
+    }
+    let value = data[4];
+    match (data[0], data[1]) {
+        (0xA0, 0x04) | (0x99, 0x03) if index == 0x04 && value <= 3 => Some(value),
+        (0xA0, 0x09) | (0x99, 0x02) if index == 0x09 && value <= 1 => Some(value),
+        _ => None,
+    }
+}
+
+fn sony_mouse_ask(handle: &Handle, in_len: usize, index: u8) -> Option<u8> {
+    let mut request = [0u8; 65];
+    request[1] = 0xA0;
+    request[2] = index;
+    drain_handle(handle, in_len, 8);
+    if !handle_write_sized(handle, &request, 65, 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(1000);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 200) as u32;
+        if let Some(raw) = handle_read(handle, in_len.max(65), left)
+            && let Some(value) = sony_mouse_parse(&raw, index)
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn read_sony_inzone_mouse(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    const GRADES: [u8; 4] = [15, 40, 65, 90];
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(65);
+        let Some(grade) = sony_mouse_ask(&handle, in_len, 0x04) else {
+            continue;
+        };
+        let charging = sony_mouse_ask(&handle, in_len, 0x09) == Some(1);
+        return Some(ok_reading(GRADES[grade as usize], charging));
+    }
+    None
+}
+
+fn sabre_v3_reply(raw: &[u8], endpoint: u8, cmd: u8) -> Option<(u8, Vec<u8>)> {
+    for start in 0..=1usize {
+        if start == 1 && (raw.is_empty() || raw[0] != 0) {
+            break;
+        }
+        if raw.len() < start + 5 {
+            break;
+        }
+        if raw[start] == endpoint && raw[start + 3] == cmd {
+            return Some((raw[start + 4], raw[start + 5..].to_vec()));
+        }
+    }
+    None
+}
+
+fn corsair_slipstream_ask(
+    handle: &Handle,
+    in_len: usize,
+    endpoint: u8,
+    prop: u8,
+    size: usize,
+) -> Option<(u8, Vec<u8>)> {
+    let mut frame = vec![0u8; size.max(6)];
+    frame[1] = endpoint;
+    frame[2] = 0x01;
+    frame[3] = 0x01;
+    frame[4] = 0x02;
+    frame[5] = prop;
+    for _ in 0..8 {
+        if handle_read(handle, in_len, 30).is_none() {
+            break;
+        }
+    }
+    if !handle_write_sized(handle, &frame, frame.len(), 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(600);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 200) as u32;
+        if let Some(raw) = handle_read(handle, in_len, left)
+            && let Some(reply) = sabre_v3_reply(&raw, endpoint, 0x02)
+        {
+            return Some(reply);
+        }
+    }
+    None
+}
+
+fn read_corsair_slipstream_v2(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let receiver = dev.pid.eq_ignore_ascii_case("2B1B");
+    let endpoint = if receiver { 1u8 } else { 0u8 };
+    for interface in custom_interfaces(dev, profile) {
+        let in_len = usize::from(interface.in_len).max(64);
+        if receiver && interface.out_len < 64 {
+            continue;
+        }
+        let size = if receiver {
+            65usize
+        } else {
+            usize::from(interface.out_len).max(65)
+        };
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let Some((status, data)) = corsair_slipstream_ask(&handle, in_len, endpoint, 0x0F, size)
+        else {
+            continue;
+        };
+        if status != 0 || data.len() < 2 {
+            continue;
+        }
+        let raw_level = u16::from(data[0]) | (u16::from(data[1]) << 8);
+        if !(10..=1000).contains(&raw_level) {
+            continue;
+        }
+        let charging = corsair_slipstream_ask(&handle, in_len, endpoint, 0x10, size)
+            .is_some_and(|(status, data)| status == 0 && data.first() == Some(&1));
+        return Some(ok_reading((raw_level / 10) as u8, charging));
+    }
+    None
+}
+
+fn raw81_window(value: u8) -> bool {
+    matches!(value, 0x5A | 0x5B | 0x5C | 0x61)
+}
+
+fn raw81_clean(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| !raw81_window(byte))
+}
+
+fn raw81_crc16(bytes: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+fn raw81_build_request(seed0: u64) -> Option<[u8; 33]> {
+    let mut seed = seed0 | 1;
+    for _ in 0..4096 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let session = 1 + ((seed >> 32) % 255) as u8;
+        let sequence = ((seed >> 8) & 0xFFFF) as u16;
+        let seq_hi = (sequence >> 8) as u8;
+        let seq_lo = sequence as u8;
+        if session == 0x81 || !raw81_clean(&[session, seq_hi, seq_lo]) {
+            continue;
+        }
+        let mut body = [0u8; 25];
+        body[0] = 0x13;
+        body[1] = 0x02;
+        let mut mask = None;
+        for candidate in 0..=255u16 {
+            let m = candidate as u8;
+            if raw81_window(m) || body.iter().any(|&b| raw81_window(b ^ m)) {
+                continue;
+            }
+            mask = Some(m);
+            break;
+        }
+        let Some(mask) = mask else {
+            continue;
+        };
+        let mut tail = [0u8; 26];
+        tail[0] = mask;
+        for index in 0..25 {
+            tail[1 + index] = body[index] ^ mask;
+        }
+        let mut full = [0u8; 32];
+        full[0] = 0xC6;
+        full[1] = session;
+        full[2] = seq_hi;
+        full[3] = seq_lo;
+        let mut crc_input = Vec::with_capacity(30);
+        crc_input.extend_from_slice(&full[..4]);
+        crc_input.extend_from_slice(&tail);
+        let crc = raw81_crc16(&crc_input);
+        full[4] = (crc >> 8) as u8;
+        full[5] = crc as u8;
+        full[6..].copy_from_slice(&tail);
+        if !raw81_clean(&full) {
+            continue;
+        }
+        let sum = 0x81u32
+            + full
+                .iter()
+                .map(|&byte| u32::from(byte))
+                .sum::<u32>();
+        if raw81_window((sum & 0xFF) as u8) {
+            continue;
+        }
+        let mut request = [0u8; 33];
+        request[1..].copy_from_slice(&full);
+        return Some(request);
+    }
+    None
+}
+
+fn parse_raw81_reply(raw: &[u8]) -> Option<(u8, bool)> {
+    let r = strip_report_zero(raw);
+    if r.len() < 31 || r[0] != 0x07 || r[1] != 0x13 || r[2] != 0x02 {
+        return None;
+    }
+    if r[6] & 0x08 != 0 {
+        return None;
+    }
+    let permille = u16::from(r[24]) | (u16::from(r[25]) << 8);
+    let level = if permille <= 1000 {
+        ((permille + 5) / 10) as u8
+    } else if r[5] <= 100 {
+        r[5]
+    } else {
+        return None;
+    };
+    (level <= 100).then_some((level, r[30] == 2))
+}
+
+fn read_ajazz_raw81(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static SEED: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0x1234_5678_9ABC_DEF1);
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(33);
+        for _ in 0..3 {
+            let seed =
+                SEED.fetch_add(0x9E37_79B9_7F4A_7C15, std::sync::atomic::Ordering::Relaxed);
+            let Some(request) = raw81_build_request(seed) else {
+                return None;
+            };
+            drain_handle(&handle, in_len, 8);
+            if !handle_write_sized(&handle, &request, 33, 300) {
+                continue;
+            }
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline && !read_should_abort() {
+                let left = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .clamp(1, 150) as u32;
+                if let Some(raw) = handle_read(&handle, in_len, left)
+                    && let Some((level, charging)) = parse_raw81_reply(&raw)
+                {
+                    return Some(ok_reading(level, charging));
+                }
+            }
+        }
     }
     None
 }
@@ -6293,7 +8160,7 @@ fn pulsar_fusion2_request() -> [u8; 65] {
 }
 
 fn read_pulsar_fusion2(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
-    let cable = matches!(dev.pid.to_ascii_uppercase().as_str(), "3402" | "3406");
+    let cable = matches!(dev.pid.to_ascii_uppercase().as_str(), "3402" | "3406" | "3404");
     let request = pulsar_fusion2_request();
     for interface in custom_interfaces(dev, profile) {
         let path = interface.dev.path.as_str();
@@ -6962,6 +8829,43 @@ fn read_turtle_beach_swarm2(dev: &DeviceSpec, profile: &Profile) -> Option<ReadR
 
 /// The actual read; runs on the throw-away thread owned by [`read_by_profile`].
 fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
+    let rog_sleep = || ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    };
+    if dev.pid.eq_ignore_ascii_case(crate::rog::OMNI_PID) {
+        // ROG Omni 接收器：按型号/协议选键盘或鼠标通道。
+        let mouse = matches!(
+            profile.id.as_str(),
+            "asus-rog-omni-mouse"
+                | "asus-rog-mouse"
+                | "asus-rog-mouse-quarter"
+                | "asus-rog-strix-carry"
+                | "asus-rog-speednova"
+        );
+        let result = if mouse {
+            crate::rog::read_mouse(dev)
+        } else {
+            crate::rog::read_keyboard(dev)
+        };
+        return result.unwrap_or_else(rog_sleep);
+    }
+    if dev.pid.eq_ignore_ascii_case(crate::rog::SPEEDNOVA_PID)
+        && profile.id != "asus-rog-speednova"
+        && profile.id.starts_with("asus-rog-")
+    {
+        return crate::rog::read_keyboard(dev).unwrap_or_else(rog_sleep);
+    }
+    if profile.id == "asus-rog-omni-kbd" {
+        return crate::rog::read_keyboard(dev).unwrap_or_else(rog_sleep);
+    }
+    if profile.id == "asus-rog-omni-mouse" {
+        return crate::rog::read_mouse(dev).unwrap_or_else(rog_sleep);
+    }
+    if profile.id == "asus-rog-speednova" && dev.pid.eq_ignore_ascii_case("1C69") {
+        return crate::rog::read_direct_mouse(dev).unwrap_or_else(rog_sleep);
+    }
     if profile.id == "razer-90b-feature" {
         return read_razer_90b(dev, profile).unwrap_or(ReadResult {
             state: BatteryState::Sleep,
@@ -7047,6 +8951,22 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
         "orbital-pathfinder" => Some(read_orbital_pathfinder),
         "rawm-mouse" => Some(read_rawm_mouse),
         "turtle-beach-stealth-pro" => Some(read_turtle_beach_swarm2),
+        "razer-blackshark-hyperspeed" => Some(read_razer_hyperspeed),
+        "razer-blackshark-v3x" => Some(read_razer_v3x),
+        "hecate-g5m-pro-dual8k" => Some(read_hecate_dual8k),
+        "aula-hfd-2g4-keyboard" => Some(read_aula_hfd),
+        "gamebooster-gb" => Some(read_gamebooster),
+        "scuf-blitzwave" => Some(read_scuf),
+        "akko-hfd-receiver" => Some(read_akko_2420),
+        "xiaomi-mouse4-pro" => Some(read_xiaomi_mouse4),
+        "atk-nearlink-evision" => Some(read_atk_nearlink),
+        "zhuaudio-dailing" => Some(read_zhuaudio),
+        "turtle-beach-stealth600" => Some(read_turtle_beach_600),
+        "cosmic-byte-orbit" => Some(read_cosmic_byte),
+        "io-graphite-2-pro" => Some(read_graphite),
+        "sony-inzone-mouse-a" => Some(read_sony_inzone_mouse),
+        "corsair-slipstream-v2" => Some(read_corsair_slipstream_v2),
+        "ajazz-ak820-pro-qmk" => Some(read_ajazz_raw81),
         _ => None,
     };
     if let Some(reader) = custom {
@@ -7070,11 +8990,20 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     } else {
         0
     };
-    let matching: Vec<Interface> = list_interfaces(floor, true, false)
+    let mut matching: Vec<Interface> = list_interfaces(floor, true, profile_needs_product_strings(profile))
         .into_iter()
         .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
         .filter(|interface| profile_interface_ok(profile, interface))
         .collect();
+    if matching.is_empty() {
+        // 接收器瞬时重枚举/唤醒时接口会短暂缺失，再扫一次再判 absent。
+        thread::sleep(Duration::from_millis(80));
+        matching = list_interfaces(floor, true, profile_needs_product_strings(profile))
+            .into_iter()
+            .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
+            .filter(|interface| profile_interface_ok(profile, interface))
+            .collect();
+    }
     if profile.id == "mchose-kb-ff04" && matching.len() > 1 {
         return ReadResult {
             state: BatteryState::Error,
@@ -7084,11 +9013,15 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     }
     // 已绑定的接收器必须严格匹配；拔出或换端口后由添加页重新绑定，
     // 不得静默读取另一台同 VID/PID 接收器。旧配置未存实例时保留兼容。
-    let all: Vec<Interface> = matching
+    let mut all: Vec<Interface> = matching
         .into_iter()
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
+        .filter(|interface| matches_instance_for(&interface.dev, dev))
         .filter(|interface| matches_profile_pid(&interface.dev, profile))
         .collect();
+    // 插线时优先走有线 PID 接口：其充电状态按有线定义，避免先命中仍在场的接收器。
+    if !wired_pid.is_empty() {
+        all.sort_by_key(|interface| interface.dev.pid != wired_pid);
+    }
 
     // `require_pid_hit` is inverted: `false` means "exact PID first, then widen".
     if (!pid.is_empty() || !wired_pid.is_empty()) && !rule.require_pid_hit {
@@ -7273,13 +9206,14 @@ pub fn probe_exchange(dev: &DeviceSpec, profile: &Profile) -> Option<ProbeReply>
     } else {
         0
     };
-    let matching: Vec<Interface> = list_interfaces(floor, true, false)
-        .into_iter()
-        .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| profile_interface_ok(profile, interface))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
-        .filter(|interface| matches_profile_pid(&interface.dev, profile))
-        .collect();
+    let matching: Vec<Interface> =
+        list_interfaces(floor, true, profile_needs_product_strings(profile))
+            .into_iter()
+            .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
+            .filter(|interface| profile_interface_ok(profile, interface))
+            .filter(|interface| matches_instance_for(&interface.dev, dev))
+            .filter(|interface| matches_profile_pid(&interface.dev, profile))
+            .collect();
     let mut ordered: Vec<&Interface> = Vec::new();
     if (!pid.is_empty() || !wired_pid.is_empty()) && !rule.require_pid_hit {
         for interface in matching.iter().filter(|interface| {
@@ -7314,6 +9248,10 @@ pub fn evaluate_probe_reply(profile: &Profile, reply: &ProbeReply) -> Option<(u8
         parse_report(profile, reply.single.as_deref()?, reply.wired)
     };
     let level = level?;
+    if level == LEVEL_UNKNOWN_CHARGING {
+        // 识别阶段只确认协议命中；电量不可用先按满电占位。
+        return Some((100, charging));
+    }
     (0..=100).contains(&level).then_some((level as u8, charging))
 }
 
@@ -7504,13 +9442,14 @@ pub fn passive_path(dev: &DeviceSpec, profile: &Profile) -> Option<(String, u16)
     } else {
         0
     };
-    let mut matching: Vec<Interface> = list_interfaces(floor, true, false)
-        .into_iter()
-        .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
-        .filter(|interface| matches_instance(&interface.dev, &dev.instance))
-        .filter(|interface| matches_profile_pid(&interface.dev, profile))
-        .filter(|interface| profile_interface_ok(profile, interface))
-        .collect();
+    let mut matching: Vec<Interface> =
+        list_interfaces(floor, true, profile_needs_product_strings(profile))
+            .into_iter()
+            .filter(|interface| interface_ok(interface, &vid, rule, want_bluetooth))
+            .filter(|interface| matches_instance_for(&interface.dev, dev))
+            .filter(|interface| matches_profile_pid(&interface.dev, profile))
+            .filter(|interface| profile_interface_ok(profile, interface))
+            .collect();
     if !rule.require_pid_hit
         && (!pid.is_empty() || !wired_pid.is_empty())
         && let Some(exact) = matching.iter().find(|interface| {
@@ -7622,7 +9561,7 @@ pub fn classify_interface(
             interface.in_len, interface.out_len, interface.feat_len
         ));
     }
-    if !matches_instance(&interface.dev, &dev.instance) {
+    if !matches_instance_for(&interface.dev, dev) {
         return Err("实例与配置不一致（同 VID:PID 的另一实例）".to_string());
     }
     if !matches_profile_pid(&interface.dev, profile) {
@@ -7788,16 +9727,19 @@ mod tests {
         atk_holtek_parse, charging_from_frame, collect_samples, evision_frame,
         evision_needs_slow, finalmouse_decode, finalmouse_frame, finalmouse_percent, g435_frame,
         g435_pa, g435_parse_mv, g435_percent, g735_battery, g735_reply, g735_request,
-        gamesir_query, hero_ack_frame, hero_battery_from_packet, hero_command,
+        gamesir_query, hero_ack_frame, hero_battery_from_packet, hero_command, hero_identity_ok,
         hero_parse_fragment, hero_response_matches, hero_wire_packet, keychron_parse_keyboard,
         keychron_parse_slots, nuphy_func_request, nuphy_mode_request, parse_areson_reply,
         parse_bloody_report, parse_compx_model, parse_feature17_reply, parse_frames, parse_ids,
         parse_mchose_v9, parse_mi_col, parse_nuphy_battery, parse_nuphy_mode, parse_report,
         parse_scyrox_v12m, parse_xiberia_k03s, pmo_rdr_frame, pmo_rdr_known_model, pmo_rdr_valid,
-        profile_interface_ok, rog_strix_go_hold, rog_strix_go_request, rog_strix_go_step,
+        profile_needs_product_strings, profile_interface_ok, rog_strix_go_hold,
+        rog_strix_go_request, rog_strix_go_step,
         scyrox_v12m_request, strip_report_zero, turtle_find_level, bytech_wired_request,
         parse_bytech_wired_reply, ikf_linkcodec_request, parse_ikf_reply,
         parse_rainy75_v2, wlmouse_4k_request, parse_wlmouse_4k,
+        LEVEL_UNKNOWN_CHARGING, is_bluetooth_instance, is_usb_instance, parse_iton_l8_air,
+        retries_silent, usb_instance_has, wired_identity, matches_instance_for,
         akko_request, crc16_akko, parse_akko_link, parse_akko_battery,
         parse_ajazz_5c2f, parse_elan_000a, parse_havit_dexp, parse_keychron_nape_battery,
         parse_keychron_nape_slot, parse_niceboy_zircon, parse_raigor_status,
@@ -7812,6 +9754,11 @@ mod tests {
         parse_maono, maono_request, parse_asus_tuf_h3, asus_tuf_percent, parse_rapoo_v700diy,
         parse_dareu_2033, parse_vgn_siren, pulsar_fusion2_request, parse_rawm_stream,
         parse_turtle_gsi_stream, rawm_info_request, rawm_status_request, prepare_request_frame,
+        BatteryState, parse_durgod_k330w, parse_hecate_dual8k_reply, parse_aula_hfd_reply,
+        parse_razer_mtk_reply, scuf_build_frame, scuf_parse_frame, parse_gamebooster_reply,
+        parse_xiaomi_mouse4_reply, parse_atk_nearlink_reply, parse_zhuaudio_level,
+        parse_nuphy_dongle, turtle_find_charging, sony_mouse_parse, sabre_v3_reply,
+        raw81_build_request, parse_raw81_reply,
     };
     use crate::util::{crc16_modbus, crc16_xmodem};
     use vxe_core::battery::profiles::{self, ByteTransform, ChargingRule, Transport, for_ids};
@@ -8282,27 +10229,205 @@ mod tests {
     }
 
     #[test]
-    fn mchose_v9_parser_rejects_echo_and_accepts_only_known_states() {
+    fn mchose_v9_parser_accepts_new_firmware_states_and_rejects_echo() {
         let mut frame = [0u8; 64];
         frame[0] = 0x55;
         frame[1] = 0x65;
         frame[2] = 74;
         frame[3] = 0x02;
         assert_eq!(parse_mchose_v9(&frame), (Some(74), false));
+        // V9 PRO 新固件在电池供电时回报状态 0（电量 1..100）。
+        frame[2] = 40;
+        frame[3] = 0x00;
+        assert_eq!(parse_mchose_v9(&frame), (Some(40), false));
+        frame[3] = 0x03;
+        assert_eq!(parse_mchose_v9(&frame), (Some(40), true));
         frame[3] = 0x04;
         frame[2] = 100;
         assert_eq!(parse_mchose_v9(&frame), (Some(100), false));
         frame[2] = 99;
         assert_eq!(parse_mchose_v9(&frame), (None, false));
-        // 查询回显（状态 01）不能被当成 1% 电量。
+        // 查询回显（状态 01）不能被当成 1% 电量；状态 0 且电量为 0 也拒绝。
         frame[2] = 1;
         frame[3] = 0x01;
         assert_eq!(parse_mchose_v9(&frame), (None, false));
         frame[3] = 0x00;
+        frame[2] = 0;
         assert_eq!(parse_mchose_v9(&frame), (None, false));
+        frame[2] = 1;
+        frame[3] = 0x00;
+        assert_eq!(parse_mchose_v9(&frame), (Some(1), false));
         let mut short = frame;
         short[10] = 0;
         assert_eq!(parse_mchose_v9(&short[..32]), (None, false));
+    }
+
+    #[test]
+    fn plan12_new_parsers_cover_synthetic_frames() {
+        // HECATE Dual 8K：无线 80%，有线 0xBC 充电态（无百分比）。
+        let mut hecate = [0u8; 64];
+        hecate[0] = 0xA1;
+        hecate[1] = 0x02;
+        hecate[26] = 0x02;
+        hecate[27] = 0x25;
+        hecate[28] = 0x01;
+        hecate[29] = 80;
+        hecate[30] = 0x02;
+        hecate[31] = 0x26;
+        hecate[32] = 0x01;
+        hecate[33] = 0x01;
+        let ok = parse_hecate_dual8k_reply(&hecate, false).expect("HECATE Dual 8K 80%");
+        assert_eq!(ok.level, Some(80));
+        assert!(!ok.charging);
+        let mut usb_charge = hecate;
+        usb_charge[29] = 0xBC;
+        usb_charge[33] = 0x03;
+        let charge = parse_hecate_dual8k_reply(&usb_charge, true).expect("有线充电");
+        assert_eq!(charge.state, BatteryState::Ok);
+        assert_eq!(charge.level, None);
+        assert!(charge.charging);
+        assert!(parse_hecate_dual8k_reply(&usb_charge, false).is_none());
+
+        // AULA HFD：前导 0 + 32B 回包，[25] 电量。
+        let mut aula = [0u8; 33];
+        aula[1] = 0x55;
+        aula[2] = 0x10;
+        aula[3] = 0x18;
+        aula[26] = 56;
+        assert_eq!(parse_aula_hfd_reply(&aula), Some(56));
+        aula[26] = 0;
+        assert_eq!(parse_aula_hfd_reply(&aula), None);
+
+        // Razer HyperSpeed（MediaTek）：seq/命令回显 + XOR 校验，值 [13]。
+        let mut razer = [0u8; 64];
+        razer[0] = 0x02;
+        razer[2] = 0x60 | 7;
+        razer[10] = 0x21;
+        razer[12] = 0x01;
+        razer[13] = 88;
+        razer[62] = razer[1..62].iter().fold(0u8, |acc, &byte| acc ^ byte);
+        assert_eq!(parse_razer_mtk_reply(&razer, 7, 0x21), Some(88));
+        razer[62] ^= 0x01;
+        assert_eq!(parse_razer_mtk_reply(&razer, 7, 0x21), None);
+
+        // SCUF Blitzwave：编码 → 解析闭环（source=host、pipe=1、无 status/data）。
+        let frame = scuf_build_frame(3, 0, 29, &[]);
+        let parsed = scuf_parse_frame(&frame).expect("SCUF frame");
+        assert_eq!(parsed.0, 3);
+        assert_eq!(parsed.1, 1);
+        assert_eq!(parsed.2, 29);
+        assert_eq!(parsed.3, 0xFF);
+
+        // GAMEBOOSTER Feature 06 应答与全零静默帧。
+        let mut gb = [0u8; 41];
+        gb[0] = 0x06;
+        gb[3] = 0x81;
+        gb[4] = 5;
+        gb[8] = 3;
+        gb[9] = 1;
+        gb[10] = 0x80 | 55;
+        assert_eq!(parse_gamebooster_reply(&gb, 0, 5), Some(Some((55, true, 1))));
+        assert_eq!(parse_gamebooster_reply(&gb, 0, 6), None);
+        let mut silent = [0u8; 41];
+        silent[0] = 0x06;
+        assert_eq!(parse_gamebooster_reply(&silent, 0, 5), Some(None));
+
+        // Xiaomi 4 Pro：带/不带零报告 ID 均接受。
+        assert_eq!(parse_xiaomi_mouse4_reply(&[0x16, 0x02, 0x01, 77]), Some(77));
+        assert_eq!(parse_xiaomi_mouse4_reply(&[0x00, 0x16, 0x02, 0x01, 77]), Some(77));
+        assert_eq!(parse_xiaomi_mouse4_reply(&[0x16, 0x02, 0x01, 101]), None);
+
+        // ATK NearLink EVISION：报告 05、seq 回显、[8] 电量、[9] 充电。
+        let mut atk = [0u8; 64];
+        atk[0] = 0x05;
+        atk[1] = 9;
+        atk[3] = 0x1A;
+        atk[8] = 42;
+        atk[9] = 1;
+        assert_eq!(parse_atk_nearlink_reply(&atk, 0x05, 9), Some((42, true)));
+        atk[3] = 0xFF;
+        assert_eq!(parse_atk_nearlink_reply(&atk, 0x05, 9), None);
+
+        // ZhuAudio：CE EE 80 00 08 00 FF 07 04 07 LL 00 00 AA。
+        let mut zhu = [0u8; 64];
+        zhu[..14].copy_from_slice(&[
+            0xCE, 0xEE, 0x80, 0x00, 0x08, 0x00, 0xFF, 0x07, 0x04, 0x07, 54, 0x00, 0x00, 0xAA,
+        ]);
+        assert_eq!(parse_zhuaudio_level(&zhu), Some(54));
+        zhu[10] = 0;
+        assert_eq!(parse_zhuaudio_level(&zhu), None);
+
+        // NuPhy WH80 接收器：AA 05 00 sum 36 40 00 00 … [40] 电量。
+        let mut nuphy = [0u8; 65];
+        let mut reply = [0u8; 64];
+        reply[0] = 0xAA;
+        reply[1] = 0x05;
+        reply[4] = 0x36;
+        reply[5] = 0x40;
+        reply[40] = 66;
+        reply[3] = reply[4..].iter().fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        nuphy[1..].copy_from_slice(&reply);
+        assert_eq!(parse_nuphy_dongle(&nuphy), Some(66));
+
+        // DURGOD K330W：被动 83 07 E3 帧，flags/身份/PID/底座位全部匹配才取 [8]。
+        let mut durgod = [0u8; 65];
+        durgod[..10].copy_from_slice(&[0x00, 0x83, 0x07, 0xE3, 0x00, 0xC1, 0x01, 0x00, 0x01, 77]);
+        assert_eq!(parse_durgod_k330w(&durgod), (Some(77), false));
+        durgod[4] = 0x01;
+        assert_eq!(parse_durgod_k330w(&durgod), (None, false));
+
+        // Turtle Beach 600 Gen 3 JSON 流：key 250 充电。
+        assert_eq!(turtle_find_charging(r#"{"KVP":{"250":"1","240":"50"}}"#), Some(true));
+        assert_eq!(turtle_find_charging(r#"{"KVP":{"250":"0"}}"#), Some(false));
+        assert_eq!(turtle_find_charging(r#"{"KVP":{"240":"50"}}"#), None);
+    }
+
+    #[test]
+    fn p12b_new_parsers_cover_synthetic_frames() {
+        // Sony INZONE Mouse-A：65B 带前导 0 的 04 档位回复与 09 充电回复。
+        let mut sony = [0u8; 65];
+        sony[0] = 0;
+        sony[1] = 0xA0;
+        sony[2] = 0x04;
+        sony[4] = 1;
+        sony[5] = 3;
+        assert_eq!(sony_mouse_parse(&sony, 0x04), Some(3));
+        assert_eq!(sony_mouse_parse(&sony, 0x09), None);
+        let mut charge = [0u8; 65];
+        charge[1] = 0xA0;
+        charge[2] = 0x09;
+        charge[4] = 1;
+        charge[5] = 1;
+        assert_eq!(sony_mouse_parse(&charge, 0x09), Some(1));
+
+        // Corsair Slipstream v2：endpoint 1 电量帧，status 0，u16 千分比 1000 → 100%。
+        let mut reply = vec![0u8; 64];
+        reply[0] = 1;
+        reply[3] = 2;
+        reply[4] = 0;
+        reply[5] = 0xE8;
+        reply[6] = 0x03;
+        let (status, data) = sabre_v3_reply(&reply, 1, 2).expect("slipstream reply");
+        assert_eq!(status, 0);
+        assert_eq!(u16::from(data[0]) | (u16::from(data[1]) << 8), 1000);
+        assert!(sabre_v3_reply(&reply, 0, 2).is_none());
+
+        // AJAZZ RAW81：合成请求避开窗口字节；回包按千分比换算电量并识别充电。
+        let request = raw81_build_request(0x1234_5678_9ABC_DEF1).expect("RAW81 request");
+        assert_eq!(request[0], 0x00);
+        assert_eq!(request[1], 0xC6);
+        assert!(request.iter().all(|&b| !matches!(b, 0x5A | 0x5B | 0x5C | 0x61)));
+        let mut raw81 = [0u8; 33];
+        raw81[0] = 0x00;
+        raw81[1] = 0x07;
+        raw81[2] = 0x13;
+        raw81[3] = 0x02;
+        raw81[25] = 0x2C;
+        raw81[26] = 0x01; // 300‰ → 30%
+        raw81[31] = 0x02;
+        assert_eq!(parse_raw81_reply(&raw81), Some((30, true)));
+        raw81[2] = 0x09;
+        assert_eq!(parse_raw81_reply(&raw81), None);
     }
 
     #[test]
@@ -8513,6 +10638,22 @@ mod tests {
         assert_eq!(host_seen, identity);
         assert!(hero_response_matches(&host_seen, 0x82, 1, 6));
         assert_eq!(&host_seen[6..12], &[0x12, 0, 0, 0, 0, 0x0A]);
+        assert!(hero_identity_ok(&host_seen));
+        // 同 PID 的前行者 EWEADN X98 Pro 用 UUID 14 00 00 00 00 03，也按合法身份放行；
+        // 其他共享 372E:106C 的 UUID 继续拒绝。
+        let mut x98 = host_seen.clone();
+        x98[6..12].copy_from_slice(&[0x14, 0, 0, 0, 0, 0x03]);
+        let sum: u8 = x98[..62]
+            .iter()
+            .fold(0u8, |acc, byte| acc.wrapping_add(*byte));
+        x98[62] = 0xFFu8.wrapping_sub(sum.wrapping_add(0x09));
+        assert!(hero_identity_ok(&x98));
+        x98[6] = 0x15;
+        let sum: u8 = x98[..62]
+            .iter()
+            .fold(0u8, |acc, byte| acc.wrapping_add(*byte));
+        x98[62] = 0xFFu8.wrapping_sub(sum.wrapping_add(0x09));
+        assert!(!hero_identity_ok(&x98));
 
         // 电量应答 87 00：68% 充电中；满充标志位强制 100。
         let mut battery = [0u8; 63];
@@ -8828,6 +10969,24 @@ mod tests {
         assert!(!profile_interface_ok(
             hero,
             &virtual_interface("3554", "FA09", "", 0xFF00, 1, 64, 64)
+        ));
+
+        // 只有会读产品串的协议才在枚举时读取字符串。
+        for id in ["mchose-v9-headset", "xiberia-k03s", "nuphy-io"] {
+            assert!(profile_needs_product_strings(&table[id]), "{id}");
+        }
+        assert!(!profile_needs_product_strings(&table["vxe-v3-nk"]));
+        assert!(!profile_needs_product_strings(&table["mchose-kb-ff04"]));
+
+        // VXE V3 NK / 艾泰克 ATK 烈空 U2：只认 17/17 集合，拒绝 20/20 COL04。
+        let v3nk = &table["vxe-v3-nk"];
+        assert!(profile_interface_ok(
+            v3nk,
+            &virtual_interface("373B", "10C9", "", 0xFF02, 0x0002, 17, 17)
+        ));
+        assert!(!profile_interface_ok(
+            v3nk,
+            &virtual_interface("373B", "10C9", "", 0xFF02, 0x0002, 20, 20)
         ));
     }
 
@@ -9878,6 +12037,188 @@ mod tests {
     }
 
     #[test]
+    fn eweadn_and_sonix_validate_status_byte_before_level() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let seen = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+        let sink = seen.clone();
+        let guard = crate::diag::activate(
+            Rc::new(move |event| {
+                if let crate::diag::DiagEvent::ParseReject { profile, reason } = event {
+                    sink.borrow_mut().push((profile, reason));
+                }
+            }),
+            Vec::new(),
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (table, errors) = vxe_core::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        for id in ["eweadn-x87", "sonix-keyboard"] {
+            let profile = &table[id];
+            let mut ok = vec![0u8; 33];
+            ok[..5].copy_from_slice(&[0x00, 0x20, 0x01, 0x00, 100]);
+            ok[32] = 0x21;
+            assert_eq!(parse_report(profile, &ok, false), (Some(100), false), "{id}");
+            let mut bad = vec![0u8; 33];
+            bad[..4].copy_from_slice(&[0x00, 0x55, 0x01, 0x00]);
+            bad[4] = 100;
+            bad[32] = 0x21;
+            assert_eq!(parse_report(profile, &bad, false).0, None, "{id}");
+        }
+        drop(guard);
+        let seen = seen.borrow();
+        for id in ["eweadn-x87", "sonix-keyboard"] {
+            let reasons: Vec<&str> = seen
+                .iter()
+                .filter(|(profile, _)| profile == id)
+                .map(|(_, reason)| reason.as_str())
+                .collect();
+            assert!(
+                reasons.iter().all(|reason| reason.starts_with("状态不符")),
+                "{id}: {reasons:?}"
+            );
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.contains("0x55") && reason.contains("0x20")),
+                "{id}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn user_field_logs_replay_through_fixed_gates_and_parsers() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let seen = Rc::new(RefCell::new(Vec::<(String, String)>::new()));
+        let sink = seen.clone();
+        let guard = crate::diag::activate(
+            Rc::new(move |event| {
+                if let crate::diag::DiagEvent::ParseReject { profile, reason } = event {
+                    sink.borrow_mut().push((profile, reason));
+                }
+            }),
+            Vec::new(),
+            std::time::Instant::now() + std::time::Duration::from_secs(1),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (table, errors) = vxe_core::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // 2026-12-20 X87 日志原帧：0C45:FEFE 回包 00 55 01 00…21（[4]=0），旧版误报电量越界。
+        let mut x87 = vec![0u8; 33];
+        x87[..4].copy_from_slice(&[0x00, 0x55, 0x01, 0x00]);
+        x87[32] = 0x21;
+        assert_eq!(parse_report(&table["eweadn-x87"], &x87, false).0, None);
+        let mut x87_ok = vec![0u8; 33];
+        x87_ok[..5].copy_from_slice(&[0x00, 0x20, 0x01, 0x00, 0x64]);
+        x87_ok[32] = 0x21;
+        assert_eq!(
+            parse_report(&table["eweadn-x87"], &x87_ok, false),
+            (Some(100), false)
+        );
+
+        // 2026-12-20「VXE R1」日志（实为 ATK 烈空 U2）：373B:10C9 COL05 17/17 回包 80% 未充电；
+        // 同日志 COL04 20/20 写入失败（0x80070001），门控只放行 17/17。
+        let u2 = [
+            0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 0x50, 0x00, 0x0F, 0x86, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x62,
+        ];
+        assert_eq!(
+            parse_report(&table["vxe-v3-nk"], &u2, false),
+            (Some(80), false)
+        );
+        let v3nk = &table["vxe-v3-nk"];
+        assert!(!profile_interface_ok(
+            v3nk,
+            &virtual_interface("373B", "10C9", "NK mouse NANO dongle", 0xFF02, 0x0002, 20, 20)
+        ));
+        assert!(profile_interface_ok(
+            v3nk,
+            &virtual_interface("373B", "10C9", "NK mouse NANO dongle", 0xFF02, 0x0002, 17, 17)
+        ));
+
+        // 2026-12-20 V9 PRO 日志：291D:385D 枚举不带产品串时门控拒绝（旧版 absent 根因），
+        // 带「MCHOSE V9 PRO」放行，且该协议枚举时必须读产品串。
+        let v9 = &table["mchose-v9-headset"];
+        assert!(profile_needs_product_strings(v9));
+        assert!(!profile_interface_ok(
+            v9,
+            &virtual_interface("291D", "385D", "", 0xFF90, 0x0001, 64, 64)
+        ));
+        assert!(profile_interface_ok(
+            v9,
+            &virtual_interface("291D", "385D", "MCHOSE V9 PRO", 0xFF90, 0x0001, 64, 64)
+        ));
+
+        // 2026-12-21「AULA HERO 68 Air」日志（实为前行者 X98 Pro）：372E:106C 身份分片原样回放，
+        // sync 2..6 与逐片校验和均来自现场日志；重组后 UUID 14 00 00 00 00 03 须放行。
+        let frag1: [u8; 20] = [
+            0x09, 0x66, 0x05, 0x81, 0x0E, 0x82, 0x01, 0x00, 0x01, 0x00, 0x06, 0x14, 0x00, 0x00,
+            0x00, 0x00, 0x03, 0x00, 0x00, 0x9B,
+        ];
+        let mut frag2 = [0u8; 20];
+        frag2[..5].copy_from_slice(&[0x09, 0x66, 0x05, 0x82, 0x8E]);
+        frag2[19] = 0x7B;
+        let mut frag3 = [0u8; 20];
+        frag3[..5].copy_from_slice(&[0x09, 0x66, 0x85, 0x03, 0x0E]);
+        frag3[19] = 0xFC;
+        let mut frag4 = [0u8; 20];
+        frag4[..5].copy_from_slice(&[0x09, 0x66, 0x85, 0x04, 0x8E]);
+        frag4[19] = 0x7D;
+        let mut frag5 = [0u8; 20];
+        frag5[..5].copy_from_slice(&[0x09, 0x66, 0x85, 0x85, 0x07]);
+        frag5[11] = 0x55;
+        frag5[12] = 0xCC;
+        let mut identity = Vec::new();
+        for (index, wire) in [frag1, frag2, frag3, frag4, frag5].iter().enumerate() {
+            let (total, current, sync, payload) =
+                hero_parse_fragment(wire).expect("field fragment parses");
+            assert_eq!(
+                (total, current, sync),
+                (5, (index + 1) as u8, (index + 2) as u8)
+            );
+            identity.extend_from_slice(&payload);
+        }
+        assert_eq!(identity.len(), 63);
+        assert_eq!(&identity[6..12], &[0x14, 0, 0, 0, 0, 0x03]);
+        assert!(hero_identity_ok(&identity));
+        // 身份通过后才会发的 87 电量查询：45% 未充电（上游 myfinder 用户实测值之一）。
+        let mut battery = [0u8; 63];
+        battery[..8].copy_from_slice(&[0x87, 0, 0, 1, 0, 2, 45, 0]);
+        let sum: u8 = battery[..62]
+            .iter()
+            .fold(0u8, |acc, byte| acc.wrapping_add(*byte));
+        battery[62] = 0xFFu8.wrapping_sub(sum.wrapping_add(0x09));
+        assert_eq!(hero_battery_from_packet(&battery), Some((45, false)));
+
+        drop(guard);
+        let seen = seen.borrow();
+        let reasons: Vec<&str> = seen
+            .iter()
+            .filter(|(profile, _)| profile == "eweadn-x87")
+            .map(|(_, reason)| reason.as_str())
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|reason| reason.starts_with("状态不符")
+                    && reason.contains("0x55")
+                    && reason.contains("0x20")),
+            "{reasons:?}"
+        );
+        assert!(
+            !reasons.iter().any(|reason| reason.contains("电量越界")),
+            "{reasons:?}"
+        );
+    }
+
+    #[test]
     fn diagnostics_records_parse_rejection_reasons() {
         use std::cell::RefCell;
         use std::rc::Rc;
@@ -9949,5 +12290,317 @@ mod tests {
         assert!(!crate::diag::enabled());
         assert!(!crate::diag::should_abort());
         assert!(crate::diag::remaining_ms().is_none());
+    }
+
+    #[test]
+    fn iton_l8_air_parses_direct_frame_bc_bd_and_tlvs() {
+        let mut raw = [0u8; 64];
+        raw[..4].copy_from_slice(&[0xA1, 0x02, 0x25, 55]);
+        assert_eq!(parse_iton_l8_air(&raw), (Some(55), false));
+        raw[3] = 0xBC;
+        assert_eq!(parse_iton_l8_air(&raw), (Some(LEVEL_UNKNOWN_CHARGING), true));
+        raw[3] = 0xBD;
+        assert_eq!(parse_iton_l8_air(&raw), (Some(100), false));
+        raw[3] = 0;
+        assert_eq!(parse_iton_l8_air(&raw), (None, false));
+        // 直接 25 帧要求 tag 之后全 0。
+        raw[3] = 50;
+        raw[10] = 1;
+        assert_eq!(parse_iton_l8_air(&raw), (None, false));
+        // 长度不足 / 帧头不符直接拒绝。
+        assert_eq!(parse_iton_l8_air(&raw[..63]), (None, false));
+        raw[0] = 0xA0;
+        raw[10] = 0;
+        assert_eq!(parse_iton_l8_air(&raw), (None, false));
+
+        // A1 02 04 TLV：从偏移 5 走 (02 11) 长度 4，再读 (02 25) 电量。
+        let mut tlv = [0u8; 64];
+        tlv[..4].copy_from_slice(&[0xA1, 0x02, 0x04, 0x00]);
+        tlv[5..11].copy_from_slice(&[0x02, 0x11, 0x01, 0x02, 0x00, 0x00]);
+        tlv[11..14].copy_from_slice(&[0x02, 0x25, 77]);
+        assert_eq!(parse_iton_l8_air(&tlv), (Some(77), false));
+        tlv[13] = 0xBC;
+        assert_eq!(parse_iton_l8_air(&tlv), (Some(LEVEL_UNKNOWN_CHARGING), true));
+
+        // 偏移 5 不是合法标签时回退到偏移 6 起走。
+        let mut alt = [0u8; 64];
+        alt[..4].copy_from_slice(&[0xA1, 0x02, 0x04, 0x00]);
+        alt[5] = 0x99;
+        alt[6..9].copy_from_slice(&[0x02, 0x26, 0x01]);
+        alt[9..12].copy_from_slice(&[0x02, 0x25, 0xBD]);
+        assert_eq!(parse_iton_l8_air(&alt), (Some(100), false));
+
+        // 重复 0x25 标签视为无效帧。
+        let mut dup = [0u8; 64];
+        dup[..4].copy_from_slice(&[0xA1, 0x02, 0x04, 0x00]);
+        dup[5..8].copy_from_slice(&[0x02, 0x25, 50]);
+        dup[8..11].copy_from_slice(&[0x02, 0x25, 60]);
+        assert_eq!(parse_iton_l8_air(&dup), (None, false));
+    }
+
+    #[test]
+    fn iton_l8_air_profile_end_to_end_parse_report() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["iton-l8-air"];
+        let mut tlv = [0u8; 64];
+        tlv[..4].copy_from_slice(&[0xA1, 0x02, 0x04, 0x00]);
+        tlv[5..11].copy_from_slice(&[0x02, 0x11, 0x01, 0x02, 0x00, 0x00]);
+        tlv[11..14].copy_from_slice(&[0x02, 0x25, 0x61]);
+        assert_eq!(parse_report(profile, &tlv, false), (Some(97), false));
+        tlv[13] = 0xBC;
+        assert_eq!(
+            parse_report(profile, &tlv, false),
+            (Some(LEVEL_UNKNOWN_CHARGING), true)
+        );
+        tlv[13] = 0xBD;
+        assert_eq!(parse_report(profile, &tlv, false), (Some(100), false));
+        let mut direct = [0u8; 64];
+        direct[..4].copy_from_slice(&[0xA1, 0x02, 0x25, 0x2A]);
+        assert_eq!(parse_report(profile, &direct, false), (Some(42), false));
+        assert_eq!(parse_report(profile, &direct[..16], false).0, None);
+    }
+
+    #[test]
+    fn matching_result_maps_unknown_charging_sentinel() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let result = super::matching_result(
+            &table["sonix-keyboard"],
+            &[LEVEL_UNKNOWN_CHARGING],
+            true,
+            profiles::Pick::Last,
+        );
+        assert_eq!(result.state, vxe_core::battery::BatteryState::Ok);
+        assert_eq!(result.level, None);
+        assert!(result.charging);
+    }
+
+    #[test]
+    fn wired_identity_and_instance_gates() {
+        let mut spec = vxe_core::battery::DeviceSpec::default();
+        spec.vid = "369B".into();
+        spec.wired_pid = "0053".into();
+        assert_eq!(wired_identity(&spec), ("369B", "0053"));
+        spec.wired_vid = "20DD".into();
+        spec.wired_pid = "5127".into();
+        assert_eq!(wired_identity(&spec), ("20DD", "5127"));
+
+        // 有线 PID 接口不依赖接收器绑定实例即可命中；接收器仍按实例严格匹配。
+        spec.instance = "recv-2".into();
+        let wired = virtual_interface("20DD", "5127", "", 0xFF00, 1, 64, 64).dev;
+        assert!(matches_instance_for(&wired, &spec));
+        let mut receiver = virtual_interface("20BC", "5127", "", 0xFF00, 1, 64, 64).dev;
+        receiver.instance = "recv-1".into();
+        assert!(!matches_instance_for(&receiver, &spec));
+        spec.instance = "recv-1".into();
+        assert!(matches_instance_for(&receiver, &spec));
+        spec.instance = "recv-2".into();
+        assert!(!matches_instance_for(&receiver, &spec));
+
+        assert!(usb_instance_has(r"usb\vid_20dd&pid_5127\abc", "20DD", "5127"));
+        assert!(!usb_instance_has(r"bthle\vid_20dd&pid_5127", "20DD", "5127"));
+        assert!(!usb_instance_has(r"usb\vid_20dd&pid_9999", "20DD", "5127"));
+        assert!(is_bluetooth_instance(r"bthle\dev_1"));
+        assert!(is_bluetooth_instance(r"bthenum\dev_1"));
+        assert!(!is_bluetooth_instance(r"usb\vid_20dd&pid_5127"));
+        assert!(is_usb_instance(r"usb\vid_20dd&pid_5127"));
+        assert!(!is_usb_instance(r"bthenum\dev_1"));
+    }
+
+    #[test]
+    fn sonix_family_retries_a_silent_first_query() {
+        let (table, errors) = vxe_core::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(retries_silent(&table["sonix-keyboard"]));
+        assert!(retries_silent(&table["eweadn-x87"]));
+        assert!(!retries_silent(&table["compx-report8"]));
+        assert!(!retries_silent(&table["vxe-v3-nk"]));
+    }
+
+    #[test]
+    fn plan12c_new_profiles_parse_reports() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // Logitech PRO X 2 legacy Centurion：51 08 … → 51 0B … 04，[10] 电量、[12]==2 充电。
+        let mut raw = [0u8; 64];
+        raw[0] = 0x51;
+        raw[1] = 0x0B;
+        raw[8] = 0x04;
+        raw[10] = 77;
+        raw[12] = 0x02;
+        assert_eq!(
+            parse_report(&table["logitech-pro-x2-lightspeed"], &raw, false),
+            (Some(77), true)
+        );
+        raw[12] = 0x00;
+        assert_eq!(
+            parse_report(&table["logitech-pro-x2-lightspeed"], &raw, false),
+            (Some(77), false)
+        );
+        raw[10] = 101;
+        assert_eq!(
+            parse_report(&table["logitech-pro-x2-lightspeed"], &raw, false).0,
+            None
+        );
+
+        // Semico AA 55 CC 33 0E：[6] 电量、[7] 状态 1..3。
+        let mut semico = [0u8; 65];
+        semico[6] = 58;
+        semico[7] = 1;
+        assert_eq!(
+            parse_report(&table["semico-keyboard"], &semico, false),
+            (Some(58), false)
+        );
+        semico[7] = 0;
+        assert_eq!(parse_report(&table["semico-keyboard"], &semico, false).0, None);
+
+        // SONiX 65B：回包 20 01 00 LL。
+        let mut sonix = [0u8; 65];
+        sonix[1] = 0x20;
+        sonix[2] = 0x01;
+        sonix[4] = 80;
+        assert_eq!(
+            parse_report(&table["sonix-keyboard-65b"], &sonix, false),
+            (Some(80), false)
+        );
+        sonix[4] = 0;
+        assert_eq!(parse_report(&table["sonix-keyboard-65b"], &sonix, false).0, None);
+
+        // I-CHIP：0A 05 回包，[14] 电量。
+        let mut ichip = [0u8; 64];
+        ichip[0] = 0x0A;
+        ichip[1] = 0x05;
+        ichip[14] = 64;
+        assert_eq!(
+            parse_report(&table["ichip-keyboard"], &ichip, false),
+            (Some(64), false)
+        );
+        ichip[0] = 0x0B;
+        assert_eq!(parse_report(&table["ichip-keyboard"], &ichip, false).0, None);
+
+        // Machenike L7：51 06 回包，[11] 电量、[12]==1 充电。
+        let mut mac = [0u8; 21];
+        mac[0] = 0x51;
+        mac[1] = 0x06;
+        mac[4] = 0x8A;
+        mac[5] = 0x24;
+        mac[6] = 0x4E;
+        mac[7] = 0xFF;
+        mac[11] = 55;
+        mac[12] = 1;
+        assert_eq!(parse_report(&table["machenike-l7"], &mac, false), (Some(55), true));
+        mac[7] = 0x00;
+        assert_eq!(parse_report(&table["machenike-l7"], &mac, false).0, None);
+    }
+
+    #[test]
+    fn plan12f_new_profiles_parse_reports() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // Evision 鼠标：04 … 1A 02 请求，回包 [7]=0 [8] 电量 [9] 充电。
+        let mut evision = [0u8; 64];
+        evision[7] = 0;
+        evision[8] = 55;
+        evision[9] = 1;
+        assert_eq!(
+            parse_report(&table["evision-mouse"], &evision, false),
+            (Some(55), true)
+        );
+        evision[7] = 1;
+        assert_eq!(parse_report(&table["evision-mouse"], &evision, false).0, None);
+
+        // ROG 键盘直连：00 12 01 → 回包 12 01，[6] 电量 [9]==1 充电。
+        let mut rog = [0u8; 64];
+        rog[1] = 0x12;
+        rog[2] = 0x01;
+        rog[6] = 60;
+        rog[9] = 1;
+        assert_eq!(
+            parse_report(&table["asus-rog-keyboard"], &rog, false),
+            (Some(60), true)
+        );
+        rog[2] = 0;
+        assert_eq!(parse_report(&table["asus-rog-keyboard"], &rog, false).0, None);
+
+        // AULA HERO 68 XS 有线：09 87 00 00 01 00 02 LL F…。
+        let mut aula = [0u8; 64];
+        aula[..7].copy_from_slice(&[0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02]);
+        aula[7] = 70;
+        aula[8] = 0x10;
+        assert_eq!(
+            parse_report(&table["aula-hero68-xs"], &aula, false),
+            (Some(70), true)
+        );
+        aula[1] = 0x88;
+        assert_eq!(parse_report(&table["aula-hero68-xs"], &aula, false).0, None);
+
+        // Glorious Model I 2 被动 06 FB 帧。
+        let mut glorious = [0u8; 8];
+        glorious[0] = 6;
+        glorious[1] = 0xFB;
+        glorious[2] = 77;
+        assert_eq!(
+            parse_report(&table["glorious-model-i2-passive"], &glorious, false),
+            (Some(77), false)
+        );
+        glorious[1] = 0xFA;
+        assert_eq!(
+            parse_report(&table["glorious-model-i2-passive"], &glorious, false).0,
+            None
+        );
+    }
+
+    #[test]
+    fn plan12g_new_profiles_parse_reports() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // MCHOSE 反码 FF01：整包取反后 [11] 电量 [12] 充电。
+        let mut mchose = [0xFFu8; 65];
+        mchose[11] = 44 ^ 0xFF;
+        mchose[12] = 1 ^ 0xFF;
+        assert_eq!(
+            parse_report(&table["mchose-inverted-ff01"], &mchose, false),
+            (Some(44), true)
+        );
+        mchose[12] = 0xFF;
+        assert_eq!(
+            parse_report(&table["mchose-inverted-ff01"], &mchose, false).1,
+            false
+        );
+
+        // Jabra GNP：05 00 08 00 .. 12 02，[7] bit0 充电、[8] 电量。
+        let mut jabra = [0u8; 64];
+        jabra[..7].copy_from_slice(&[0x05, 0x00, 0x08, 0x00, 0x46, 0x12, 0x02]);
+        jabra[7] = 1;
+        jabra[8] = 66;
+        assert_eq!(parse_report(&table["jabra-gnp-headset"], &jabra, false), (Some(66), true));
+        jabra[2] = 0x04;
+        assert_eq!(parse_report(&table["jabra-gnp-headset"], &jabra, false).0, None);
+
+        // 容源鼠标槽：F7 回包 [0]=0、[3] 鼠标电量、[5]=0 在线。
+        let mut rongyuan = [0u8; 64];
+        rongyuan[3] = 42;
+        rongyuan[5] = 0;
+        assert_eq!(
+            parse_report(&table["rongyuan-mouse"], &rongyuan, false),
+            (Some(42), false)
+        );
+        rongyuan[5] = 1;
+        assert_eq!(parse_report(&table["rongyuan-mouse"], &rongyuan, false).0, None);
+
+        // Realtek ODM：B4 回包 [20] 低 7 位电量 + bit7 充电。
+        let mut moto = [0u8; 64];
+        moto[0] = 0xB4;
+        moto[20] = 0x80 | 55;
+        assert_eq!(
+            parse_report(&table["motospeed-realtek"], &moto, false),
+            (Some(55), true)
+        );
+        moto[20] = 55;
+        assert_eq!(
+            parse_report(&table["motospeed-realtek"], &moto, false),
+            (Some(55), false)
+        );
     }
 }

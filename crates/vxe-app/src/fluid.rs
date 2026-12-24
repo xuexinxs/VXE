@@ -52,9 +52,18 @@ impl Capsule {
             "summary-empty-add" => Self::Scan,
             "devices-empty-add" => Self::Devices,
             "header-library" => Self::Library,
+            "add-library" => Self::Library,
             "settings-open-bg" => Self::Background,
             _ => Self::Inspector,
         }
+    }
+}
+
+/// 触发点 bounds 所属的窗口：添加窗的「设备列表」按钮，其余胶囊触发点都在主窗。
+pub fn trigger_surface(key: &str) -> SurfaceId {
+    match key {
+        "add-library" => SurfaceId::Add,
+        _ => SurfaceId::Main,
     }
 }
 
@@ -182,7 +191,12 @@ pub struct Triggers {
 impl Global for Triggers {}
 impl Triggers {
     pub fn reset_layout(cx: &mut App) {
-        cx.default_global::<Self>().bounds.clear();
+        cx.default_global::<Self>().forget_main_triggers();
+    }
+    /// 主窗重排只清主窗自己的触发点，添加窗的 bounds 由添加窗刷新。
+    fn forget_main_triggers(&mut self) {
+        self.bounds
+            .retain(|key, _| trigger_surface(key) != SurfaceId::Main);
     }
     pub fn open(cx: &mut App, key: impl Into<String>) {
         let key = key.into();
@@ -271,6 +285,7 @@ mod tests {
     fn trigger_keys_map_to_their_capsules_and_panels() {
         assert_eq!(Capsule::from_key("header-add"), Capsule::Header);
         assert_eq!(Capsule::from_key("header-library"), Capsule::Library);
+        assert_eq!(Capsule::from_key("add-library"), Capsule::Library);
         assert_eq!(Capsule::from_key("settings-open-bg"), Capsule::Background);
         assert_eq!(Capsule::from_key("cfg-a"), Capsule::Inspector);
         for id in [
@@ -284,6 +299,22 @@ mod tests {
         for id in [SurfaceId::Main, SurfaceId::Popup, SurfaceId::Tooltip, SurfaceId::Menu] {
             assert!(!panel(id), "{id:?}");
         }
+    }
+
+    #[test]
+    fn add_window_trigger_survives_main_layout_reset() {
+        assert_eq!(trigger_surface("add-library"), SurfaceId::Add);
+        assert_eq!(trigger_surface("header-library"), SurfaceId::Main);
+        let mut triggers = Triggers::default();
+        let bounds = Bounds::new(
+            gpui::point(gpui::px(10.), gpui::px(20.)),
+            gpui::size(gpui::px(93.), gpui::px(29.)),
+        );
+        triggers.bounds.insert("add-library".into(), bounds);
+        triggers.bounds.insert("header-add".into(), bounds);
+        triggers.forget_main_triggers();
+        assert!(triggers.bounds.contains_key("add-library"));
+        assert!(!triggers.bounds.contains_key("header-add"));
     }
 
     #[test]

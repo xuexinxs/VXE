@@ -15,9 +15,8 @@ fn names(status: &BatteryStatus, snap: &Snapshot) -> (String, String) {
     {
         return (card.draft.brand.clone(), card.draft.name.clone());
     }
-    let brand = logic::brand_of(&status.label);
-    let model = logic::name_of(&status.label, &brand);
-    (brand, model)
+    let fields = card_display(status, snap.good, snap.warn);
+    (fields.brand, fields.model)
 }
 
 fn detail(

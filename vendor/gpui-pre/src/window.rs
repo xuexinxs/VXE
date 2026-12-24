@@ -5446,6 +5446,7 @@ impl Window {
                 opacity,
                 #[cfg(target_os = "windows")]
                 rotation_extent: [0.; 4],
+                content_mask_radii: Default::default(),
             });
         }
         Ok(())
@@ -5555,6 +5556,30 @@ impl Window {
         frame_index: usize,
         grayscale: bool,
     ) -> Result<()> {
+        self.paint_image_with_mask(
+            bounds,
+            image_bounds,
+            corner_radii,
+            Corners::default(),
+            data,
+            frame_index,
+            grayscale,
+        )
+    }
+
+    /// Like [`Self::paint_image`], additionally clipping the image to a rounded
+    /// content mask (the rounded corners of the overflow-hidden parent, which
+    /// content masks do not carry).
+    pub fn paint_image_with_mask(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        image_bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        mask_corner_radii: Corners<Pixels>,
+        data: Arc<RenderImage>,
+        frame_index: usize,
+        grayscale: bool,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let visible_bounds = bounds.intersect(&image_bounds);
@@ -5613,6 +5638,9 @@ impl Window {
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(visible_bounds.size)
             .scale(self.scale_factor());
+        let mask_corner_radii = mask_corner_radii
+            .clamp_radii_for_quad_size(self.content_mask().bounds.size)
+            .scale(self.scale_factor());
         let opacity = self.element_opacity();
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
@@ -5626,6 +5654,7 @@ impl Window {
             opacity,
             #[cfg(target_os = "windows")]
             rotation_extent: [0.; 4],
+            content_mask_radii: mask_corner_radii,
         });
         Ok(())
     }
@@ -5687,6 +5716,7 @@ impl Window {
             tile,
             opacity,
             rotation_extent: [cos, sin, w, h],
+            content_mask_radii: Default::default(),
         });
         Ok(())
     }

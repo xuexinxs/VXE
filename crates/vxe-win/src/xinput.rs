@@ -46,6 +46,54 @@ pub fn read_all() -> Vec<PadDevice> {
     out
 }
 
+/// 是否有任意 XInput 槽位在线（接收器空插、手柄关机时返回 false）。
+fn any_online() -> bool {
+    (0..4u32).any(|index| unsafe {
+        let mut state = XINPUT_STATE::default();
+        XInputGetState(index, &mut state) == 0
+    })
+}
+
+/// 手柄当前的连接方式由设备配置决定：手柄离线时按无线处理；
+/// 在线时优先有线，其次无线接收器（2.4G），再判断蓝牙。
+pub fn connection_link(dev: &vxe_core::battery::DeviceSpec) -> &'static str {
+    if !any_online() {
+        return "无线";
+    }
+    let wired_vid = dev.wired_vid.trim();
+    let wired_pid = dev.wired_pid.trim();
+    if !wired_vid.is_empty()
+        && if wired_pid.is_empty() {
+            crate::hid::present_usb_vendor(wired_vid)
+        } else {
+            crate::hid::present_usb_device(wired_vid, wired_pid)
+        }
+    {
+        return "有线";
+    }
+    let wireless_vid = dev.wireless_vid.trim();
+    let wireless_pid = dev.wireless_pid.trim();
+    if !wireless_vid.is_empty()
+        && if wireless_pid.is_empty() {
+            crate::hid::present_usb_vendor(wireless_vid)
+        } else {
+            crate::hid::present_usb_device(wireless_vid, wireless_pid)
+        }
+    {
+        return "2.4G";
+    }
+    let needles: Vec<&str> = dev
+        .bt_match
+        .split(',')
+        .map(str::trim)
+        .filter(|needle| !needle.is_empty())
+        .collect();
+    if !needles.is_empty() && crate::hid::present_bluetooth_name_contains(&needles) {
+        return "蓝牙";
+    }
+    "无线"
+}
+
 /// 单槽位电量；手柄不在线或电量未知返回 `None`。
 pub fn read_level(index: u32) -> Option<u8> {
     if index > 3 {

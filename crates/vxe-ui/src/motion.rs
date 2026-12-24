@@ -55,6 +55,7 @@ impl Cubic {
     }
 
     /// The raw control points.
+    #[cfg(test)]
     pub const fn control_points(self) -> [f32; 4] {
         self.0
     }
@@ -274,6 +275,7 @@ impl MotionKind {
     }
 
     /// Whether the kind is a continuous/infinite animation.
+    #[cfg(test)]
     pub const fn repeats_forever(self) -> bool {
         matches!(self, MotionKind::OrbRipple | MotionKind::SkeletonSheen)
     }

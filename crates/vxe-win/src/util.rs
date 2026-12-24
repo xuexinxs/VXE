@@ -35,6 +35,24 @@ pub(crate) fn crc16_modbus(data: &[u8]) -> u16 {
     crc
 }
 
+/// 产品串乱码/不可读时回退到通用名；有可读厂商名时用「厂商 设备」。
+pub(crate) fn clean_device_label(text: &str, fallback: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || is_garbled(trimmed) {
+        return fallback.to_string();
+    }
+    trimmed.to_string()
+}
+
+pub(crate) fn is_garbled(text: &str) -> bool {
+    text.contains('\u{FFFD}')
+        || text.contains("锟斤拷")
+        || text.chars().any(|ch| {
+            (ch.is_control() && !ch.is_whitespace())
+                || ('\u{E000}'..='\u{F8FF}').contains(&ch)
+        })
+}
+
 /// 从设备接口路径里的 `vid_xxxx` / `pid_xxxx` 取大写 `(VID, PID)`。
 pub(crate) fn ids_of(path: &str) -> Option<(String, String)> {
     let lower = path.to_ascii_lowercase();

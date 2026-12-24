@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, RenderImage, Window};
@@ -81,8 +82,19 @@ impl ResizeBakeGate {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct PanelCache(std::cell::RefCell<Vec<WarmPanel>>);
+pub(crate) struct PanelCache {
+    entries: std::cell::RefCell<Vec<WarmPanel>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl Default for PanelCache {
+    fn default() -> Self {
+        Self {
+            entries: std::cell::RefCell::new(Vec::new()),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
 
 struct WarmPanel {
     key: AuxiliaryBackdropKey,
@@ -91,7 +103,8 @@ struct WarmPanel {
 
 impl PanelCache {
     pub fn clear(&self) {
-        self.0.borrow_mut().clear();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.entries.borrow_mut().clear();
     }
 
     /// `custom` is the already-decoded user wallpaper (if any); the built-in
@@ -107,16 +120,13 @@ impl PanelCache {
         let rotation = app.background_rotation();
         let (_, mut params) = app.centered_background_layer(None, theme.is_dark());
         params.custom = has_saved;
-        let count = |key: &str| {
-            let connected =
-                app.store.get(key).and_then(serde_json::Value::as_str) == Some("connected");
-            app.statuses
-                .iter()
-                .filter(|status| !connected || status.state != BatteryState::Absent)
-                .count()
-        };
-        let popup_rows = count("display_popup").clamp(1, 3);
-        let tip_rows = count("display_tip").clamp(1, 6);
+        let popup_rows = app.statuses.len().clamp(1, 4);
+        let tip_rows = app
+            .statuses
+            .iter()
+            .filter(|status| status.state != BatteryState::Absent)
+            .count()
+            .clamp(1, 6);
         let popup_scale = app.store.popup_scale();
         let tip_scale = app.store.tip_scale();
         let minimal = crate::views::minimal_style::is_minimal(&app.store);
@@ -146,7 +156,7 @@ impl PanelCache {
             AuxiliaryBackdropKey::new(app.theme, viewport, scale, app.background_revision)
         })
         .collect();
-        let mut slots = self.0.borrow_mut();
+        let mut slots = self.entries.borrow_mut();
         if slots.iter().map(|slot| slot.key).eq(keys.iter().copied()) {
             return;
         }
@@ -160,6 +170,9 @@ impl PanelCache {
             });
             targets.push((key, image));
         }
+        drop(slots);
+        let generation = Arc::clone(&self.generation);
+        let current = generation.fetch_add(1, Ordering::SeqCst) + 1;
         let custom = custom.clone();
         // 单个后台任务解码一次壁纸后顺序烘全部预热纹理，避免每个 key 各解码一遍。
         cx.background_executor()
@@ -176,6 +189,9 @@ impl PanelCache {
                     }
                 };
                 for (key, image) in targets {
+                    if generation.load(Ordering::SeqCst) != current {
+                        break;
+                    }
                     let (w, h) = key.physical;
                     let _ = image.set(glass::bake_window(&source, &theme, w, h, scale, params));
                 }
@@ -184,7 +200,7 @@ impl PanelCache {
     }
 
     fn lookup(&self, key: AuxiliaryBackdropKey) -> Option<Arc<RenderImage>> {
-        self.0
+        self.entries
             .borrow()
             .iter()
             .find(|slot| slot.key == key)?
@@ -419,7 +435,7 @@ fn prepared_glass_is_used_only_when_complete_and_current() {
     let cache = PanelCache::default();
     let key = AuxiliaryBackdropKey::new(ThemeId::Light, (459., 586.5), 1., 5);
     let image = Arc::new(std::sync::OnceLock::new());
-    cache.0.borrow_mut().push(WarmPanel {
+    cache.entries.borrow_mut().push(WarmPanel {
         key,
         image: image.clone(),
     });

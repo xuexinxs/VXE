@@ -264,20 +264,16 @@ fn scan_once() {
     }
 }
 
+static POLLER: crate::poller::Poller = crate::poller::Poller::new();
+
 /// 起后台轮询线程；重复调用是幂等的。
 pub fn start() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("gatt-poll".to_string())
-            .spawn(|| {
-                loop {
-                    scan_once();
-                    std::thread::sleep(POLL_INTERVAL);
-                }
-            })
-            .ok();
-    });
+    POLLER.start("gatt-poll", POLL_INTERVAL, scan_once);
+}
+
+/// 停止后台轮询线程（配置不再需要 GATT 时调用）；之后可被 [`start`] 重新拉起。
+pub fn stop() {
+    POLLER.stop();
 }
 
 /// 缓存里未过期的 GATT 电量读数。

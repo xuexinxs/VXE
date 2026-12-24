@@ -408,11 +408,11 @@
   "id": "asus-rog-mouse",
   "label": "华硕 ROG Keris AimPoint 等直连鼠标",
   "vendor": "华硕 ROG",
-  "keywords": "华硕 ROG Keris AimPoint 等直连",
+  "keywords": "ASUS ROG 华硕 鼠标 Keris AimPoint Gladius Chakram Spatha TUF TX MD200 ProArt MD301",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 control-center（libratbag asus.c 补 0x0712 电量命令，Keris Wireless AimPoint）：FF01 私有协议口 65 字节 00 12 07（report id 0 + GET_BATTERY 0x0712 小端）；回包 00 12 07 00 00 PP …，电量 raw[5]。充电字节恒为 1 不可信（硬件限制），故不出充电态。注意：该口在部分固件上拒绝 overlapped 句柄（control-center 实测需同步 IO），若读不到可试 2.4G/有线另一路。1A66 蓝牙/1A68 2.4G 为清单 Keris AimPoint 补表条目，VXE 侧未实机验证。",
+  "notes": "来源 control-center（libratbag asus.c 补 0x0712 电量命令，Keris Wireless AimPoint）：FF01 私有协议口 65 字节 00 12 07（report id 0 + GET_BATTERY 0x0712 小端）；回包 00 12 07 00 00 PP …，电量 offset 5；另补 HaloBattery AsusProvider Known（G-Helper / BatteryTray）中的 Gladius III Wireless 197D/197F、Chakram X 1A18/1A1A、Spatha X 1977/1979、TUF M4 19F4、TX 1A8D、TX Mini 1AF3/1AF5、TX Mini Miku 1C5A、TUF Mini Miku 1C56/1C57、MD200 1A24（接口 2）、ProArt MD301 1CD3/1CD5（接口 3）。充电字节在部分固件恒为 1，本协议不出充电态；老款 0..4 档鼠标走 asus-rog-mouse-quarter，AA 电池的 Strix Carry 走 asus-rog-strix-carry。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
@@ -432,6 +432,111 @@
     {
       "vid": "0B05",
       "pid": "1949",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C0C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1D4C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B63",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B67",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B16",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A24",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1CD3",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1CD5",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "197F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "197D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A1A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A18",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1979",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1977",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "19F4",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A8D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1AF5",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1AF3",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C5A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C57",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C56",
       "wired_pid": ""
     }
   ],
@@ -499,13 +604,13 @@
 # asus-rog-omni-kbd
 {
   "id": "asus-rog-omni-kbd",
-  "label": "华硕 ROG Omni AZOTH 系列键盘",
+  "label": "华硕 ROG Omni 接收器 键盘通道（配对表识别）",
   "vendor": "华硕 ROG",
-  "keywords": "华硕 ROG Omni AZOTH",
+  "keywords": "ASUS ROG 华硕 Omni 接收器 键盘 配对表 Azoth 夜魔 Falchion 魔导士 Scope Morph 术士",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 Voltide 实测：Omni 接收器 0B05:1ACE 键盘通道（FF00）64 字节 02 12 01；回包电量 offset 6，offset 9 = 1 充电。设备休眠不回话。",
+  "notes": "来源 HaloBattery AsusProvider.Omni.cs/Protocol.cs、ferloom rog_omni.rs、krisgfx9 rog.cpp、MyFinder asus_azoth.py：0B05:1ACE Omni 接收器 MI_02 三集合——col01 FF02:0001 report 1 发 01 A0 00 00 读配对表（自 byte5 起每 4 字节一槽，小端 PID，0 结束）；col02 FF00:0001 report 2 发 02 12 01 读键盘电量（offset 6，Falchion 系 11，charging offset 9 == 1，FF AA=休眠）。本协议由 vxe-win rog 模块按配对表识别型号并选通道；只读，不写设置。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
@@ -514,57 +619,62 @@
     },
     {
       "vid": "0B05",
-      "pid": "193C",
+      "pid": "1CEA",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "193E",
+      "pid": "1E0C",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1B04",
+      "pid": "1E5D",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "196B",
+      "pid": "1DA0",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1AAE",
+      "pid": "1C31",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1A07",
+      "pid": "1DF1",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1B78",
+      "pid": "1E3D",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1C24",
+      "pid": "1E3E",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1C25",
+      "pid": "1E05",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1B3F",
+      "pid": "1E41",
       "wired_pid": ""
     },
     {
       "vid": "0B05",
-      "pid": "1CEF",
+      "pid": "1E42",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1D6A",
       "wired_pid": ""
     }
   ],
@@ -632,17 +742,127 @@
 # asus-rog-omni-mouse
 {
   "id": "asus-rog-omni-mouse",
-  "label": "华硕 ROG Omni HARPE / KERIS 系列鼠标",
+  "label": "华硕 ROG Omni 接收器 鼠标通道（配对表识别）",
   "vendor": "华硕 ROG",
-  "keywords": "华硕 ROG Omni HARPE KERIS",
+  "keywords": "ASUS ROG 华硕 Omni 接收器 鼠标 配对表 Harpe 龙鳞 Keris 刃 Gladius 战刃 Strix Impact",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 Voltide 实测：Omni 接收器 0B05:1ACE 鼠标通道（FF01）64 字节 03 12 07；回包电量 offset 5，offset 10 > 0 充电。设备休眠不回话。",
+  "notes": "来源 HaloBattery AsusProvider.Omni.cs/Protocol.cs、ferloom rog_omni.rs、krisgfx9 rog.cpp：0B05:1ACE Omni 接收器 MI_02 col01 FF02:0001 report 1 配对表（01 A0 00 00，byte5 起每 4 字节小端 PID，0 结束）；col03 FF01:0001 report 3 发 03 12 07 读鼠标电量（offset 5，charging offset 10 != 0，FF AA=休眠，电量 0 且未充电视为休眠）。型号含 Harpe Ace / Keris II / Gladius III 等；本协议由 vxe-win rog 模块按配对表识别型号并选通道，同时兼容这些型号直连的 00 12 07。只读，不写设置。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
       "pid": "1ACE",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A72",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A70",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B0C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B0A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A94",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A92",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A68",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A6A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1A66",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B1A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B18",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B16",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C0E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C0C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1D4E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1D4C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B65",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B63",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B68",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B69",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1B67",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1AD7",
       "wired_pid": ""
     }
   ],
@@ -736,6 +956,11 @@
     {
       "vid": "0B05",
       "pid": "1D41",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1E6B",
       "wired_pid": ""
     }
   ],
@@ -850,17 +1075,22 @@
 # asus-rog-speednova
 {
   "id": "asus-rog-speednova",
-  "label": "华硕 ROG SPEEDNOVA 8K 鼠标",
+  "label": "华硕 ROG SPEEDNOVA 8K / Harpe II 鼠标",
   "vendor": "华硕 ROG",
-  "keywords": "ROG 华硕 SPEEDNOVA 8K Harpe II Ace 龙鳞 2 Ace 鼠标 等",
+  "keywords": "ASUS ROG 华硕 SPEEDNOVA 8K Harpe II Ace Extreme 龙鳞 2 鼠标 1AD0 1C69",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 g-helper / HaloBattery PR #364 / myfinder-device-battery：0B05:1AD0，FF01/0001 口报告 03、64 字节；发 03 12 07 + 61x00；回包 03 12 07 开头，电量[5]、[10]>0 充电。",
+  "notes": "来源 G-Helper / HaloBattery AsusProvider.cs HarpeIIAce（PR #364）/ myfinder：接收器 0B05:1AD0 在 FF01:0001（mi_02&col03）报告 03、64 字节；发 03 12 07 + 61x00，回包 03 12 07 开头，电量[5]、[10]>0 充电；如有 EXTREME 产品名则为 Harpe II Extreme，否则 Harpe II Ace。有线电缆 0B05:1C69 在 FF01 接口 0 用无编号 00 12 07，由 vxe-win rog 模块读取；1AD0 同时可能是配对键盘 Azoth 96 HE（配对表 1C12）的接收器。只读。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
       "pid": "1AD0",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0B05",
+      "pid": "1C69",
       "wired_pid": ""
     }
   ],
@@ -1276,6 +1506,16 @@
       "vid": "10D6",
       "pid": "B011",
       "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "12D4",
+      "wired_pid": ""
+    },
+    {
+      "vid": "10D6",
+      "pid": "0016",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -1448,6 +1688,71 @@
       "vid": "373B",
       "pid": "12F5",
       "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "11DC",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "12CD",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "11DB",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1264",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1224",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1263",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1223",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1305",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "1312",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "12DC",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "129E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "133F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "124C",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -1603,7 +1908,7 @@
 # aula-f108
 {
   "id": "aula-f108",
-  "label": "狼蛛 F108 Pro 键盘",
+  "label": "狼蛛 AULA F108 Pro 键盘",
   "vendor": "狼蛛 AULA",
   "keywords": "狼蛛 AULA F108 Pro 键盘",
   "schema_version": 1,
@@ -1716,7 +2021,7 @@
 # aula-f99
 {
   "id": "aula-f99",
-  "label": "狼蛛 F99 Pro 键盘",
+  "label": "狼蛛 AULA F99 Pro 键盘",
   "vendor": "狼蛛 AULA",
   "keywords": "AULA F99 Pro 狼蛛 F99 键盘",
   "model_code": 344,
@@ -2503,7 +2808,7 @@
 # dareu-a950-air
 {
   "id": "dareu-a950-air",
-  "label": "达尔优 A950 AIR V2 鼠标",
+  "label": "达尔优 DAREU A950 AIR V2 鼠标",
   "vendor": "达尔优 DAREU",
   "keywords": "DAREU 达尔优 A950 AIR V2",
   "schema_version": 1,
@@ -2695,7 +3000,7 @@
 # delux-gh8k
 {
   "id": "delux-gh8k",
-  "label": "多彩 GH8K / M900 Ultra 2.4G 鼠标",
+  "label": "多彩 DELUX GH8K / M900 Ultra 2.4G 鼠标",
   "vendor": "多彩 DELUX",
   "keywords": "DELUX 多彩 GH8K M900 Ultra 鼠标 接收器 2.4G",
   "schema_version": 1,
@@ -2813,6 +3118,31 @@
     {
       "vid": "1D57",
       "pid": "FA2A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1D57",
+      "pid": "FA55",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1D57",
+      "pid": "2155",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1D57",
+      "pid": "2015",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1D57",
+      "pid": "211B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1D57",
+      "pid": "2126",
       "wired_pid": ""
     }
   ],
@@ -3101,6 +3431,66 @@
     {
       "vid": "372E",
       "pid": "1055",
+      "wired_pid": ""
+    },
+    {
+      "vid": "372E",
+      "pid": "101C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "372E",
+      "pid": "103F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "372E",
+      "pid": "10C5",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A302",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A305",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A307",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A308",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A312",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A313",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A315",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A316",
+      "wired_pid": ""
+    },
+    {
+      "vid": "331A",
+      "pid": "503F",
       "wired_pid": ""
     }
   ],
@@ -3869,6 +4259,16 @@
       "vid": "33E4",
       "pid": "5904",
       "wired_pid": "5903"
+    },
+    {
+      "vid": "33E4",
+      "pid": "00AA",
+      "wired_pid": ""
+    },
+    {
+      "vid": "33E4",
+      "pid": "001A",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -4011,7 +4411,7 @@
 # ganss-gs3104
 {
   "id": "ganss-gs3104",
-  "label": "高斯 GS3104T-Pro 键盘",
+  "label": "高斯 GANSS GS3104T-Pro 键盘",
   "vendor": "高斯 GANSS",
   "keywords": "高斯 GANSS GS3104T Pro 键盘 GS3104T-Pro",
   "schema_version": 1,
@@ -4119,7 +4519,7 @@
 # glorious-model-wireless
 {
   "id": "glorious-model-wireless",
-  "label": "奥丁（俗称）Glorious Model O/D 无线鼠标",
+  "label": "奥丁 Glorious Model O/D 无线鼠标",
   "vendor": "奥丁（俗称）Glorious",
   "keywords": "Glorious Model O D Wireless 鼠标 无线鼠标",
   "schema_version": 1,
@@ -4185,6 +4585,21 @@
     {
       "vid": "258A",
       "pid": "201A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "258A",
+      "pid": "2027",
+      "wired_pid": ""
+    },
+    {
+      "vid": "258A",
+      "pid": "2018",
+      "wired_pid": ""
+    },
+    {
+      "vid": "258A",
+      "pid": "2031",
       "wired_pid": ""
     }
   ],
@@ -4287,6 +4702,11 @@
     {
       "vid": "38EE",
       "pid": "000F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "38EE",
+      "pid": "0024",
       "wired_pid": ""
     }
   ],
@@ -4708,6 +5128,16 @@
       "vid": "03F0",
       "pid": "098D",
       "wired_pid": ""
+    },
+    {
+      "vid": "0951",
+      "pid": "1743",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0951",
+      "pid": "1765",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -4914,6 +5344,16 @@
       "vid": "03F0",
       "pid": "018B",
       "wired_pid": ""
+    },
+    {
+      "vid": "03F0",
+      "pid": "0C8C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "03F0",
+      "pid": "0D93",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -5105,6 +5545,16 @@
     {
       "vid": "03F0",
       "pid": "06BF",
+      "wired_pid": ""
+    },
+    {
+      "vid": "03F0",
+      "pid": "0CBD",
+      "wired_pid": ""
+    },
+    {
+      "vid": "03F0",
+      "pid": "0DA0",
       "wired_pid": ""
     }
   ],
@@ -5515,6 +5965,51 @@
     {
       "vid": "3434",
       "pid": "D031",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D032",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D033",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D035",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D036",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D03E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D03B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D03D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D03F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3434",
+      "pid": "D044",
       "wired_pid": ""
     }
   ],
@@ -5980,6 +6475,176 @@
       "vid": "373E",
       "pid": "0067",
       "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0048",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0005",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "000B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "000C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "001C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "001E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "000F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0011",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0013",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0015",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "003C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "002C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0052",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0017",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0019",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "001B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0021",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0023",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0030",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0032",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0040",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0025",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0027",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0028",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "002A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "002B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "003E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "003F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0042",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0056",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0046",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0054",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "0058",
+      "wired_pid": ""
+    },
+    {
+      "vid": "37B0",
+      "pid": "005A",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -6155,7 +6820,7 @@
 # lingbao-k98
 {
   "id": "lingbao-k98",
-  "label": "凌豹 K98 键盘",
+  "label": "凌豹 LEOBOG K98 键盘",
   "vendor": "凌豹 Lingbao",
   "keywords": "凌豹 K98 LINGBAO K98 键盘",
   "model_code": 530,
@@ -6330,7 +6995,7 @@
 # lingbao-m5pro
 {
   "id": "lingbao-m5pro",
-  "label": "凌豹 M5PRO Max 鼠标",
+  "label": "凌豹 LEOBOG M5PRO Max 鼠标",
   "vendor": "凌豹 Lingbao",
   "keywords": "LINGBAO M5PRO 凌豹 Max",
   "schema_version": 1,
@@ -6449,6 +7114,16 @@
       "vid": "0BDA",
       "pid": "4762",
       "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4028",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4031",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -6521,7 +7196,7 @@
 # mchose-g7
 {
   "id": "mchose-g7",
-  "label": "迈从 G7 鼠标",
+  "label": "迈从 MCHOSE G7 鼠标",
   "vendor": "迈从 MCHOSE",
   "keywords": "MCHOSE 迈从 G7 YJX 鼠标 YJX-CHIP",
   "schema_version": 1,
@@ -7063,6 +7738,71 @@
       "vid": "3837",
       "pid": "6009",
       "wired_pid": ""
+    },
+    {
+      "vid": "38A6",
+      "pid": "0001",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "033B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "0331",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "0347",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "0379",
+      "wired_pid": ""
+    },
+    {
+      "vid": "2B0D",
+      "pid": "0168",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3299",
+      "pid": "2725",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1B1C",
+      "pid": "2A13",
+      "wired_pid": ""
+    },
+    {
+      "vid": "10D6",
+      "pid": "0019",
+      "wired_pid": ""
+    },
+    {
+      "vid": "38A6",
+      "pid": "0020",
+      "wired_pid": ""
+    },
+    {
+      "vid": "38A6",
+      "pid": "0002",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "0343",
+      "wired_pid": ""
+    },
+    {
+      "vid": "0D8C",
+      "pid": "05C7",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -7334,6 +8074,31 @@
     {
       "vid": "1915",
       "pid": "AE11",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1915",
+      "pid": "AE8A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1915",
+      "pid": "AE8C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1915",
+      "pid": "AE12",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1915",
+      "pid": "AE14",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1915",
+      "pid": "AE16",
       "wired_pid": ""
     }
   ],
@@ -7856,6 +8621,716 @@
       "vid": "24AE",
       "pid": "4666",
       "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1205",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1211",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1227",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1230",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1231",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1235",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1213",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1845",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "184B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1861",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1423",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4616",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1844",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1846",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1847",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1849",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1851",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1871",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1412",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1459",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B06",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A9",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1410",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4610",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A1",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A1",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1420",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4620",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "144A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "464A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1415",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4615",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1444",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4644",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B0A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "146A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "466A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1422",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4622",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B12",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B12",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4623",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1475",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4675",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B09",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B09",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1468",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4668",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A4",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A4",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B13",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1476",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4676",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B04",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B04",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "145D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "465D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4612",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B0C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4617",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "146D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "466D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B06",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A5",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A5",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1462",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4662",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1411",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4611",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A2",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A2",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B0D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0D",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1421",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4621",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "144B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "464B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "146E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "466E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B07",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B07",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A6",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A6",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B14",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B14",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1477",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4677",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B03",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B03",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1451",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4651",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1452",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4652",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B0E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0E",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1416",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1470",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4670",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B05",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B05",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A7",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A7",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1460",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4660",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0F",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1471",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4671",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B02",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B02",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A8",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46A8",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4659",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B15",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B15",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1478",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4678",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B0B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B0B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "146C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "466C",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1414",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4614",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B10",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B10",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1418",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4618",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1473",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4673",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B08",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B08",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14A9",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B11",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1474",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4674",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1B01",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4B01",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "14AA",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "46AA",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "1453",
+      "wired_pid": ""
+    },
+    {
+      "vid": "24AE",
+      "pid": "4653",
+      "wired_pid": ""
     }
   ],
   "passive": {
@@ -7926,11 +9401,11 @@
   "id": "razer-headset-64b",
   "label": "雷蛇 Razer BlackShark V2 Pro 2023 耳机",
   "vendor": "雷蛇 Razer",
-  "keywords": "Razer BlackShark V2 Pro 2023 BlackShark V2 HyperSpeed 耳机",
+  "keywords": "Razer 雷蛇 BlackShark V2 Pro 2023 0555 0556 0557 耳机",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "quiet-battery（PolyForm，仅取协议事实）与 LargeAkon：1532:0555/0556/0557/0565，64B 02 80 08…；cmd 20 查连接、21 电量、2A 充电，均取 byte15。接收器在耳机关机时仍枚举，故先查连接（0=未确认）；充电失败只置未知、不丢弃电量。VXE 侧未实机验证。",
+  "notes": "quiet-battery（PolyForm，仅取协议事实）与 LargeAkon：1532:0555/0556/0557，64B 02 80 08…PA 信封；cmd 20 查连接、21 电量、2A 充电，均取 byte15。接收器在耳机关机时仍枚举，故先查连接（0=未确认）；充电失败只置未知、不丢弃电量。0565 已迁至 razer-blackshark-hyperspeed（MediaTek FF14 帧），0528/053A/0552 分别迁回 Avnera/Barracuda 协议。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "1532",
@@ -7949,22 +9424,7 @@
     },
     {
       "vid": "1532",
-      "pid": "0565",
-      "wired_pid": ""
-    },
-    {
-      "vid": "1532",
-      "pid": "0528",
-      "wired_pid": ""
-    },
-    {
-      "vid": "1532",
-      "pid": "053A",
-      "wired_pid": ""
-    },
-    {
-      "vid": "1532",
-      "pid": "0552",
+      "pid": "0A49",
       "wired_pid": ""
     }
   ],
@@ -8284,6 +9744,11 @@
     {
       "vid": "3151",
       "pid": "5043",
+      "wired_pid": ""
+    },
+    {
+      "vid": "374A",
+      "pid": "A281",
       "wired_pid": ""
     }
   ],
@@ -8830,6 +10295,16 @@
       "vid": "1038",
       "pid": "226D",
       "wired_pid": ""
+    },
+    {
+      "vid": "1038",
+      "pid": "2255",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1038",
+      "pid": "2264",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -9345,6 +10820,41 @@
       "vid": "3A37",
       "pid": "",
       "wired_pid": ""
+    },
+    {
+      "vid": "25AA",
+      "pid": "2010",
+      "wired_pid": ""
+    },
+    {
+      "vid": "04E8",
+      "pid": "7021",
+      "wired_pid": ""
+    },
+    {
+      "vid": "A8A6",
+      "pid": "3353",
+      "wired_pid": ""
+    },
+    {
+      "vid": "A8A8",
+      "pid": "3355",
+      "wired_pid": ""
+    },
+    {
+      "vid": "A8A4",
+      "pid": "2266",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1209",
+      "pid": "3A88",
+      "wired_pid": ""
+    },
+    {
+      "vid": "1209",
+      "pid": "5A87",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -9503,6 +11013,16 @@
     {
       "vid": "3057",
       "pid": "2002",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3057",
+      "pid": "1015",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3057",
+      "pid": "1014",
       "wired_pid": ""
     }
   ],
@@ -10001,6 +11521,11 @@
     {
       "vid": "3554",
       "pid": "F505",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3554",
+      "pid": "F506",
       "wired_pid": ""
     },
     {
@@ -10505,18 +12030,28 @@
 # vxe-v3-nk
 {
   "id": "vxe-v3-nk",
-  "label": "威界 VXE V3 NK / R1 Nearlink 鼠标",
+  "label": "威界 VXE V3 NK / R1 · 艾泰克 ATK 烈空 U2 Nearlink 鼠标",
   "vendor": "威界 VXE",
   "keywords": "VXE V3 蜻蜓 V3 Dragonfly R1 Nearlink 星闪 NANO 鼠标 NK",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "接收器 373B:10C9；17 字节报文应答，resp[6]=电量，resp[7]!=0 为有线/充电。",
+  "notes": "来源 ferloom（GPL-3.0，仅取协议事实）与 HaloBattery：接收器 373B:10C9（ferloom 通用 ATK mouse，HaloBattery 在 A9 SE 实测，Techxey 在 U2 Plus NK 实测，U2 SE/U2 未单独确认）、373B:111A（ferloom 源码注释 U2 Ultra 实测）、373B:126C（Techxey U2 Plus NK 有线，充电状态未实测）；17 字节报文应答，resp[6]=电量，resp[7]!=0 为有线/充电。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "373B",
       "pid": "10C9",
       "wired_pid": "10C7"
+    },
+    {
+      "vid": "373B",
+      "pid": "111A",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "126C",
+      "wired_pid": ""
     }
   ],
   "match": {

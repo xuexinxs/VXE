@@ -45,7 +45,7 @@ impl BatteryBand {
 ///
 /// `None` = 这一档没配过。TS 里全局表三档齐全、设备表是 `Partial`，
 /// 统一成 `Option` 后两层都按「没配过就往下回落」处理。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BandColors {
     pub good: Option<ColorKey>,
     pub mid: Option<ColorKey>,
@@ -112,6 +112,15 @@ pub fn band_color(
         return global;
     }
     BandColors::FACTORY.get(band).unwrap_or(ColorKey::Blue)
+}
+
+/// 设备有效三档色：设备覆盖 → 全局 `band_colors` → 出厂绿/蓝/红（三档齐全）。
+pub fn effective_band_colors(band_colors: &BandColors, device_colors: &BandColors) -> BandColors {
+    BandColors {
+        good: Some(band_color(BatteryBand::Good, band_colors, device_colors)),
+        mid: Some(band_color(BatteryBand::Mid, band_colors, device_colors)),
+        low: Some(band_color(BatteryBand::Low, band_colors, device_colors)),
+    }
 }
 
 /// 出厂配色下的分档色。

@@ -25,24 +25,23 @@ pub mod hidpp;
 pub mod hotkey;
 pub mod hwnd;
 pub mod passive;
+mod poller;
 pub mod rfcomm;
 pub mod rfcomm_brands;
 pub mod rfcomm_sdp;
 pub mod rfcomm_socket;
+pub mod rog;
 pub mod serial;
 pub mod single_instance;
 pub mod sound;
 pub mod stdhid;
+pub mod taskbar;
 pub mod tray;
 mod util;
 pub mod wgi;
 pub mod window_icon;
 pub mod winutil;
 pub mod xinput;
-
-pub fn platform_name() -> &'static str {
-    "windows"
-}
 
 /// 设备库的具名通用通道型号总表：各通道模块各自导出，这里统一聚合。
 ///
@@ -62,27 +61,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platform_is_windows() {
-        assert_eq!(super::platform_name(), "windows");
-    }
-
-    #[test]
     fn named_library_models_aggregate_every_channel() {
         let models = named_library_models();
-        // 5 HID++ + 13 Galaxy Buds + 1 AirPods Max + 6 USB 串口 + 1 HID 电池 = 26.
-        assert_eq!(models.len(), 26);
+        // 33 HID++（5 曲线耳机 + 28 常见键鼠型号）+ 13 Galaxy Buds + 1 AirPods Max + 9 USB 串口 + 1 HID 电池 = 57.
+        assert_eq!(models.len(), 57);
         let count = |protocol: &str| {
             models
                 .iter()
                 .filter(|model| model.protocol == protocol)
                 .count()
         };
-        assert_eq!(count(hidpp::PROFILE_ID), 5);
+        assert_eq!(count(hidpp::PROFILE_ID), 33);
         assert_eq!(count(rfcomm::PROFILE_ID), rfcomm::ALL_MODELS.len());
         assert_eq!(count(rfcomm::PROFILE_ID), 13);
         assert_eq!(count(bleadv::PROFILE_ID), 1);
         assert_eq!(count(serial::PROFILE_ID), serial::KNOWN.len());
-        assert_eq!(count(serial::PROFILE_ID), 6);
+        assert_eq!(count(serial::PROFILE_ID), 9);
         assert_eq!(count(hidbatt::PROFILE_ID), hidbatt::KNOWN.len());
         assert_eq!(count(hidbatt::PROFILE_ID), 1);
         // Every label is unique and every entry carries a vendor + category.
@@ -90,8 +84,38 @@ mod tests {
         for model in &models {
             assert!(labels.insert(model.label.clone()), "{}", model.label);
             assert!(!model.vendor.is_empty());
-            assert!(matches!(model.kind, vxe_core::library::DeviceKind::Headset));
+            assert!(matches!(
+                model.kind,
+                vxe_core::library::DeviceKind::Headset
+                    | vxe_core::library::DeviceKind::Mouse
+                    | vxe_core::library::DeviceKind::Keyboard
+            ));
         }
+        let g502x = models
+            .iter()
+            .find(|model| model.label == "罗技 Logitech G502 X PLUS 无线鼠标")
+            .expect("G502 X PLUS row");
+        assert_eq!(g502x.protocol, hidpp::PROFILE_ID);
+        assert!(g502x.ids.is_empty());
+        assert!(g502x.keywords.contains("G502X Plus"));
+        let g913 = models
+            .iter()
+            .find(|model| model.label == "罗技 Logitech G913 TKL 无线机械键盘")
+            .expect("G913 TKL row");
+        assert_eq!(g913.kind, vxe_core::library::DeviceKind::Keyboard);
+        let g305 = models
+            .iter()
+            .find(|model| model.label == "罗技 Logitech G304 / G305 无线鼠标")
+            .expect("G305 row");
+        assert!(g305.keywords.contains("G305"));
+        assert_eq!(
+            models
+                .iter()
+                .filter(|model| model.protocol == hidpp::PROFILE_ID
+                    && model.kind != vxe_core::library::DeviceKind::Headset)
+                .count(),
+            28
+        );
         // HID++ groups share one curve name; PIDs are merged per group.
         let g733 = models
             .iter()

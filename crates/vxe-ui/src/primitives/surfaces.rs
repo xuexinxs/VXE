@@ -1130,6 +1130,7 @@ pub fn bar_fill_fraction(level: Option<f32>) -> f32 {
 }
 
 /// Fill width in pixels for an arbitrary track width.
+#[cfg(test)]
 pub fn bar_fill_width(level: Option<f32>, width: f32) -> f32 {
     let width = if width.is_finite() {
         width.max(0.0)
@@ -1429,6 +1430,7 @@ impl ScrollViewState {
     }
 
     /// Set the content height (builder style).
+    #[cfg(test)]
     pub fn with_content_height(mut self, content_height: f32) -> Self {
         self.content_height = content_height.max(0.0);
         self

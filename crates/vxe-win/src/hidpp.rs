@@ -11,6 +11,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::hid::{enum_interface_paths, hidpp_exchange};
+use crate::util::clean_device_label;
+use vxe_core::library::DeviceKind;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use windows::core::{GUID, PCWSTR};
@@ -29,6 +31,12 @@ const FEATURE_UNIFIED_BATTERY: u16 = 0x1004;
 const FEATURE_BATTERY_STATUS: u16 = 0x1000;
 /// Battery Voltage and Status：只给电压，**不伪造百分比**。
 const FEATURE_VOLTAGE_STATUS: u16 = 0x1001;
+/// Device Information：fn0 返回 4 字节 unit ID（载荷 `[1..5]`）。
+const FEATURE_DEVICE_INFO: u16 = 0x0003;
+/// Device Name：fn0 长度、fn1 分块 UTF-8（每块 ≤16 字节）、fn2 类型字节。
+const FEATURE_DEVICE_NAME: u16 = 0x0005;
+/// 固件名最大字节数（上游 Octans 上限 60）。
+const NAME_MAX_LEN: usize = 60;
 /// 软件 ID。G HUB 用 `0x0D`，我们避开它免得抢命令。
 const SW_ID: u8 = 0x0E;
 /// 接收器槽位上限；`0xFF` 表示直连设备。
@@ -181,9 +189,42 @@ const HEADSET_CURVES: &[HeadsetCurve] = &[
     HeadsetCurve { model: "G PRO", aliases: "G PRO X G PRO X 2", pid: 0x0AFC, register: 0x06, offset: 0x0D, points: GPRO_CURVE },
 ];
 
-/// 设备库用：把 [`HEADSET_CURVES`] 按型号归组为具名通用通道型号（同组 PID 合一）。
+/// 设备库展示的 HID++ 常见键鼠型号（运行时以固件自报名显示；目录行不绑定 PID）。
+const HIDPP_CATALOG_MODELS: &[(&str, &str, DeviceKind)] = &[
+    ("PRO X2 SUPERSTRIKE", "GPW5", DeviceKind::Mouse),
+    ("PRO X3 SUPERSTRIKE", "PRO X3", DeviceKind::Mouse),
+    ("PRO X SUPERLIGHT 2 DEX", "GPW4 鹰眼 DEX", DeviceKind::Mouse),
+    ("PRO X SUPERLIGHT 2", "GPW3", DeviceKind::Mouse),
+    ("PRO X SUPERLIGHT", "GPW2", DeviceKind::Mouse),
+    ("G PRO Wireless", "GPW1", DeviceKind::Mouse),
+    ("G304 / G305 LIGHTSPEED", "G304 G305", DeviceKind::Mouse),
+    ("G502 HERO", "G502", DeviceKind::Mouse),
+    ("G502 LIGHTSPEED", "G502", DeviceKind::Mouse),
+    ("G502 X", "G502X", DeviceKind::Mouse),
+    ("G502 X PLUS", "G502X Plus", DeviceKind::Mouse),
+    ("G703", "G703", DeviceKind::Mouse),
+    ("G903", "G903", DeviceKind::Mouse),
+    ("G203", "G203", DeviceKind::Mouse),
+    ("G303", "G303", DeviceKind::Mouse),
+    ("G309", "G309", DeviceKind::Mouse),
+    ("G402", "G402", DeviceKind::Mouse),
+    ("G403", "G403", DeviceKind::Mouse),
+    ("MX Master 4", "MX Master 4", DeviceKind::Mouse),
+    ("MX Master 3S", "MX Master 3S", DeviceKind::Mouse),
+    ("MX Master 3", "MX Master 3", DeviceKind::Mouse),
+    ("MX Master 2S", "MX Master 2S", DeviceKind::Mouse),
+    ("MX Ergo", "MX Ergo 轨迹球", DeviceKind::Mouse),
+    ("MX Revolution", "MX Revolution", DeviceKind::Mouse),
+    ("G913 TKL", "G913", DeviceKind::Keyboard),
+    ("G515 TKL", "G515", DeviceKind::Keyboard),
+    ("MX Keys S", "MX Keys S", DeviceKind::Keyboard),
+    ("MK710 / M710", "MK710 M710", DeviceKind::Keyboard),
+];
+
+/// 设备库用：把 [`HEADSET_CURVES`] 按型号归组为具名通用通道型号（同组 PID 合一），
+/// 再逐条列出 HID++ 常见键鼠型号（运行时真名由 0x0005 固件自报覆盖）。
 pub fn named_models() -> Vec<vxe_core::library::NamedChannelModel> {
-    use vxe_core::library::{DeviceKind, NamedChannelModel};
+    use vxe_core::library::NamedChannelModel;
     let mut out: Vec<NamedChannelModel> = Vec::new();
     for curve in HEADSET_CURVES {
         let id = format!("046D:{:04X}", curve.pid);
@@ -204,6 +245,25 @@ pub fn named_models() -> Vec<vxe_core::library::NamedChannelModel> {
             LINK,
             vec![id],
             format!("Logitech {} {}HID++ 电压曲线 耳机", curve.model, aliases),
+            PROFILE_ID,
+        ));
+    }
+    for &(model, aliases, kind) in HIDPP_CATALOG_MODELS {
+        let kind_name = match kind {
+            DeviceKind::Keyboard => "键盘",
+            _ => "鼠标",
+        };
+        let label = match vxe_core::ui_logic::friendly_name(model) {
+            Some(display) => format!("罗技 Logitech {display}"),
+            None => format!("罗技 Logitech {model} {kind_name}"),
+        };
+        out.push(NamedChannelModel::new(
+            label,
+            "罗技 Logitech",
+            kind,
+            LINK,
+            Vec::new(),
+            format!("{aliases} {model} Logitech HID++ 固件名 自动识别 真名 通用通道"),
             PROFILE_ID,
         ));
     }
@@ -251,11 +311,26 @@ fn lock_receiver_query() -> Option<ReceiverQueryGuard> {
     Some(ReceiverQueryGuard { handle })
 }
 
+/// HID++ 身份：0x0005 固件自报名/类型 + 0x0003 unit ID。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// 固件自报名原文（已清洗；空/乱码为 `None`）。
+    pub name: Option<String>,
+    /// fn2 类型字节映射；未知为 `None`。
+    pub kind: Option<DeviceKind>,
+    /// 4 字节 unit ID；全 0 视为无。
+    pub unit: Option<[u8; 4]>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HidppDevice {
     /// 设备接口路径 + 槽位，作为稳定身份键。
     pub addr: String,
     pub label: String,
+    pub kind: Option<DeviceKind>,
+    pub unit: Option<[u8; 4]>,
+    /// 直连 USB 有线（非接收器槽位、非蓝牙 HID）。
+    pub wired: bool,
     pub level: u8,
     pub charging: bool,
 }
@@ -388,14 +463,173 @@ fn parse_voltage_mv(resp: &[u8]) -> Option<u16> {
     Some((hi << 8) | lo)
 }
 
+fn probe_feature(path: &str, dev_idx: u8, feature: u16) -> Option<u8> {
+    exchange(
+        path,
+        &FrameRequest {
+            dev_idx,
+            feat_idx: ROOT_FEATURE_INDEX,
+            func: 0,
+            params: &feature.to_le_bytes(),
+        },
+    )
+    .as_deref()
+    .and_then(parse_feature_index)
+}
+
+fn parse_name_length(resp: &[u8]) -> Option<usize> {
+    if is_error(resp) {
+        return None;
+    }
+    let length = usize::from(*resp.get(4)?);
+    (length > 0).then_some(length.min(NAME_MAX_LEN))
+}
+
+fn parse_name_chunk(resp: &[u8], remaining: usize) -> Option<Vec<u8>> {
+    if is_error(resp) {
+        return None;
+    }
+    let payload = resp.get(4..)?;
+    let take = payload.len().min(remaining);
+    (take > 0).then(|| payload[..take].to_vec())
+}
+
+fn decode_firmware_name(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let cleaned = clean_device_label(text, "");
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+fn kind_from_device_type(device_type: u8) -> Option<DeviceKind> {
+    match device_type {
+        0 | 2 => Some(DeviceKind::Keyboard),
+        3 | 4 | 5 => Some(DeviceKind::Mouse),
+        8 => Some(DeviceKind::Headset),
+        12 => Some(DeviceKind::Gamepad),
+        _ => None,
+    }
+}
+
+fn parse_kind(resp: &[u8]) -> Option<DeviceKind> {
+    if is_error(resp) {
+        return None;
+    }
+    kind_from_device_type(*resp.get(4)?)
+}
+
+fn parse_unit_id(resp: &[u8]) -> Option<[u8; 4]> {
+    if is_error(resp) {
+        return None;
+    }
+    let payload = resp.get(4..)?;
+    let unit: [u8; 4] = payload.get(1..5)?.try_into().ok()?;
+    (unit != [0; 4]).then_some(unit)
+}
+
+fn assemble_name(length: usize, mut fetch: impl FnMut(u8) -> Option<Vec<u8>>) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(length);
+    while raw.len() < length {
+        let Some(mut chunk) = fetch(raw.len() as u8) else {
+            break;
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        chunk.truncate(length - raw.len());
+        raw.extend_from_slice(&chunk);
+    }
+    raw
+}
+
+/// 读 0x0005 固件名/类型 + 0x0003 unit ID；设备不支持或读不到时为 `None`。
+fn read_identity(path: &str, dev_idx: u8) -> Option<Identity> {
+    let mut name = None;
+    let mut kind = None;
+    if let Some(index) = probe_feature(path, dev_idx, FEATURE_DEVICE_NAME) {
+        let length = exchange(
+            path,
+            &FrameRequest {
+                dev_idx,
+                feat_idx: index,
+                func: 0,
+                params: &[],
+            },
+        )
+        .as_deref()
+        .and_then(parse_name_length);
+        if let Some(length) = length {
+            let raw = assemble_name(length, |offset| {
+                exchange(
+                    path,
+                    &FrameRequest {
+                        dev_idx,
+                        feat_idx: index,
+                        func: 1,
+                        params: &[offset],
+                    },
+                )
+                .as_deref()
+                .and_then(|resp| parse_name_chunk(resp, length - usize::from(offset)))
+            });
+            name = decode_firmware_name(&raw);
+        }
+        kind = exchange(
+            path,
+            &FrameRequest {
+                dev_idx,
+                feat_idx: index,
+                func: 2,
+                params: &[],
+            },
+        )
+        .as_deref()
+        .and_then(parse_kind);
+    }
+    let unit = probe_feature(path, dev_idx, FEATURE_DEVICE_INFO).and_then(|index| {
+        exchange(
+            path,
+            &FrameRequest {
+                dev_idx,
+                feat_idx: index,
+                func: 0,
+                params: &[],
+            },
+        )
+        .as_deref()
+        .and_then(parse_unit_id)
+    });
+    (name.is_some() || kind.is_some() || unit.is_some()).then_some(Identity { name, kind, unit })
+}
+
+/// 按槽位缓存身份探测结果，避免每次刷新重复读名。
+fn identity_of(path: &str, dev_idx: u8) -> Option<Identity> {
+    let key = format!("{path}#{dev_idx}");
+    if let Some(state) = lock(slots()).get(&key)
+        && state.identity_probed
+    {
+        return state.identity.clone();
+    }
+    let identity = read_identity(path, dev_idx);
+    if let Some(state) = lock(slots()).get_mut(&key) {
+        state.identity = identity.clone();
+        state.identity_probed = true;
+    }
+    identity
+}
+
 /// 槽位缓存：每个 (路径, 槽位) 记下已发现的特性索引，避免每次刷新重做特性发现。
 struct SlotState {
     /// `0x1004` 的特性索引；`None` 表示已确认不支持。
     unified_index: Option<u8>,
     /// 旧固件 `0x1000` 的索引；只在 `0x1004` 不支持时使用。
     status_index: Option<u8>,
+    /// HID++ 1.0 老 Unifying 设备的电池寄存器（0x0D / 0x07）；`Some` 表示走寄存器读。
+    old_register: Option<u8>,
     /// 上次成功读到的结果。
     last: Option<(u8, bool)>,
+    /// 0x0005/0x0003 身份探测结果（按槽位缓存；不重复发命令）。
+    identity: Option<Identity>,
+    identity_probed: bool,
 }
 
 static SLOTS: OnceLock<Mutex<HashMap<String, SlotState>>> = OnceLock::new();
@@ -421,21 +655,25 @@ fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 该槽位是否在死端点冷却期内。
+/// 该槽位是否在死端点冷却期内；顺带清掉已过期的条目。
 fn is_dead(key: &str) -> bool {
-    let guard = lock(dead());
-    guard
-        .get(key)
-        .is_some_and(|slot| slot.at.elapsed() < slot.ttl)
+    let mut guard = lock(dead());
+    guard.retain(|_, slot| slot.at.elapsed() < slot.ttl);
+    guard.contains_key(key)
 }
 
 fn mark_dead(key: &str) {
     mark_dead_for(key, DEAD_ENDPOINT_TTL);
 }
 
-/// 记下打不通的槽位与它的冷却时长。
+/// 记下打不通的槽位与它的冷却时长；按 TTL 清理过期条目并与 SLOTS 同样限制 256 条。
 fn mark_dead_for(key: &str, ttl: Duration) {
-    lock(dead()).insert(
+    let mut guard = lock(dead());
+    guard.retain(|_, slot| slot.at.elapsed() < slot.ttl);
+    if guard.len() >= 256 && !guard.contains_key(key) {
+        guard.clear();
+    }
+    guard.insert(
         key.to_string(),
         DeadSlot {
             at: Instant::now(),
@@ -475,9 +713,13 @@ fn pid_of(path: &str) -> Option<u16> {
     u16::from_str_radix(lower.get(at..at + 4)?, 16).ok()
 }
 
+fn headset_curve_of(path: &str) -> Option<&'static HeadsetCurve> {
+    let pid = pid_of(path)?;
+    HEADSET_CURVES.iter().find(|entry| entry.pid == pid)
+}
+
 /// 已知只报电压的耳机：读一次寄存器并折算百分比。
-fn read_headset_voltage(path: &str, pid: u16) -> Option<(u8, bool)> {
-    let curve = HEADSET_CURVES.iter().find(|entry| entry.pid == pid)?;
+fn read_headset_voltage(path: &str, curve: &HeadsetCurve) -> Option<(u8, bool)> {
     let mut frame = vec![0u8; 20];
     frame[0] = LONG_REPORT_ID;
     frame[1] = DIRECT_DEVICE_INDEX;
@@ -528,6 +770,66 @@ fn voltage_level(mv: i32, points: &[(i32, i32)]) -> Option<u8> {
     None
 }
 
+/// HID++ 1.0 电池寄存器应答解析：0x0D 百分比+状态；0x07 档位+充电标志。
+fn old_register_reading(resp: &[u8], register: u8) -> Option<(u8, bool)> {
+    if resp.len() < 7 || resp[0] != 0x10 || resp[2] != 0x81 || resp[3] != register {
+        return None;
+    }
+    let (p0, p1, p2) = (resp[4], resp[5], resp[6]);
+    match register {
+        0x0D => {
+            let status = p2 & 0xF0;
+            let full = status == 0x90;
+            let charging = status == 0x50 || full;
+            let level = if full {
+                100
+            } else if p0 <= 100 {
+                p0
+            } else {
+                return None;
+            };
+            Some((level, charging))
+        }
+        0x07 => {
+            let full = (p1 & 0x22) == 0x22;
+            let level = if full {
+                100
+            } else {
+                match p0 {
+                    7 => 90,
+                    5 => 50,
+                    3 => 20,
+                    1 => 5,
+                    _ => return None,
+                }
+            };
+            Some((level, (p1 & 0x21) == 0x21 || full))
+        }
+        _ => None,
+    }
+}
+
+fn read_old_register(path: &str, dev_idx: u8, register: u8) -> Option<(u8, bool)> {
+    let resp = crate::hid::hidpp_old_register(path, dev_idx, register, 400)?;
+    old_register_reading(&resp, register)
+}
+
+fn try_old_register(path: &str, dev_idx: u8) -> Option<(u8, (u8, bool))> {
+    for register in [0x0Du8, 0x07u8] {
+        let resp = crate::hid::hidpp_old_register(path, dev_idx, register, 400)?;
+        if resp.len() >= 6 && resp[2] == 0x8F {
+            if resp[5] == 0x02 {
+                continue;
+            }
+            return None;
+        }
+        if let Some(reading) = old_register_reading(&resp, register) {
+            return Some((register, reading));
+        }
+    }
+    None
+}
+
 /// 向一个槽位读电量；`None` 表示该槽位没有设备、不支持电量、或暂时打不通。
 fn read_slot(path: &str, dev_idx: u8) -> Option<(u8, bool)> {
     if crate::discover::scan_should_abort() {
@@ -540,10 +842,9 @@ fn read_slot(path: &str, dev_idx: u8) -> Option<(u8, bool)> {
 
     // 直连的“电压-only”耳机走 HID++ 1.0 寄存器读，按型号曲线折算。
     if dev_idx == DIRECT_DEVICE_INDEX
-        && let Some(pid) = pid_of(path)
-        && HEADSET_CURVES.iter().any(|entry| entry.pid == pid)
+        && let Some(curve) = headset_curve_of(path)
     {
-        let reading = read_headset_voltage(path, pid);
+        let reading = read_headset_voltage(path, curve);
         if reading.is_none() {
             mark_dead_for(&key, DEAD_ENDPOINT_TTL);
         } else {
@@ -557,10 +858,22 @@ fn read_slot(path: &str, dev_idx: u8) -> Option<(u8, bool)> {
         let guard = lock(slots());
         guard
             .get(&key)
-            .map(|state| (state.unified_index, state.status_index))
+            .map(|state| (state.unified_index, state.status_index, state.old_register))
     };
+    if let Some((None, None, Some(register))) = cached {
+        let reading = read_old_register(path, dev_idx, register);
+        if reading.is_none() {
+            mark_dead(&key);
+            return None;
+        }
+        clear_dead(&key);
+        if let Some(state) = lock(slots()).get_mut(&key) {
+            state.last = reading;
+        }
+        return reading;
+    }
     let (unified_index, status_index) = match cached {
-        Some((unified, status)) if unified.is_some() || status.is_some() => (unified, status),
+        Some((unified, status, _)) if unified.is_some() || status.is_some() => (unified, status),
         _ => {
             let discover = |feature: u16| {
                 exchange(
@@ -610,11 +923,35 @@ fn read_slot(path: &str, dev_idx: u8) -> Option<(u8, bool)> {
                     SlotState {
                         unified_index: unified,
                         status_index: status,
+                        old_register: None,
                         last: None,
+                        identity: None,
+                        identity_probed: false,
                     },
                 );
             }
             if unified.is_none() && status.is_none() {
+                // HID++ 1.0 老 Unifying 设备没有特性表，回退读电池寄存器 0x0D / 0x07。
+                if let Some((register, reading)) = try_old_register(path, dev_idx) {
+                    let mut guard = lock(slots());
+                    if guard.len() >= 256 && !guard.contains_key(&key) {
+                        guard.clear();
+                    }
+                    guard.insert(
+                        key.clone(),
+                        SlotState {
+                            unified_index: None,
+                            status_index: None,
+                            old_register: Some(register),
+                            last: Some(reading),
+                            identity: None,
+                            identity_probed: false,
+                        },
+                    );
+                    drop(guard);
+                    clear_dead(&key);
+                    return Some(reading);
+                }
                 // 只报电压的设备不伪造百分比；确认只报电压的设备用长冷却避免反复探测，
                 // 没应答的只是暂时打不通，走常规两分钟退避。
                 mark_dead_for(
@@ -770,10 +1107,55 @@ pub fn diagnose_target(addr: &str) -> crate::diag::TargetProbe {
     }
 }
 
+/// 同一物理设备可能同时由有线直连与接收器槽位枚举出来；按 0x0003 unit ID
+/// 去重，优先保留接收器条目作为稳定配置实例（拔线后仍在线），运行时再按读数合并。
+pub fn dedupe_units(devices: Vec<HidppDevice>) -> Vec<HidppDevice> {
+    let mut out: Vec<HidppDevice> = Vec::with_capacity(devices.len());
+    for device in devices {
+        if let Some(unit) = device.unit
+            && let Some(existing) = out.iter_mut().find(|existing| existing.unit == Some(unit))
+        {
+            if !device.wired && existing.wired {
+                *existing = device;
+            }
+            continue;
+        }
+        out.push(device);
+    }
+    out
+}
+
 fn device_of(path: &str, dev_idx: u8, level: u8, charging: bool) -> HidppDevice {
+    let addr = format!("{path}#{dev_idx}");
+    let wired = dev_idx == DIRECT_DEVICE_INDEX && !path.to_ascii_lowercase().contains("vid&");
+    if dev_idx == DIRECT_DEVICE_INDEX
+        && let Some(curve) = headset_curve_of(path)
+    {
+        return HidppDevice {
+            addr,
+            label: format!("罗技 Logitech {} 耳机（HID++）", curve.model),
+            kind: Some(DeviceKind::Headset),
+            unit: None,
+            wired,
+            level,
+            charging,
+        };
+    }
+    let identity = identity_of(path, dev_idx);
+    let fallback = format!("罗技设备 {dev_idx}");
+    let label = match identity
+        .as_ref()
+        .and_then(|identity| identity.name.as_deref())
+    {
+        Some(name) => clean_device_label(name, &fallback),
+        None => fallback,
+    };
     HidppDevice {
-        addr: format!("{path}#{dev_idx}"),
-        label: format!("罗技设备 {dev_idx}"),
+        addr,
+        label,
+        kind: identity.as_ref().and_then(|identity| identity.kind),
+        unit: identity.as_ref().and_then(|identity| identity.unit),
+        wired,
         level,
         charging,
     }
@@ -782,11 +1164,107 @@ fn device_of(path: &str, dev_idx: u8, level: u8, charging: bool) -> HidppDevice 
 #[cfg(test)]
 mod tests {
     use super::{
-        FEATURE_BATTERY_STATUS, FEATURE_UNIFIED_BATTERY, FEATURE_VOLTAGE_STATUS, G533_CURVE,
-        LONG_REPORT_ID, SW_ID, build_report, build_request, parse_battery_status,
-        parse_feature_index, parse_headset_voltage, parse_unified_battery, parse_voltage_mv,
-        report_attempts, vid_of, voltage_level,
+        DeviceKind, FEATURE_BATTERY_STATUS, FEATURE_UNIFIED_BATTERY, FEATURE_VOLTAGE_STATUS,
+        G533_CURVE, HidppDevice, LONG_REPORT_ID, NAME_MAX_LEN, SW_ID, assemble_name,
+        build_report, build_request, decode_firmware_name, dedupe_units, kind_from_device_type,
+        old_register_reading, parse_battery_status, parse_feature_index, parse_headset_voltage,
+        parse_kind, parse_name_chunk, parse_name_length, parse_unit_id, parse_unified_battery,
+        parse_voltage_mv, report_attempts, vid_of, voltage_level,
     };
+
+    fn device(
+        addr: &str,
+        label: &str,
+        unit: Option<[u8; 4]>,
+        wired: bool,
+    ) -> HidppDevice {
+        HidppDevice {
+            addr: addr.to_owned(),
+            label: label.to_owned(),
+            kind: None,
+            unit,
+            wired,
+            level: 80,
+            charging: false,
+        }
+    }
+
+    #[test]
+    fn firmware_name_reads_length_and_chunks() {
+        assert_eq!(parse_name_length(&[0x11, 1, 0x0A, 0x14, 18]), Some(18));
+        assert_eq!(
+            parse_name_length(&[0x11, 1, 0x0A, 0x14, 200]),
+            Some(NAME_MAX_LEN)
+        );
+        assert_eq!(parse_name_length(&[0x11, 1, 0x0A, 0x14, 0]), None);
+        assert_eq!(parse_name_length(&[0x11, 1, 0xFF, 0, 18]), None);
+        let resp = [0x11, 1, 0x0A, 0x14, b'P', b'R', b'O', b' '];
+        assert_eq!(parse_name_chunk(&resp, 16), Some(b"PRO ".to_vec()));
+        assert_eq!(parse_name_chunk(&resp, 3), Some(b"PRO".to_vec()));
+        assert_eq!(parse_name_chunk(&[0x11, 1, 0x8F, 0], 3), None);
+        let raw = assemble_name(18, |offset| match offset {
+            0 => Some(b"PRO X2 SUPER".to_vec()),
+            12 => Some(b"STRIKE".to_vec()),
+            _ => None,
+        });
+        assert_eq!(
+            decode_firmware_name(&raw).as_deref(),
+            Some("PRO X2 SUPERSTRIKE")
+        );
+        assert_eq!(assemble_name(40, |_| Some(vec![b'A'; 16])).len(), 40);
+        assert_eq!(decode_firmware_name(b"PRO \xFF\xFE"), None);
+        assert_eq!(decode_firmware_name(b"  "), None);
+        assert_eq!(decode_firmware_name("鼠标\x01".as_bytes()), None);
+    }
+
+    #[test]
+    fn identity_kind_mapping_and_unit_id() {
+        assert_eq!(kind_from_device_type(0), Some(DeviceKind::Keyboard));
+        assert_eq!(kind_from_device_type(2), Some(DeviceKind::Keyboard));
+        for device_type in 3..=5 {
+            assert_eq!(
+                kind_from_device_type(device_type),
+                Some(DeviceKind::Mouse),
+                "type {device_type}"
+            );
+        }
+        assert_eq!(kind_from_device_type(8), Some(DeviceKind::Headset));
+        assert_eq!(kind_from_device_type(12), Some(DeviceKind::Gamepad));
+        assert_eq!(kind_from_device_type(1), None);
+        assert_eq!(
+            parse_kind(&[0x11, 1, 0x0A, 0x24, 5]),
+            Some(DeviceKind::Mouse)
+        );
+        assert_eq!(parse_kind(&[0x11, 1, 0xFF, 0x24, 5]), None);
+        assert_eq!(
+            parse_unit_id(&[0x11, 1, 0x03, 0x04, 0, 0x12, 0x34, 0x56, 0x78]),
+            Some([0x12, 0x34, 0x56, 0x78])
+        );
+        assert_eq!(parse_unit_id(&[0x11, 1, 0x03, 0x04, 0, 0, 0, 0, 0]), None);
+        assert_eq!(parse_unit_id(&[0x11, 1, 0x03, 0x04, 0, 0x12]), None);
+    }
+
+    #[test]
+    fn dedupe_units_keeps_receiver_as_stable_identity() {
+        let unit = Some([1, 2, 3, 4]);
+        let devices = vec![
+            device("wired#255", "PRO X2 SUPERSTRIKE", unit, true),
+            device("receiver#1", "PRO X2 SUPERSTRIKE", unit, false),
+            device("receiver#2", "G305", Some([9, 9, 9, 9]), false),
+            device("receiver#3", "罗技设备 3", None, false),
+        ];
+        let out = dedupe_units(devices);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].addr, "receiver#1");
+        assert_eq!(out[1].addr, "receiver#2");
+        assert_eq!(out[2].addr, "receiver#3");
+        let receiver_first = dedupe_units(vec![
+            device("receiver#1", "A", unit, false),
+            device("wired#255", "B", unit, true),
+        ]);
+        assert_eq!(receiver_first.len(), 1);
+        assert_eq!(receiver_first[0].label, "A");
+    }
 
     #[test]
     fn legacy_battery_status_reads_percentage_and_charging_state() {
@@ -930,6 +1408,39 @@ mod tests {
     }
 
     #[test]
+    fn old_register_readings_parse_0d_and_07() {
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x0D, 60, 0, 0x30], 0x0D),
+            Some((60, false))
+        );
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x0D, 50, 0, 0x50], 0x0D),
+            Some((50, true))
+        );
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x0D, 0, 0, 0x90], 0x0D),
+            Some((100, true))
+        );
+        // 0% 放电是真实耗尽读数，与上游 battery-hub 一致接受。
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x0D, 0, 0, 0x30], 0x0D),
+            Some((0, false))
+        );
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x07, 5, 0x00, 0x00], 0x07),
+            Some((50, false))
+        );
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x07, 7, 0x21, 0x00], 0x07),
+            Some((90, true))
+        );
+        assert_eq!(
+            old_register_reading(&[0x10, 1, 0x81, 0x07, 5, 0x00, 0x00], 0x0D),
+            None
+        );
+    }
+
+    #[test]
     fn logitech_headset_voltage_maps_to_percent() {
         let reply = [0x11, 0xFF, 0x08, 0x0A, 0x0F, 0xA0, 0x03];
         assert_eq!(
@@ -944,5 +1455,27 @@ mod tests {
         assert_eq!(voltage_level(4000, G533_CURVE), Some(71));
         assert_eq!(voltage_level(5000, G533_CURVE), Some(100));
         assert_eq!(voltage_level(3000, G533_CURVE), None);
+    }
+
+    #[test]
+    fn dead_cache_prunes_expired_and_stays_bounded() {
+        let expired = "test-dead-expired";
+        super::mark_dead_for(expired, std::time::Duration::ZERO);
+        assert!(!super::is_dead(expired), "TTL=0 的条目读时即被清理");
+        for i in 0..256 {
+            super::mark_dead_for(
+                &format!("test-dead-{i}"),
+                std::time::Duration::from_secs(60),
+            );
+        }
+        super::mark_dead_for("test-dead-overflow", std::time::Duration::from_secs(60));
+        assert!(
+            super::is_dead("test-dead-overflow"),
+            "达到 256 条上限后清空并保留新条目"
+        );
+        for i in 0..256 {
+            super::clear_dead(&format!("test-dead-{i}"));
+        }
+        super::clear_dead("test-dead-overflow");
     }
 }

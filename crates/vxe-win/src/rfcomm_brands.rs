@@ -285,6 +285,7 @@ pub fn soundcore_scale_for(code: &str) -> SoundcoreScale {
 }
 
 /// 型号码第二位为 9，或上游列出的几个型号，表示左右耳而非单块电池。
+#[cfg(test)]
 pub fn soundcore_is_earbuds(code: &str) -> bool {
     code.as_bytes().get(1) == Some(&b'9') || matches!(code, "3031" | "3330" | "3388" | "3876")
 }

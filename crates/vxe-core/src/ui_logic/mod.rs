@@ -29,11 +29,12 @@ pub mod wallpaper_layout;
 
 pub use bands::{
     BandColors, BatteryBand, DEFAULT_GOOD_LEVEL, DEFAULT_WARN_LEVEL, band_color, band_of,
-    is_charging, is_charging_state, level_color, online, online_state,
+    effective_band_colors, is_charging, is_charging_state, level_color, online, online_state,
 };
 pub use card::{
     CardChip, CardConfig, CardFields, CardTone, CardView, DeviceIcon, brand_of, card_chip,
-    card_link, card_low, card_power, card_view, is_device_present, name_of, resolve_card_icon,
+    card_link, card_low, card_power, card_view, display_label, friendly_name, is_device_present,
+    logitech_names, name_of, resolve_card_icon,
 };
 pub use colors::{COLOR_KEYS, ColorKey, color_hex};
 pub use format::{date_line, date_line_ymd, js_round, percent, weekday_from_ymd};

@@ -1,6 +1,7 @@
 param(
     [string]$Package = "",
     [switch]$Release,
+    [switch]$Verify,
     [switch]$Check,
     [switch]$Test,
     [switch]$Clippy,
@@ -40,7 +41,9 @@ if ($Offline) {
 if ($Package) {
     $cargoArgs += @("-p", $Package)
 }
-if ($Release) {
+if ($Verify) {
+    $cargoArgs += @("--profile", "verify")
+} elseif ($Release) {
     $cargoArgs += "--release"
 }
 

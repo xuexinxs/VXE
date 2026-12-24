@@ -160,6 +160,80 @@ pub fn name_of(label: &str, brand: &str) -> String {
     trimmed.to_owned()
 }
 
+/// 后台原始名 → 前台国内显示名（一一对应；精确匹配、忽略大小写，未命中回退原名）。
+const DISPLAY_NAMES: &[(&str, &str)] = &[
+    ("PRO X2 SUPERSTRIKE", "GPW5 雪豹 鼠标"),
+    ("PRO X3 SUPERSTRIKE", "GPW5 Ultra 鼠标"),
+    ("PRO X SUPERLIGHT 2 DEX", "GPW4 鹰眼 鼠标"),
+    ("PRO X SUPERLIGHT 2", "GPW3 狗屁王三代 鼠标"),
+    ("PRO X SUPERLIGHT", "GPW2 狗屁王二代 鼠标"),
+    ("G PRO Wireless", "GPW1 狗屁王一代 鼠标"),
+    ("G304 / G305 LIGHTSPEED", "G304 / G305 无线鼠标"),
+    ("G502 HERO", "G502 主宰者 HERO 有线鼠标"),
+    ("G502 LIGHTSPEED", "G502 主宰者 无线鼠标"),
+    ("G502 X", "G502 X 有线鼠标"),
+    ("G502 X PLUS", "G502 X PLUS 无线鼠标"),
+    ("G703", "G703 无线鼠标"),
+    ("G903", "G903 无线鼠标"),
+    ("G203", "G203 有线游戏鼠标"),
+    ("G303", "G303 游戏鼠标"),
+    ("G309", "G309 小狗屁王 无线鼠标"),
+    ("G402", "G402 极速游戏鼠标"),
+    ("G403", "G403 无线游戏鼠标"),
+    ("MX Master 4", "MX 大师 4 无线鼠标"),
+    ("MX Master 3S", "MX 大师 3S 无线鼠标"),
+    ("MX Master 3", "MX 大师 3 无线鼠标"),
+    ("MX Master 2S", "MX 大师 2S 无线鼠标"),
+    ("MX Ergo", "MX Ergo 无线轨迹球鼠标"),
+    ("MX Revolution", "MX Revolution 革命者无线鼠标"),
+    ("G913 TKL", "G913 TKL 无线机械键盘"),
+    ("G515 TKL", "G515 TKL 无线键盘"),
+    ("MX Keys S", "MX Keys S 无线键盘"),
+    ("MK710 / M710", "MK710 / M710 无线键盘"),
+    ("G522 LIGHTSPEED 耳机", "G522 无线游戏耳机"),
+    ("G325 耳机", "G325 游戏耳机"),
+    ("G735 耳机", "G735 无线耳机"),
+    ("G735 耳机（HID++）", "G735 无线耳机"),
+    ("G435 耳机（046D:0ADF）", "G435 轻量无线耳机"),
+    ("G PRO X 2 LIGHTSPEED 耳机", "PRO X 2 无线耳机"),
+    ("G733 耳机（HID++）", "G733 无线耳机"),
+    ("G533 耳机（HID++）", "G533 无线耳机"),
+    ("G535 耳机（HID++）", "G535 无线耳机"),
+    ("G633 / G933 耳机（HID++）", "G633 / G933 游戏耳机"),
+    ("G PRO 耳机（HID++）", "G PRO 系列游戏耳机"),
+];
+
+/// 后台原始名 → 国内显示名；未命中返回 `None`。
+pub fn friendly_name(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    DISPLAY_NAMES
+        .iter()
+        .find(|(original, _)| original.eq_ignore_ascii_case(trimmed))
+        .map(|(_, display)| *display)
+}
+
+/// 完整标签的前台显示名：命中映射则替换；`罗技 Logitech <型号>` 保留品牌前缀只换型号。
+pub fn display_label(label: &str) -> String {
+    let trimmed = label.trim();
+    if let Some(display) = friendly_name(trimmed) {
+        return display.to_owned();
+    }
+    if let Some(rest) = trimmed.strip_prefix("罗技 Logitech ")
+        && let Some(display) = friendly_name(rest)
+    {
+        return format!("罗技 Logitech {display}");
+    }
+    trimmed.to_owned()
+}
+
+/// HID++ 罗技设备：品牌行固定「罗技 Logitech」，型号行取国内映射后的标签。
+pub fn logitech_names(label: &str) -> (String, String) {
+    const BRAND: &str = "罗技 Logitech";
+    let model = name_of(label, BRAND);
+    let model = friendly_name(&model).map(str::to_owned).unwrap_or(model);
+    (BRAND.to_owned(), model)
+}
+
 fn non_empty_trimmed(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -380,6 +454,34 @@ mod tests {
         for (label, brand, want) in cases {
             assert_eq!(name_of(label, brand), want, "{label:?}/{brand}");
         }
+    }
+
+    #[test]
+    fn logitech_names_keep_brand_and_show_firmware_name() {
+        assert_eq!(
+            logitech_names("PRO X2 SUPERSTRIKE"),
+            ("罗技 Logitech".to_owned(), "GPW5 雪豹 鼠标".to_owned())
+        );
+        assert_eq!(
+            logitech_names("罗技 Logitech G735 耳机（HID++）"),
+            ("罗技 Logitech".to_owned(), "G735 无线耳机".to_owned())
+        );
+        assert_eq!(
+            logitech_names("罗技设备 1"),
+            ("罗技 Logitech".to_owned(), "罗技设备 1".to_owned())
+        );
+        assert_eq!(
+            logitech_names(" 我的鼠标 "),
+            ("罗技 Logitech".to_owned(), "我的鼠标".to_owned())
+        );
+        // 未命中原名回退；完整标签保留品牌前缀只替换型号。
+        assert_eq!(friendly_name("pro x2 super-strike"), None);
+        assert_eq!(display_label("PRO X2 SUPERSTRIKE"), "GPW5 雪豹 鼠标");
+        assert_eq!(
+            display_label("罗技 Logitech G522 LIGHTSPEED 耳机"),
+            "罗技 Logitech G522 无线游戏耳机"
+        );
+        assert_eq!(display_label("自定义设备名"), "自定义设备名");
     }
 
     #[test]

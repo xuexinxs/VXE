@@ -1329,6 +1329,7 @@ struct PolychromeSprite {
     Bounds content_mask;
     Corners corner_radii;
     float4 rotation_extent;
+    Corners content_mask_radii;
 };
 
 struct PolychromeSpriteFragmentInput {
@@ -1371,12 +1372,29 @@ PolychromeSpriteFragmentInput polychrome_sprite_vertex(uint vertex_id: SV_Vertex
 }
 
 float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Target {
+    uint sprite_id = input.sprite_id & ~SIMPLE_PRIMITIVE_FLAG;
+    PolychromeSprite sprite = poly_sprites[sprite_id];
+    // The atlas has no padding: clamp to this tile's outer texel centers so
+    // filtering never samples a neighbouring tile along the quad edges.
+    float2 atlas_size;
+    t_sprite.GetDimensions(atlas_size.x, atlas_size.y);
+    float2 tile_origin = float2(sprite.tile.bounds.origin);
+    float2 tile_size = float2(sprite.tile.bounds.size);
+    float2 tile_position = clamp(
+        input.tile_position * atlas_size,
+        tile_origin + 0.5,
+        tile_origin + tile_size - 0.5
+    ) / atlas_size;
     if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-        float4 simple_color = t_sprite.Sample(s_sprite, input.tile_position);
-        return float4(simple_color.rgb, simple_color.a * input.opacity);
+        float4 simple_color = t_sprite.Sample(s_sprite, tile_position);
+        float4 color = float4(simple_color.rgb, simple_color.a * input.opacity);
+        if (has_rounded_corners(sprite.content_mask_radii)) {
+            float mask = saturate(0.5 - quad_sdf(input.position.xy, sprite.content_mask, sprite.content_mask_radii));
+            color.a *= mask;
+        }
+        return color;
     }
 
-    PolychromeSprite sprite = poly_sprites[input.sprite_id];
     if (sprite.rotation_extent.z > 0.0) {
         // The atlas has no padding. Never filter past the outer texel centers.
         float2 inset = 0.5 / float2(sprite.tile.bounds.size);
@@ -1389,11 +1407,15 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         // The atlas is premultiplied before filtering; the blend state expects straight RGB.
         return float4(color.rgb / max(color.a, 0.00001), color.a * input.opacity * fade);
     }
-    float4 color = t_sprite.Sample(s_sprite, input.tile_position);
+    float4 color = t_sprite.Sample(s_sprite, tile_position);
     if (sprite.grayscale != 0u) {
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
+    if (has_rounded_corners(sprite.content_mask_radii)) {
+        float mask = saturate(0.5 - quad_sdf(input.position.xy, sprite.content_mask, sprite.content_mask_radii));
+        color.a *= mask;
+    }
     return color;
 }

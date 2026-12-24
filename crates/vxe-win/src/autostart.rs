@@ -1,17 +1,15 @@
-#![allow(dead_code)] // 注册表读写只在 release 构建调用；debug 构建不触碰注册表。
-
 use std::io;
 use std::path::Path;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
 
-pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const VALUE_NAME: &str = "VXE.GPUI";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const VALUE_NAME: &str = "VXE.GPUI";
 /// 旧产品名的 Run 值，启动时删除，避免继续指向已不存在的旧 exe。
-pub const LEGACY_VALUE_NAME: &str = "设备电量";
-pub const AUTOSTART_ARG: &str = "--tray";
+const LEGACY_VALUE_NAME: &str = "设备电量";
+const AUTOSTART_ARG: &str = "--tray";
 
-pub fn command(exe_path: &Path) -> String {
+fn command(exe_path: &Path) -> String {
     format!("\"{}\" {}", exe_path.display(), AUTOSTART_ARG)
 }
 
@@ -19,7 +17,7 @@ fn run_key(access: u32) -> io::Result<RegKey> {
     RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, access)
 }
 
-pub fn ensure(exe_path: &Path) -> io::Result<()> {
+fn ensure(exe_path: &Path) -> io::Result<()> {
     let key = run_key(KEY_SET_VALUE)?;
     key.set_value(VALUE_NAME, &command(exe_path))
 }
@@ -37,7 +35,7 @@ fn remove_named(name: &str) -> io::Result<()> {
     }
 }
 
-pub fn remove() -> io::Result<()> {
+fn remove() -> io::Result<()> {
     remove_named(VALUE_NAME)
 }
 
@@ -45,7 +43,7 @@ pub fn sync(enabled: bool, exe_path: &Path) -> io::Result<()> {
     if enabled { ensure(exe_path) } else { remove() }
 }
 
-/// 改名迁移：先删旧产品名的自启值，再按当前开关写入 VXE。
+/// 启动迁移：先删旧产品名的自启值，再按当前开关同步 VXE 自启项。
 pub fn migrate(enabled: bool, exe_path: &Path) -> io::Result<()> {
     remove_named(LEGACY_VALUE_NAME)?;
     sync(enabled, exe_path)

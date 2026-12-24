@@ -184,7 +184,7 @@ impl<'a> TrayLevelSource<'a> {
 
 /// 展示电量：实时读数优先，休眠/掉线退回上次读数；规则与
 /// [`crate::ui_logic::stats::level_of`] 共用同一份实现。
-fn display_level(status: &DeviceStatus) -> Option<u8> {
+pub fn display_level(status: &DeviceStatus) -> Option<u8> {
     let view = crate::ui_logic::stats::DeviceStatus {
         state: Some(match status.state {
             BatteryState::Ok => crate::ui_logic::stats::BatteryState::Ok,
@@ -213,26 +213,6 @@ pub fn average_level(statuses: &[DeviceStatus]) -> Option<u8> {
     let mean = levels.iter().sum::<f64>() / levels.len() as f64;
     let rounded = crate::ui_logic::stats::round_half_even(mean);
     Some(rounded.clamp(0.0, 100.0) as u8)
-}
-
-/// 所有设备展示电量里的最低值；没有任何读数时 `None`。
-pub fn min_level(statuses: &[DeviceStatus]) -> Option<u8> {
-    statuses.iter().filter_map(display_level).min()
-}
-
-/// 按设置取托盘电量：平均值 / 指定设备 / 最低电量。
-///
-/// 指定设备不存在时旧逻辑回落到平均值。
-pub fn level_for_source(source: TrayLevelSource<'_>, statuses: &[DeviceStatus]) -> Option<u8> {
-    match source {
-        TrayLevelSource::Device(id) => statuses
-            .iter()
-            .find(|status| status.id == id)
-            .and_then(display_level)
-            .or_else(|| average_level(statuses)),
-        TrayLevelSource::Min => min_level(statuses),
-        TrayLevelSource::Average => average_level(statuses),
-    }
 }
 
 /// 提醒窗强调色（旧 `refresh.rs:502-531`）：设备级 → 全局 `band_colors` → 出厂色。
@@ -426,7 +406,6 @@ mod tests {
     #[test]
     fn average_level_half_even_and_min() {
         assert_eq!(average_level(&[]), None);
-        assert_eq!(min_level(&[]), None);
 
         // 81 + 80 = 161 / 2 = 80.5 → half-even 80
         let pair = [
@@ -434,7 +413,6 @@ mod tests {
             status("b", BatteryState::Ok, Some(80), None, false),
         ];
         assert_eq!(average_level(&pair), Some(80));
-        assert_eq!(min_level(&pair), Some(80));
 
         // 95 + 96 = 191 / 2 = 95.5 → 96（奇数进偶数）
         let pair2 = [
@@ -470,7 +448,11 @@ mod tests {
         ];
         // 90 + 40 + 50 = 180 / 3 = 60
         assert_eq!(average_level(&mixed), Some(60));
-        assert_eq!(min_level(&mixed), Some(40));
+        assert_eq!(
+            mixed.iter().filter_map(display_level).min(),
+            Some(40),
+            "min 语义保留为展示电量最小值"
+        );
 
         // 越界值仍被夹到 0..100（旧 `clamp(0, 100)`）
         let high = [
@@ -478,41 +460,6 @@ mod tests {
             status("b", BatteryState::Ok, Some(100), None, false),
         ];
         assert_eq!(average_level(&high), Some(100));
-        assert_eq!(min_level(&high), Some(100));
-    }
-
-    #[test]
-    fn level_for_source_selection() {
-        let statuses = [
-            status("a", BatteryState::Ok, Some(90), None, false),
-            status("b", BatteryState::Ok, Some(40), None, false),
-            status("c", BatteryState::Absent, None, Some(10), false),
-        ];
-        assert_eq!(
-            level_for_source(TrayLevelSource::from_config("average", ""), &statuses),
-            Some(47) // (90 + 40 + 10) / 3 = 46.66 → 47
-        );
-        assert_eq!(
-            level_for_source(TrayLevelSource::from_config("min", "a"), &statuses),
-            Some(10)
-        );
-        assert_eq!(
-            level_for_source(TrayLevelSource::from_config("device", "b"), &statuses),
-            Some(40)
-        );
-        // 指定设备不存在 → 回落平均值
-        assert_eq!(
-            level_for_source(TrayLevelSource::from_config("device", "nope"), &statuses),
-            Some(47)
-        );
-        // 未知模式 → 平均值
-        assert_eq!(
-            level_for_source(TrayLevelSource::from_config("weird", "a"), &statuses),
-            Some(47)
-        );
-        assert_eq!(level_for_source(TrayLevelSource::Average, &[]), None);
-        assert_eq!(level_for_source(TrayLevelSource::Min, &[]), None);
-        assert_eq!(level_for_source(TrayLevelSource::Device("a"), &[]), None);
     }
 
     #[test]

@@ -1359,6 +1359,8 @@ impl WindowsWindowInner {
 
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
+        // This WM_PAINT (or forced draw) consumes the vsync thread's queued paint.
+        self.state.paint_posted.store(false, Ordering::Release);
         let Some(_guard) = self.state.draw_coordinator.try_begin_draw() else {
             log::debug!("deferring re-entrant draw of window {handle:?}");
             if force_render {

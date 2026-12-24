@@ -314,6 +314,7 @@ impl WindowSpec {
     }
 
     /// 托盘/主窗锚点间隙（设计像素或物理像素，见 [`AnchorRule`]）。
+    #[cfg(test)]
     pub fn anchor_gap(&self) -> Option<f64> {
         match self.anchor {
             AnchorRule::Tray { gap } | AnchorRule::BesideMain { gap } => Some(gap),
@@ -322,6 +323,7 @@ impl WindowSpec {
     }
 
     /// 当前指针模式下是否穿透鼠标：只有提醒窗在定位模式例外。
+    #[cfg(test)]
     pub fn click_through_in(&self, mode: AlertPositionMode) -> bool {
         if self.id == SurfaceId::Alert && mode == AlertPositionMode::Position {
             false
@@ -331,6 +333,7 @@ impl WindowSpec {
     }
 
     /// 当前指针模式下是否禁止激活：只有提醒窗在定位模式例外。
+    #[cfg(test)]
     pub fn no_activate_in(&self, mode: AlertPositionMode) -> bool {
         if self.id == SurfaceId::Alert && mode == AlertPositionMode::Position {
             false
@@ -674,7 +677,7 @@ mod tests {
             tooltip_design_height,
         };
         let popup = window_spec(SurfaceId::Popup);
-        for rows in 0..=3 {
+        for rows in 0..=4 {
             let want = popup_design_height_for_count(rows);
             assert_size(
                 popup.resolve_size(SizeInputs::new(rows, 1.0)),
@@ -682,11 +685,13 @@ mod tests {
             );
             assert_eq!(want, popup_design_height_for_count(rows));
         }
-        // 行数 0 是留空态 307.5，1/2/3 行分别是 289.5/349.5/409.5
-        assert_eq!(popup_design_height_for_count(0), 307.5);
-        assert_eq!(popup_design_height_for_count(1), 289.5);
-        assert_eq!(popup_design_height_for_count(2), 349.5);
-        assert_eq!(popup_design_height_for_count(3), 409.5);
+        // 行数 0 是留空态 262.5，1/2/3/4 行分别是 244.5/304.5/364.5/424.5
+        assert_eq!(popup_design_height_for_count(0), 262.5);
+        assert_eq!(popup_design_height_for_count(1), 244.5);
+        assert_eq!(popup_design_height_for_count(2), 304.5);
+        assert_eq!(popup_design_height_for_count(3), 364.5);
+        assert_eq!(popup_design_height_for_count(4), 424.5);
+        assert_eq!(popup_design_height_for_count(5), 439.5);
 
         let tooltip = window_spec(SurfaceId::Tooltip);
         for rows in [1usize, 6] {

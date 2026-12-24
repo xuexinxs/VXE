@@ -1158,11 +1158,12 @@ pub struct PolychromeSprite {
     pub corner_radii: Corners<ScaledPixels>,
     #[cfg(target_os = "windows")]
     pub rotation_extent: [f32; 4],
+    pub content_mask_radii: Corners<ScaledPixels>,
 }
 
 // Match the structured-buffer stride of the Windows sprite shader.
 #[cfg(target_os = "windows")]
-const _: () = assert!(std::mem::size_of::<PolychromeSprite>() == 112);
+const _: () = assert!(std::mem::size_of::<PolychromeSprite>() == 128);
 
 impl From<PolychromeSprite> for Primitive {
     fn from(sprite: PolychromeSprite) -> Self {

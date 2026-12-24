@@ -28,7 +28,7 @@ use windows::Win32::Devices::Properties::DEVPROPTYPE;
 use windows::Win32::Foundation::{DEVPROPKEY, ERROR_NO_MORE_ITEMS, TRUE};
 use windows::core::{Error, GUID, HRESULT, PCWSTR};
 use winreg::RegKey;
-use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE};
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE};
 
 /// 蓝牙音频的协议 id；`vxe_core::battery` 里同值常量是唯一的定义处。
 pub const PROFILE_ID: &str = vxe_core::battery::AUDIO_PROFILE_ID;
@@ -113,21 +113,25 @@ pub fn read_all() -> Vec<BtDevice> {
         group.instances.push(instance);
     }
 
+    let active_audio = active_audio_names();
     let mut out = Vec::new();
     for (addr, group) in groups {
         let Some(level) = group.level else {
             continue;
         };
-        if conn
+        let label = pick_name(&group.instances);
+        let conn_says_connected = conn
             .as_ref()
-            .is_some_and(|map| map.get(&addr) == Some(&false))
-        {
+            .is_none_or(|map| map.get(&addr) != Some(&false));
+        // 部分适配器上 Win32 的 fConnected 可能是过期的/误报 false；
+        // 如果系统中该耳机有处于 ACTIVE 状态的音频端点，也按已连接处理。
+        if !conn_says_connected && !audio_endpoint_active(&label, &active_audio) {
             continue;
         }
         let low = group.node.to_lowercase();
         out.push(BtDevice {
             addr,
-            label: pick_name(&group.instances),
+            label,
             vid: vid_of(&low).unwrap_or_default(),
             pid: pid_of(&low).unwrap_or_default(),
             level,
@@ -135,6 +139,44 @@ pub fn read_all() -> Vec<BtDevice> {
         });
     }
     out
+}
+
+/// 当前处于 ACTIVE 状态的音频端点友好名（小写）。
+fn active_audio_names() -> Vec<String> {
+    let mut out = Vec::new();
+    for root in [
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render",
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture",
+    ] {
+        let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey_with_flags(root, KEY_QUERY_VALUE | KEY_ENUMERATE_SUB_KEYS)
+        else {
+            continue;
+        };
+        for sub in key.enum_keys().flatten() {
+            let Ok(endpoint) = key.open_subkey_with_flags(&sub, KEY_QUERY_VALUE) else {
+                continue;
+            };
+            let state = endpoint.get_value::<u32, _>("DeviceState").unwrap_or(0);
+            if state & 1 == 0 {
+                continue;
+            }
+            let Ok(props) = endpoint.open_subkey_with_flags("Properties", KEY_QUERY_VALUE) else {
+                continue;
+            };
+            if let Ok(name) =
+                props.get_value::<String, _>("{b3f8fa53-0004-438e-9003-51a46e139bfc},6")
+            {
+                out.push(name.to_lowercase());
+            }
+        }
+    }
+    out
+}
+
+fn audio_endpoint_active(label: &str, active: &[String]) -> bool {
+    let needle = label.trim().to_lowercase();
+    needle.len() >= 3 && active.iter().any(|name| name.contains(&needle))
 }
 
 /// 按蓝牙地址取那一只，读不到返回 `None`。
@@ -569,5 +611,14 @@ mod tests {
         );
         assert_eq!(trailing_hint("Smart Watch"), None);
         assert_eq!(trailing_hint("Foo (Bar) tail"), None);
+    }
+
+    #[test]
+    fn audio_endpoint_active_matches_by_folded_name() {
+        let active = vec!["耳机 (edifier w820nb stereo)".to_string()];
+        assert!(audio_endpoint_active("EDIFIER W820NB", &active));
+        assert!(!audio_endpoint_active("AB", &active));
+        assert!(!audio_endpoint_active("Other Headset", &active));
+        assert!(!audio_endpoint_active("EDIFIER", &[]));
     }
 }

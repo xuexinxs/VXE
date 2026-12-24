@@ -34,10 +34,12 @@ const BATTERY_MIN_FRACTION: f32 = 0.06;
 const SUPERSAMPLE: u32 = 4;
 const LEVEL_STEP: u8 = 5;
 
-pub const GREEN: [u8; 3] = [0x3c, 0xe2, 0x8a];
-pub const YELLOW: [u8; 3] = [0xf0, 0xad, 0x4e];
-pub const RED: [u8; 3] = [0xff, 0x4d, 0x4f];
-pub const BLUE: [u8; 3] = [0x5b, 0x9c, 0xf5];
+use crate::ui_logic::colors::ColorKey;
+
+/// 默认三档色（与卡片出厂配色一致）：充足绿 / 正常蓝 / 不足红；`BLUE` 也用于充电与无读数中性图标。
+pub const GREEN: [u8; 3] = ColorKey::Green.rgb();
+pub const RED: [u8; 3] = ColorKey::Red.rgb();
+pub const BLUE: [u8; 3] = ColorKey::Blue.rgb();
 
 /// 托盘图标样式，与设置页 `tray_icon_style` 三档一一对应。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,7 +102,7 @@ impl Tier {
     pub fn color(self) -> [u8; 3] {
         match self {
             Self::Low => RED,
-            Self::Mid => YELLOW,
+            Self::Mid => BLUE,
             Self::Good => GREEN,
         }
     }

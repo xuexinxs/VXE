@@ -57,7 +57,8 @@ use vxe_ui::motion::{
 use vxe_ui::primitives::PressExt;
 use vxe_ui::primitives::{
     ButtonSize, ControlStyle, HintTone, HoverHooks, OrbTone, PillButtonVariant, RingGaugeSpec,
-    RowSize, ScrollViewState, SegmentedOption, TextField, battery_orb, color_mix,
+    RowSize, ScrollViewState, SegmentedOption, TaskbarStylePreview, TextField, battery_orb,
+    color_mix,
     fold_section_with_progress, glass_card, hover_fade, icon_button_with_glyph, lerp_color,
     photo_card_orb, photo_card_surface, pill_button, ring_gauge, scroll_delta_px, scroll_view,
     segmented, segmented_with_progress, setting_row, stepper, stepper_with_width, text_field,
@@ -268,8 +269,16 @@ pub struct MainView {
     fold_scale: bool,
     fold_popup_alert: bool,
     fold_tray_alert: bool,
+    fold_tray_style: bool,
+    fold_taskbar_style: bool,
     /// Tray "specified device" pill row expanded under the level segmented.
     tray_device_expand: bool,
+    /// Taskbar self-selected device pills expanded under the device segmented.
+    taskbar_pills_expand: bool,
+    /// Taskbar pill drag source id.
+    taskbar_drag_source: Option<String>,
+    /// Taskbar pill drop target `(id, insert_after)`.
+    taskbar_drag_target: Option<(String, bool)>,
     /// Settings page scroll state (offset in layout pixels).
     settings_scroll: gpui::ScrollHandle,
     settings_scroll_offset: Pixels,
@@ -435,6 +444,7 @@ impl MainView {
                 |_, _, _| {},
                 style,
             )
+            .with_centered_accent(cx)
         });
         let light_view = weak_view.clone();
         let light_submit = weak_view.clone();
@@ -603,7 +613,12 @@ impl MainView {
             fold_scale: false,
             fold_popup_alert: false,
             fold_tray_alert: false,
+            fold_tray_style: false,
+            fold_taskbar_style: false,
             tray_device_expand: false,
+            taskbar_pills_expand: false,
+            taskbar_drag_source: None,
+            taskbar_drag_target: None,
             settings_scroll: gpui::ScrollHandle::new(),
             settings_scroll_offset: px(0.0),
             settings_reset_seen: state_reset_revision,
@@ -1398,15 +1413,21 @@ impl MainView {
                     self.icon_lottie("fold-scale", self.fold_scale, now),
                     self.icon_lottie("fold-popup-alert", self.fold_popup_alert, now),
                     self.icon_lottie("fold-tray-alert", self.fold_tray_alert, now),
+                    self.icon_lottie("fold-tray-style", self.fold_tray_style, now),
+                    self.icon_lottie("fold-taskbar-style", self.fold_taskbar_style, now),
                 ];
                 let tray_expand_fallback =
                     snap.tray_level_mode == "device" && self.tray_device_expand;
                 let tray_expand_progress =
                     self.icon_lottie("seg-tray-level", tray_expand_fallback, now);
+                let taskbar_expand_fallback = self.taskbar_pills_expand;
+                let taskbar_expand_progress =
+                    self.icon_lottie("seg-taskbar-device", taskbar_expand_fallback, now);
                 settings_page(
                     snap,
                     theme,
                     metrics,
+                    window.scale_factor(),
                     tokens,
                     style,
                     state,
@@ -1420,7 +1441,12 @@ impl MainView {
                     self.fold_scale,
                     self.fold_popup_alert,
                     self.fold_tray_alert,
+                    self.fold_tray_style,
+                    self.fold_taskbar_style,
                     self.tray_device_expand,
+                    self.taskbar_pills_expand,
+                    self.taskbar_drag_source.clone(),
+                    self.taskbar_drag_target.clone(),
                     self.pending_ui_scale,
                     self.hotkey_error
                         .as_deref()
@@ -1428,6 +1454,7 @@ impl MainView {
                     self.hotkey_recording,
                     fold_progress,
                     tray_expand_progress,
+                    taskbar_expand_progress,
                     self.reset_confirm.clone(),
                     &self.sound_names,
                 )
@@ -1903,6 +1930,10 @@ impl Render for MainView {
         let mut snap = snapshot(app);
         let library_eligible = app.page == MainPage::Devices && snap.ui_style != "minimal";
         let reset_revision = app.settings_reset_revision;
+        if self.taskbar_drag_source.is_some() && !cx.has_active_drag() {
+            self.taskbar_drag_source = None;
+            self.taskbar_drag_target = None;
+        }
         if self.library_eligible == Some(true) && !library_eligible {
             crate::state::send_global_action(AppAction::Hide(SurfaceId::Library));
         }
@@ -1914,7 +1945,12 @@ impl Render for MainView {
             self.fold_scale = false;
             self.fold_popup_alert = false;
             self.fold_tray_alert = false;
+            self.fold_tray_style = false;
+            self.fold_taskbar_style = false;
             self.tray_device_expand = false;
+            self.taskbar_pills_expand = false;
+            self.taskbar_drag_source = None;
+            self.taskbar_drag_target = None;
             self.hotkey_recording = false;
             self.hotkey_error = None;
             self.hotkey_draft.clone_from(&snap.hotkey);
@@ -2356,7 +2392,13 @@ impl Render for MainView {
                 .ripple_ring
                 .get_or_insert_with(veil::ripple_ring_texture)
                 .clone();
-            veil::ripple_layer(origin, metrics.zoom, refresh_fx.rings, image)
+            veil::ripple_layer(
+                origin,
+                metrics.zoom,
+                refresh_fx.rings,
+                image,
+                metrics.s(vxe_ui::metrics::MAIN_CORNER_RADIUS),
+            )
         });
 
         let rim = Hsla::from(Rgba {
@@ -2394,6 +2436,7 @@ impl Render for MainView {
                 tokens,
                 metrics,
                 window_size,
+                crate::state::DiagOrigin::Main,
             )
         };
         window_motion::wrap(
@@ -2573,6 +2616,11 @@ struct SnapshotData {
     notify_level: i32,
     notify_interval: i32,
     alert_mode: String,
+    tray_taskbar_mode: String,
+    taskbar_style: String,
+    taskbar_color: String,
+    taskbar_device_mode: String,
+    taskbar_selected: Vec<String>,
     tray_icon_style: String,
     tray_level_mode: String,
     tray_blink_seconds: u64,
@@ -2584,8 +2632,6 @@ struct SnapshotData {
     theme_mode: String,
     theme_light_at: String,
     theme_dark_at: String,
-    display_popup: String,
-    display_tip: String,
     hover_delay: f64,
     popup_scale: f32,
     tip_scale: f32,
@@ -2644,6 +2690,11 @@ fn snapshot(state: &AppState) -> Snapshot {
         notify_level: state.store.notify_level(),
         notify_interval: state.store.notify_interval_minutes(),
         alert_mode: state.store.alert_mode().to_owned(),
+        tray_taskbar_mode: state.store.tray_taskbar_mode().to_owned(),
+        taskbar_style: state.store.taskbar_style().to_owned(),
+        taskbar_color: state.store.taskbar_color().to_owned(),
+        taskbar_device_mode: state.store.taskbar_device_mode().to_owned(),
+        taskbar_selected: state.store.taskbar_selected(),
         tray_icon_style: state.store.tray_icon_style().to_owned(),
         tray_level_mode: state.store.tray_level_mode().to_owned(),
         tray_blink_seconds: state.store.tray_blink_seconds(),
@@ -2682,18 +2733,6 @@ fn snapshot(state: &AppState) -> Snapshot {
             .get("theme_dark_at")
             .and_then(|value| value.as_str())
             .unwrap_or("19:00")
-            .to_owned(),
-        display_popup: state
-            .store
-            .get("display_popup")
-            .and_then(|value| value.as_str())
-            .unwrap_or("all")
-            .to_owned(),
-        display_tip: state
-            .store
-            .get("display_tip")
-            .and_then(|value| value.as_str())
-            .unwrap_or("all")
             .to_owned(),
         hover_delay: state.store.hover_delay(),
         popup_scale: state.store.popup_scale() as f32,
@@ -3150,14 +3189,16 @@ fn header(
     };
     let show_add = snap.page != MainPage::Settings;
     let show_grid_edit = shows_photo_edit_toggle(snap.page);
-    let compact_add = content_w < 570.0;
+    let show_library = snap.page == MainPage::Devices && snap.ui_style != "minimal";
+    // The Devices page carries two capsules side by side; collapse earlier so
+    // they keep clear of the grid-edit button on the left.
+    let compact_add = content_w < if show_library { 700.0 } else { 570.0 };
     let theme_bounds_prepaint = theme_button_bounds.clone();
     let theme_bounds_click = theme_button_bounds.clone();
     let refresh_bounds_prepaint = refresh_button_bounds.clone();
     let edit_view = view.clone();
     let refresh_view = view.clone();
 
-    let show_library = snap.page == MainPage::Devices && snap.ui_style != "minimal";
     let actions = div()
         .occlude()
         .absolute()
@@ -3166,11 +3207,26 @@ fn header(
         .flex()
         .items_center()
         .gap(style.px(4.0))
+        .when(show_library, move |el| {
+            el.child(feedback_button(style, compact_add))
+        })
         .when(show_add, move |el| {
             el.child(if show_library {
-                Triggers::wrap("header-library", cta_button(style, compact_add, true))
+                Triggers::wrap(
+                    "header-library",
+                    cta_button(style, compact_add, true, |_, _, cx| {
+                        Triggers::open(cx, "header-library");
+                    }),
+                )
+                .into_any_element()
             } else {
-                Triggers::wrap("header-add", cta_button(style, compact_add, false))
+                Triggers::wrap(
+                    "header-add",
+                    cta_button(style, compact_add, false, |_, _, cx| {
+                        Triggers::open(cx, "header-add");
+                    }),
+                )
+                .into_any_element()
             })
         })
         .child(
@@ -3481,7 +3537,58 @@ pub(super) fn capsule_label(tokens: &Tokens, capsule: crate::fluid::Capsule, hei
     }
 }
 
-fn cta_button(style: ControlStyle, compact: bool, library: bool) -> impl IntoElement {
+const ISSUE_FEEDBACK_URL: &str = "https://docs.qq.com/form/page/DV3JDbWpLeWtoRVFN";
+
+fn feedback_button(style: ControlStyle, compact: bool) -> impl IntoElement {
+    let fg = style.color("cta-fg");
+    let metrics = style.metrics;
+    let parts = vxe_ui::primitives::PressParts::default();
+    let icon = div()
+        .relative()
+        .top(px(-0.5))
+        .child(line_icon_with_stroke(
+            LineIconName::MessageText,
+            metrics.s(18.0),
+            metrics.s(2.0),
+            fg,
+        ))
+        .into_any_element();
+    let button = div()
+        .id("header-feedback")
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(compact, |el| el.w(style.px(44.0)))
+        .when(!compact, |el| {
+            el.gap(style.px(12.0)).w(style.px(142.0))
+        })
+        .h(style.px(44.0))
+        .mr(style.px(4.0))
+        .pb(style.px(2.0))
+        .rounded_full()
+        .border(style.px(1.0))
+        .border_color(style.color("cta-line"))
+        .bg(style.background("cta-bg", "card-hi"))
+        .shadow(style.shadows("cta-shadow"))
+        .cursor_pointer()
+        .on_click(|_, _, _| {
+            let _ = vxe_win::winutil::open_url(ISSUE_FEEDBACK_URL);
+        })
+        .child(parts.part(icon))
+        .when(!compact, |el| {
+            el.child(add_label(&parts, metrics, 20.0, fg, "问题反馈"))
+        });
+    parts.button(button, metrics)
+}
+
+pub(crate) fn cta_button(
+    style: ControlStyle,
+    compact: bool,
+    library: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let fg = style.color("cta-fg");
     let metrics = style.metrics;
     let parts = vxe_ui::primitives::PressParts::default();
@@ -3525,9 +3632,7 @@ fn cta_button(style: ControlStyle, compact: bool, library: bool) -> impl IntoEle
         .bg(style.background("cta-bg", "card-hi"))
         .shadow(style.shadows("cta-shadow"))
         .cursor_pointer()
-        .on_click(move |_, _, cx| {
-            Triggers::open(cx, key);
-        })
+        .on_click(on_click)
         .child(parts.part(icon))
         .when(!compact, |el| {
             el.child(add_label(
@@ -4424,7 +4529,7 @@ fn photo_summary_card(
                 .on_drag(
                     DeviceDrag {
                         id: status.id.clone(),
-                        label: status.label.clone(),
+                        label: logic::display_label(&status.label),
                     },
                     move |payload, _, _, cx| {
                         drag_start_view.update(cx, |view, cx| {
@@ -5415,12 +5520,19 @@ fn card_display(status: &BatteryStatus, good: i32, warn: i32) -> CardDisplay {
         link: status.link.clone(),
         ..Default::default()
     };
+    let (brand, model) = if status.profile.eq_ignore_ascii_case("hidpp") {
+        logic::logitech_names(&status.label)
+    } else {
+        let brand = logic::brand_of(&status.label);
+        let model = logic::name_of(&status.label, &brand);
+        (brand, model)
+    };
     CardDisplay {
         level: readout.level.map(|value| value as f32),
         live: readout.live,
         link: logic::card_link(&config, Some(&display)),
-        brand: logic::brand_of(&status.label),
-        model: logic::name_of(&status.label, &logic::brand_of(&status.label)),
+        brand,
+        model,
         ident: card_ident(status),
         power: logic::card_power(Some(&display)),
         low,
@@ -6111,13 +6223,10 @@ fn photo_devices_page(
     if visible == 0 {
         for index in 0..2 {
             tiles.push(
-                photo_empty_devices_tile(
+                photo_add_tile(
                     index,
-                    theme,
                     metrics,
                     tokens,
-                    textures,
-                    window_size,
                     geometry.card_w,
                     geometry.card_h,
                 )
@@ -6171,7 +6280,8 @@ fn photo_devices_page(
             );
         }
         tiles.push(
-            photo_add_tile(metrics, tokens, geometry.card_w, geometry.card_h).into_any_element(),
+            photo_add_tile(0, metrics, tokens, geometry.card_w, geometry.card_h)
+                .into_any_element(),
         );
     }
 
@@ -6345,6 +6455,8 @@ fn photo_device_card(
     let rename_view = view.clone();
     let rename_id = id.clone();
     let rename_label = label.clone();
+    let model_tip: SharedString = model.to_owned().into();
+    let tip_style = ControlStyle::new(*theme, metrics);
 
     // Header: brand / model (rename target) / mini battery + percent.
     // Only grid editing reserves room for the two top-right controls; normal
@@ -6389,6 +6501,10 @@ fn photo_device_card(
                 ))
                 .truncate()
                 .cursor_pointer()
+                .tooltip(move |_, cx| {
+                    cx.new(|_| SoundNameTooltip(model_tip.clone(), tip_style))
+                        .into()
+                })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     rename_view.update(cx, |view, cx| {
@@ -6932,6 +7048,7 @@ fn notify_hover(view: &Entity<MainView>, id: &str, hovered: bool, cx: &mut App) 
 
 /// Dashed “添加设备” tile filling one grid cell.
 fn photo_add_tile(
+    index: usize,
     metrics: Metrics,
     tokens: &'static Tokens,
     card_w: f32,
@@ -6940,7 +7057,7 @@ fn photo_add_tile(
     let ink: Hsla = tokens.ink().into();
     let ink3: Hsla = tokens.ink3().into();
     div()
-        .id("devices-add")
+        .id(gpui::ElementId::named_usize("devices-add", index))
         .flex_none()
         .w(px(metrics.s(card_w)))
         .h(px(metrics.s(card_h)))
@@ -6964,74 +7081,6 @@ fn photo_add_tile(
             "添加设备",
             TextSpec::new(FONT_BODY, 13.0, FontWeight::BOLD).scaled(metrics),
             ink,
-        ))
-        .press_feedback()
-}
-
-/// Interactive “待添加” placeholder (empty device list).
-fn photo_empty_devices_tile(
-    index: usize,
-    theme: &'static Theme,
-    metrics: Metrics,
-    tokens: &'static Tokens,
-    textures: &GlassTextures,
-    window_size: (f32, f32),
-    card_w: f32,
-    card_h: f32,
-) -> impl IntoElement {
-    let ink: Hsla = tokens.ink().into();
-    let typ = photo_typography(card_w);
-    let orb_size = photo_card_orb_size(card_w, card_h);
-    div()
-        .id(gpui::ElementId::named_usize("devices-empty", index))
-        .flex_none()
-        .w(px(metrics.s(card_w)))
-        .h(px(metrics.s(card_h)))
-        .cursor_pointer()
-        .on_click(|_, _, _| {
-            crate::state::send_global_action(crate::state::AppAction::OpenAdd);
-        })
-        .child(photo_card_surface(
-            "empty-photo-surface",
-            ControlStyle::new(*theme, metrics),
-            textures,
-            window_size,
-            div()
-                .relative()
-                .w_full()
-                .h(px(metrics.s(card_h)))
-                .overflow_hidden()
-                .pt(px(metrics.s(typ.pad_top)))
-                .px(px(metrics.s(typ.pad_x)))
-                .pb(px(metrics.s(typ.pad_bottom)))
-                .flex()
-                .flex_col()
-                .child(styled_text(
-                    "待添加",
-                    typ.brand,
-                    FontWeight::EXTRA_BOLD,
-                    ink,
-                    metrics,
-                    FONT_BODY,
-                    1.1,
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h(px(0.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(0.6)
-                        .child(battery_orb(
-                            theme,
-                            metrics,
-                            OrbTone::None,
-                            tokens.color("faint"),
-                            metrics.s(orb_size),
-                            vxe_ui::motion::orb_clock_ms(),
-                        )),
-                ),
         ))
         .press_feedback()
 }
@@ -7292,11 +7341,697 @@ fn settings_display_options() -> [SegmentedOption; 2] {
     ]
 }
 
+const VXE_GITHUB_URL: &str = "https://github.com/xuexinxs/VXE";
+const VXE_RELEASES_URL: &str = "https://github.com/xuexinxs/VXE/releases";
+const ABOUT_DESCRIPTION: &str = "查看 Windows 无线外设电量的托盘工具，支持鼠标、键盘、耳机与手柄。";
+const GITHUB_MARK_PATH: &str = "M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z";
+
+fn about_version_pill(metrics: Metrics, accent: Hsla, light: bool) -> impl IntoElement {
+    let ink: Hsla = if light {
+        gpui::rgb(0x1f62c4).into()
+    } else {
+        gpui::rgb(0x9cc4fb).into()
+    };
+    let accent_rgba: Rgba = accent.into();
+    let bg_rest = accent_rgba.opacity(if light { 0.12 } else { 0.16 });
+    let bg_hover = accent_rgba.opacity(if light { 0.20 } else { 0.26 });
+    let line_rest = accent_rgba.opacity(if light { 0.30 } else { 0.34 });
+    let line_hover = accent_rgba.opacity(if light { 0.52 } else { 0.58 });
+    let ring_rest = accent_rgba.opacity(0.0);
+    let ring_hover = accent_rgba.opacity(if light { 0.10 } else { 0.12 });
+    let version = env!("VXE_VERSION");
+    hover_fade("settings-about-version", 180.0, move |progress| {
+        let bg: Hsla = lerp_color(bg_rest, bg_hover, progress).into();
+        let line: Hsla = lerp_color(line_rest, line_hover, progress).into();
+        let ring: Hsla = lerp_color(ring_rest, ring_hover, progress).into();
+        div()
+            .id("settings-about-version")
+            .flex_none()
+            .h(px(metrics.s(24.0)))
+            .px(px(metrics.s(10.0)))
+            .rounded_full()
+            .border_1()
+            .border_color(line)
+            .bg(solid_background(bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .shadow(vec![
+                BoxShadow::new(px(0.0), px(0.0), ring)
+                    .spread_radius(px(metrics.s(3.0))),
+            ])
+            .on_click(|_, _, _| {
+                let _ = vxe_win::winutil::open_url(VXE_RELEASES_URL);
+            })
+            .child(tracked_text(
+                version,
+                TextSpec::new(FONT_NUM, 12.5, FontWeight::BOLD).scaled(metrics),
+                0.02,
+                ink,
+            ))
+    })
+    .with_press()
+}
+
+fn about_github_button(metrics: Metrics) -> impl IntoElement {
+    let side = metrics.s(45.0);
+    let icon_svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><path fill="currentColor" d="{GITHUB_MARK_PATH}"/></svg>"#
+    );
+    hover_fade("settings-about-github", 300.0, move |progress| {
+        let angle = 35.0 * progress;
+        // 画布向四周放开，容纳绕底边旋转 35° 后向右/上/下伸出的底色块。
+        let bg_svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -8 72 70"><rect width="45" height="45" rx="10" fill="currentColor" transform="rotate({angle:.2} 22.5 45)"/></svg>"##
+        );
+        let overlay = Hsla::from(Rgba {
+            r: 156.0 / 255.0,
+            g: 156.0 / 255.0,
+            b: 156.0 / 255.0,
+            a: 0.466 * progress,
+        });
+        let border = Hsla::from(Rgba {
+            r: 156.0 / 255.0,
+            g: 156.0 / 255.0,
+            b: 156.0 / 255.0,
+            a: 0.466,
+        });
+        div()
+            .id("settings-about-github")
+            .relative()
+            .flex_none()
+            .size(px(side))
+            .cursor_pointer()
+            .on_click(|_, _, _| {
+                let _ = vxe_win::winutil::open_url(VXE_GITHUB_URL);
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(metrics.s(-2.0)))
+                    .top(px(metrics.s(-8.0)))
+                    .child(
+                        svg()
+                            .data(bg_svg.as_bytes())
+                            .w(px(metrics.s(72.0)))
+                            .h(px(metrics.s(70.0)))
+                            .text_color(gpui::rgb(0x181818)),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(side))
+                    .rounded(px(metrics.s(10.0)))
+                    .border_1()
+                    .border_color(border)
+                    .bg(solid_background(overlay))
+                    .child(
+                        svg()
+                            .data(icon_svg.as_bytes())
+                            .size(px(metrics.s(24.0)))
+                            .text_color(gpui::rgb(0xffffff)),
+                    ),
+            )
+    })
+}
+
+fn settings_about_card(
+    theme: &'static Theme,
+    metrics: Metrics,
+    tokens: &'static Tokens,
+    textures: &GlassTextures,
+    window_size: (f32, f32),
+) -> impl IntoElement {
+    let ink: Hsla = tokens.ink().into();
+    let ink3: Hsla = tokens.ink3().into();
+    let accent: Hsla = tokens.accent().into();
+    let light = tokens.theme().is_light();
+    glass_card(
+        theme,
+        metrics,
+        textures,
+        window_size,
+        16.0,
+        div()
+            .w_full()
+            .min_h(px(metrics.s(96.0)))
+            .px(px(metrics.s(24.0)))
+            .py(px(metrics.s(18.0)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(metrics.s(16.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(metrics.s(8.0)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(metrics.s(10.0)))
+                            .child(tracked_text(
+                                "VXE",
+                                TextSpec::new(FONT_BODY, 20.0, FontWeight::BOLD).scaled(metrics),
+                                0.02,
+                                ink,
+                            ))
+                            .child(about_version_pill(metrics, accent, light)),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_BODY)
+                            .text_size(px(metrics.font(14.0)))
+                            .line_height(px(metrics.s(21.0)))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(ink3)
+                            .child(ABOUT_DESCRIPTION),
+                    ),
+            )
+            .child(about_github_button(metrics)),
+    )
+}
+
+/// Drag payload for settings taskbar device pills.
+#[derive(Clone)]
+struct TaskbarPillDrag {
+    id: String,
+    label: String,
+}
+
+fn online_device_options(statuses: &[BatteryStatus]) -> Vec<(String, String)> {
+    statuses
+        .iter()
+        .filter(|status| matches!(status.state, BatteryState::Ok | BatteryState::Sleep))
+        .map(|status| {
+            let label = if status.label.is_empty() {
+                status.id.clone()
+            } else {
+                logic::display_label(&status.label)
+            };
+            (status.id.clone(), label)
+        })
+        .collect()
+}
+
+/// All configured devices with an online flag; runtime labels win when present.
+fn device_options_with_online(
+    devices: &[(String, String)],
+    statuses: &[BatteryStatus],
+) -> Vec<(String, String, bool)> {
+    devices
+        .iter()
+        .map(|(id, configured_label)| {
+            let live = statuses.iter().find(|status| status.id == *id);
+            let online = live.is_some_and(|status| {
+                matches!(status.state, BatteryState::Ok | BatteryState::Sleep)
+            });
+            let raw = live
+                .map(|status| status.label.as_str())
+                .filter(|label| !label.is_empty())
+                .unwrap_or(configured_label);
+            let label = if raw.is_empty() {
+                id.clone()
+            } else {
+                logic::display_label(raw)
+            };
+            (id.clone(), label, online)
+        })
+        .collect()
+}
+
+fn taskbar_empty_text(statuses: &[BatteryStatus]) -> &'static str {
+    if statuses.is_empty() {
+        "还没有添加设备"
+    } else {
+        "暂无在线设备"
+    }
+}
+
+fn taskbar_selected_entries(
+    selected: &[String],
+    devices: &[(String, String, bool)],
+) -> Vec<(String, String, bool)> {
+    selected
+        .iter()
+        .map(|id| {
+            devices
+                .iter()
+                .find(|(device_id, _, _)| device_id == id)
+                .map(|(device_id, label, online)| (device_id.clone(), label.clone(), *online))
+                .unwrap_or_else(|| (id.clone(), logic::display_label(id), false))
+        })
+        .collect()
+}
+
+fn taskbar_unselected_entries(
+    selected: &[String],
+    devices: &[(String, String, bool)],
+) -> Vec<(String, String)> {
+    devices
+        .iter()
+        .filter(|(id, _, online)| *online && !selected.iter().any(|chosen| chosen == id))
+        .map(|(id, label, _)| (id.clone(), label.clone()))
+        .collect()
+}
+
+fn taskbar_selected_toggle(selected: &[String], id: &str) -> Vec<String> {
+    if let Some(position) = selected.iter().position(|chosen| chosen == id) {
+        let mut next = selected.to_vec();
+        next.remove(position);
+        next
+    } else {
+        let mut next = selected.to_vec();
+        next.push(id.to_owned());
+        next
+    }
+}
+
+fn taskbar_selected_move(selected: &[String], id: &str, direction: i32) -> Option<Vec<String>> {
+    let from = selected.iter().position(|chosen| chosen == id)?;
+    let to = from as i32 + direction;
+    if to < 0 || to as usize >= selected.len() {
+        return None;
+    }
+    let mut next = selected.to_vec();
+    next.swap(from, to as usize);
+    Some(next)
+}
+
+fn taskbar_selected_reorder(
+    selected: &[String],
+    from: &str,
+    to: &str,
+    after: bool,
+) -> Option<Vec<String>> {
+    if from == to {
+        return None;
+    }
+    let from_pos = selected.iter().position(|chosen| chosen == from)?;
+    if !selected.iter().any(|chosen| chosen == to) {
+        return None;
+    }
+    let mut next = selected.to_vec();
+    next.remove(from_pos);
+    let to_pos = next.iter().position(|chosen| chosen == to)?;
+    next.insert(if after { to_pos + 1 } else { to_pos }, from.to_owned());
+    (next != selected).then_some(next)
+}
+
+/// 调整自选设备后切到「自选设备」：默认保持「全部设备」，只有调整过才变自选。
+fn ensure_taskbar_selected_mode(store: &mut vxe_core::config::Store) {
+    if store.taskbar_device_mode() == "selected" {
+        return;
+    }
+    if let Err(error) = store.set("taskbar_device_mode", serde_json::json!("selected")) {
+        eprintln!("[settings] taskbar_device_mode: {error}");
+    }
+}
+
+fn taskbar_arrow_svg(direction: i32) -> String {
+    let path = if direction < 0 {
+        r#"<path d="M10 3.5L5.5 8 10 12.5"/>"#
+    } else {
+        r#"<path d="M6 3.5L10.5 8 6 12.5"/>"#
+    };
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><g stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{path}</g></svg>"#
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn taskbar_device_pills(
+    snap: &Snapshot,
+    state: &Entity<AppState>,
+    view: &Entity<MainView>,
+    metrics: Metrics,
+    tokens: &'static Tokens,
+    style: ControlStyle,
+    drag_source: Option<&str>,
+    drag_target: Option<(&str, bool)>,
+) -> AnyElement {
+    let ink3: Hsla = tokens.ink3().into();
+    let devices = device_options_with_online(&snap.device_options, &snap.statuses);
+    let selected = taskbar_selected_entries(&snap.taskbar_selected, &devices);
+    let unselected = taskbar_unselected_entries(&snap.taskbar_selected, &devices);
+    let any_online = devices.iter().any(|(_, _, online)| *online);
+    let mut col = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(metrics.s(8.0)))
+        .pt(px(metrics.s(2.0)))
+        .pb(px(metrics.s(14.0)))
+        .pl(px(metrics.s(4.0)))
+        .pr(px(metrics.s(4.0)));
+    if snap.statuses.is_empty() {
+        return col
+            .child(settings_text(
+                taskbar_empty_text(&snap.statuses),
+                13.0,
+                FontWeight::NORMAL,
+                ink3,
+                metrics,
+            ))
+            .into_any_element();
+    }
+
+    // 全部设备模式下还没选过设备时不显示「已选」空态（任务栏仍在显示全部设备）。
+    if snap.taskbar_device_mode == "selected" || !selected.is_empty() {
+        let mut selected_block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(8.0)))
+            .child(settings_text(
+                "已选 · 按显示顺序（拖拽或 ‹ › 调顺序，点设备名移除）",
+                11.5,
+                FontWeight::NORMAL,
+                ink3,
+                metrics,
+            ));
+        if selected.is_empty() {
+            selected_block = selected_block.child(settings_text(
+                "还未选择设备（任务栏不显示）",
+                13.0,
+                FontWeight::NORMAL,
+                ink3,
+                metrics,
+            ));
+        } else {
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(metrics.s(8.0)));
+            for (index, (id, label, online)) in selected.iter().enumerate() {
+                row = row.child(taskbar_selected_pill(
+                    index,
+                    selected.len(),
+                    id,
+                    label,
+                    *online,
+                    state,
+                    view,
+                    metrics,
+                    tokens,
+                    style,
+                    drag_source,
+                    drag_target,
+                ));
+            }
+            selected_block = selected_block.child(row);
+        }
+        col = col.child(selected_block);
+    }
+
+    if !any_online {
+        col = col.child(settings_text(
+            taskbar_empty_text(&snap.statuses),
+            13.0,
+            FontWeight::NORMAL,
+            ink3,
+            metrics,
+        ));
+    } else if !unselected.is_empty() {
+        let ink: Hsla = tokens.ink().into();
+        let mut add_block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(metrics.s(8.0)))
+            .child(settings_text(
+                "添加设备（点击加入末尾）",
+                11.5,
+                FontWeight::NORMAL,
+                ink3,
+                metrics,
+            ));
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(metrics.s(8.0)));
+        for (id, label) in &unselected {
+            let add_state = state.clone();
+            let add_id = id.clone();
+            row = row.child(
+                div()
+                    .id(format!("settings-taskbar-add-{id}"))
+                    .flex_none()
+                    .h(px(metrics.s(30.0)))
+                    .px(px(metrics.s(14.0)))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(tokens.color("ctrl-line"))
+                    .bg(gradient_bg(tokens, "ctrl-bg", tokens.color("card")))
+                    .shadow(style.shadows("ctrl-shadow"))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |el| el.border_color(tokens.color("ctrl-line-hover")))
+                    .on_click(move |_, _, cx| {
+                        let add_state = add_state.clone();
+                        let add_id = add_id.clone();
+                        add_state.update(cx, |app, cx| {
+                            let next =
+                                taskbar_selected_toggle(&app.store.taskbar_selected(), &add_id);
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    })
+                    .child(settings_text(
+                        label.clone(),
+                        13.0,
+                        FontWeight::BOLD,
+                        ink,
+                        metrics,
+                    ))
+                    .press_feedback(),
+            );
+        }
+        add_block = add_block.child(row);
+        col = col.child(add_block);
+    }
+    col.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn taskbar_selected_pill(
+    index: usize,
+    count: usize,
+    id: &str,
+    label: &str,
+    online: bool,
+    state: &Entity<AppState>,
+    view: &Entity<MainView>,
+    metrics: Metrics,
+    tokens: &'static Tokens,
+    style: ControlStyle,
+    drag_source: Option<&str>,
+    drag_target: Option<(&str, bool)>,
+) -> AnyElement {
+    let ink: Hsla = tokens.ink().into();
+    let ink3: Hsla = tokens.ink3().into();
+    let accent: Hsla = tokens.accent().into();
+    let dragged = drag_source == Some(id);
+    let before = !dragged && matches!(drag_target, Some((target, false)) if target == id);
+    let after = !dragged && matches!(drag_target, Some((target, true)) if target == id);
+
+    let remove_state = state.clone();
+    let remove_id = id.to_owned();
+    let name = div()
+        .id(format!("settings-taskbar-name-{id}"))
+        .flex_none()
+        .flex()
+        .items_center()
+        .pr(px(metrics.s(3.0)))
+        .cursor_pointer()
+        .on_click(move |_, _, cx| {
+            let remove_state = remove_state.clone();
+            let remove_id = remove_id.clone();
+            remove_state.update(cx, |app, cx| {
+                let next = taskbar_selected_toggle(&app.store.taskbar_selected(), &remove_id);
+                if let Err(error) = app.store.set("taskbar_selected", serde_json::json!(next)) {
+                    eprintln!("[settings] taskbar_selected: {error}");
+                }
+                ensure_taskbar_selected_mode(&mut app.store);
+                cx.notify();
+            });
+        })
+        .child(settings_text(
+            label.to_owned(),
+            13.0,
+            FontWeight::BOLD,
+            if online { ink } else { ink3 },
+            metrics,
+        ));
+
+    let arrow = |direction: i32, disabled: bool| -> AnyElement {
+        let move_state = state.clone();
+        let move_id = id.to_owned();
+        let icon = taskbar_arrow_svg(direction);
+        let mut button = div()
+            .id(format!("settings-taskbar-move-{id}-{direction}"))
+            .flex_none()
+            .size(px(metrics.s(20.0)))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center();
+        if disabled {
+            button = button.opacity(0.3).cursor_default();
+        } else {
+            button = button
+                .cursor_pointer()
+                .hover(move |el| el.bg(tokens.color("stepper-hover")))
+                .on_click(move |_, _, cx| {
+                    let current = move_state.read(cx).store.taskbar_selected();
+                    if let Some(next) = taskbar_selected_move(&current, &move_id, direction) {
+                        move_state.update(cx, |app, cx| {
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    }
+                });
+        }
+        button
+            .child(
+                svg()
+                    .data(icon.as_bytes())
+                    .size(px(metrics.s(11.0)))
+                    .text_color(ink),
+            )
+            .into_any_element()
+    };
+
+    let drag_start_view = view.clone();
+    let move_view = view.clone();
+    let move_target_id = id.to_owned();
+    let drop_view = view.clone();
+    let mut pill = div()
+        .id(format!("settings-taskbar-pill-{id}"))
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(metrics.s(1.0)))
+        .h(px(metrics.s(30.0)))
+        .pl(px(metrics.s(12.0)))
+        .pr(px(metrics.s(5.0)))
+        .rounded_full()
+        .border_1()
+        .border_color(tokens.color("seg-on-line"))
+        .bg(gradient_bg(tokens, "seg-on-bg", tokens.color("card-hi")))
+        .shadow(style.shadows("seg-on-shadow"))
+        .cursor_pointer()
+        .when(dragged, |el| el.opacity(0.4))
+        .when(!online, |el| el.opacity(0.6))
+        .on_drag(
+            TaskbarPillDrag {
+                id: id.to_owned(),
+                label: label.to_owned(),
+            },
+            move |payload, _, _, cx| {
+                drag_start_view.update(cx, |view, cx| {
+                    view.taskbar_drag_source = Some(payload.id.clone());
+                    view.taskbar_drag_target = None;
+                    cx.notify();
+                });
+                let label: SharedString = payload.label.clone().into();
+                cx.new(move |_| DragGhost { label, photo: None })
+            },
+        )
+        .on_drag_move::<TaskbarPillDrag>(move |event, _, cx| {
+            let source = event.drag(cx).id.clone();
+            if source == move_target_id {
+                return;
+            }
+            let after = event.event.position.x > event.bounds.center().x;
+            let next = (move_target_id.clone(), after);
+            move_view.update(cx, |view, cx| {
+                if view.taskbar_drag_target.as_ref() != Some(&next) {
+                    view.taskbar_drag_target = Some(next);
+                    cx.notify();
+                }
+            });
+        })
+        .on_drop(move |payload: &TaskbarPillDrag, _, cx| {
+            let source = payload.id.clone();
+            drop_view.update(cx, |view, cx| {
+                let target = view.taskbar_drag_target.take();
+                view.taskbar_drag_source = None;
+                if let Some((to, after)) = target {
+                    let current = view.state.read(cx).store.taskbar_selected();
+                    if let Some(next) = taskbar_selected_reorder(&current, &source, &to, after) {
+                        view.state.update(cx, |app, cx| {
+                            if let Err(error) =
+                                app.store.set("taskbar_selected", serde_json::json!(next))
+                            {
+                                eprintln!("[settings] taskbar_selected: {error}");
+                            }
+                            ensure_taskbar_selected_mode(&mut app.store);
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .child(name)
+        .child(arrow(-1, index == 0))
+        .child(arrow(1, index + 1 >= count));
+    if before {
+        pill = pill.child(
+            div()
+                .absolute()
+                .top(px(metrics.s(4.0)))
+                .bottom(px(metrics.s(4.0)))
+                .left(px(metrics.s(-6.0)))
+                .w(px(metrics.s(2.0)))
+                .rounded(px(metrics.s(2.0)))
+                .bg(accent),
+        );
+    }
+    if after {
+        pill = pill.child(
+            div()
+                .absolute()
+                .top(px(metrics.s(4.0)))
+                .bottom(px(metrics.s(4.0)))
+                .right(px(metrics.s(-6.0)))
+                .w(px(metrics.s(2.0)))
+                .rounded(px(metrics.s(2.0)))
+                .bg(accent),
+        );
+    }
+    pill.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn settings_page(
     snap: &Snapshot,
     theme: &'static Theme,
     metrics: Metrics,
+    dpi: f32,
     tokens: &'static Tokens,
     style: ControlStyle,
     state: &Entity<AppState>,
@@ -7310,12 +8045,18 @@ fn settings_page(
     fold_scale: bool,
     fold_popup_alert: bool,
     fold_tray_alert: bool,
+    fold_tray_style: bool,
+    fold_taskbar_style: bool,
     tray_device_expand: bool,
+    taskbar_pills_expand: bool,
+    taskbar_drag_source: Option<String>,
+    taskbar_drag_target: Option<(String, bool)>,
     pending_scale: Option<f32>,
     hotkey_error: Option<&str>,
     hotkey_recording: bool,
-    fold_progress: [f32; 4],
+    fold_progress: [f32; 6],
     tray_expand_progress: f32,
+    taskbar_expand_progress: f32,
     reset_confirm: Rc<Cell<bool>>,
     sound_names: &Rc<[String]>,
 ) -> Div {
@@ -7452,20 +8193,6 @@ fn settings_page(
             "显示全部：含未连接设备；显示已连接：只列接在本机上的",
             "display_devices",
             snap.display_devices.as_str(),
-        ),
-        (
-            "settings-display-popup",
-            "预览卡片显示设备",
-            "托盘左键小窗的设备列表，最多显示 3 台",
-            "display_popup",
-            snap.display_popup.as_str(),
-        ),
-        (
-            "settings-display-tip",
-            "悬停卡片显示设备",
-            "托盘悬停卡的设备列表，最多显示 6 行",
-            "display_tip",
-            snap.display_tip.as_str(),
         ),
     ] {
         let seg_state = state.clone();
@@ -8024,20 +8751,41 @@ fn settings_page(
         },
         style,
     );
+    let tray_hidden = snap.tray_taskbar_mode == "taskbar";
+    let effective_alert =
+        vxe_core::taskbar::effective_alert_mode(&snap.alert_mode, &snap.tray_taskbar_mode);
     let mode_state = state.clone();
-    let alert_mode_options = [
+    let mut alert_mode_options = [
         SegmentedOption::new("popup", "弹窗提醒"),
         SegmentedOption::new("tray", "托盘闪烁"),
         SegmentedOption::new("both", "两者同时"),
     ];
+    if tray_hidden {
+        for option in &mut alert_mode_options[1..] {
+            option.disabled = true;
+            option.disabled_hint = Some("托盘图标隐藏时不可用".into());
+        }
+    }
     let mode = segmented(
         "settings-alert-mode",
         &alert_mode_options,
-        snap.alert_mode.as_str(),
+        effective_alert,
         None,
         {
             let view = view.clone();
             move |id: &str, _, cx| {
+                if tray_hidden {
+                    if id == "popup" {
+                        view.update(cx, |view, cx| {
+                            view.fold_popup_alert = true;
+                            view.set_icon_lottie("fold-popup-alert", true, MENU_LOTTIE_MS, cx);
+                            view.fold_tray_alert = false;
+                            view.set_icon_lottie("fold-tray-alert", false, MENU_LOTTIE_MS, cx);
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
                 let saved = mode_state.update(cx, |app, cx| {
                     if let Err(error) = app.store.set("alert_mode", Value::from(id)) {
                         eprintln!("[settings] alert_mode: {error}");
@@ -8049,9 +8797,13 @@ fn settings_page(
                 if !saved {
                     return;
                 }
+                let popup_on = id != "tray";
+                let tray_on = id != "popup";
                 view.update(cx, |view, cx| {
-                    view.fold_popup_alert = false;
-                    view.fold_tray_alert = false;
+                    view.fold_popup_alert = popup_on;
+                    view.set_icon_lottie("fold-popup-alert", popup_on, MENU_LOTTIE_MS, cx);
+                    view.fold_tray_alert = tray_on;
+                    view.set_icon_lottie("fold-tray-alert", tray_on, MENU_LOTTIE_MS, cx);
                     cx.notify();
                 });
                 crate::state::send_global_action(AppAction::ScalePreviewHide(SurfaceId::Alert));
@@ -8274,7 +9026,7 @@ fn settings_page(
         "settings-fold-popup-alert",
         "弹窗提醒",
         fold_popup_alert,
-        snap.alert_mode == "tray",
+        effective_alert == "tray",
         RowSize::Sub,
         fold_progress[2],
         move |_, _, cx| {
@@ -8340,7 +9092,7 @@ fn settings_page(
         "settings-fold-tray-alert",
         "托盘图标提醒",
         fold_tray_alert,
-        snap.alert_mode == "popup",
+        effective_alert == "popup",
         RowSize::Sub,
         fold_progress[3],
         move |_, _, cx| {
@@ -8422,7 +9174,7 @@ fn settings_page(
             "托盘图标取值方式",
             Some("托盘图标显示哪一路电量"),
             HintTone::Muted,
-            RowSize::Row,
+            RowSize::Sub,
             tray_mode,
             metrics,
             style,
@@ -8524,12 +9276,266 @@ fn settings_page(
             "托盘图标样式",
             Some("托盘图标外观：闪电 / 圆环 / 电池"),
             HintTone::Muted,
-            RowSize::Row,
+            RowSize::Sub,
             tray_style,
             metrics,
             style,
         )
         .into_any_element(),
+    );
+
+    // ---- 托盘-任务栏 -------------------------------------------------------
+    let tray_taskbar_state = state.clone();
+    let tray_fold_reset_view = view.clone();
+    let taskbar_fold_reset_view = view.clone();
+    let tray_taskbar_options = [
+        SegmentedOption::new("tray", "托盘"),
+        SegmentedOption::new("taskbar", "任务栏"),
+        SegmentedOption::new("both", "两者同时"),
+    ];
+    let tray_taskbar = segmented(
+        "settings-tray-taskbar",
+        &tray_taskbar_options,
+        snap.tray_taskbar_mode.as_str(),
+        None,
+        move |id: &str, _, cx| {
+            persist_store(
+                &tray_taskbar_state,
+                "tray_taskbar_mode",
+                serde_json::json!(id),
+                cx,
+            );
+            let tray_on = id != "taskbar";
+            let taskbar_on = id != "tray";
+            tray_fold_reset_view.update(cx, |view, cx| {
+                view.fold_tray_style = tray_on;
+                view.set_icon_lottie("fold-tray-style", tray_on, MENU_LOTTIE_MS, cx);
+            });
+            taskbar_fold_reset_view.update(cx, |view, cx| {
+                view.fold_taskbar_style = taskbar_on;
+                view.set_icon_lottie("fold-taskbar-style", taskbar_on, MENU_LOTTIE_MS, cx);
+            });
+        },
+        |_, _, _| {},
+        style,
+    );
+
+    let tray_style_fold = fold_section_with_progress(
+        "settings-fold-tray-style",
+        "托盘样式",
+        fold_tray_style,
+        snap.tray_taskbar_mode == "taskbar",
+        RowSize::Sub,
+        fold_progress[4],
+        {
+            let fold_view = view.clone();
+            move |_, _, cx| {
+                fold_view.update(cx, |view, cx| {
+                    view.fold_tray_style = !view.fold_tray_style;
+                    let on = view.fold_tray_style;
+                    view.set_icon_lottie("fold-tray-style", on, MENU_LOTTIE_MS, cx);
+                });
+            }
+        },
+        div().flex().flex_col().children(tray_children),
+        style,
+    );
+
+    let taskbar_style_state = state.clone();
+    let preview_side = (metrics.s(24.0) * dpi).round().max(8.0) as u32;
+    let taskbar_style_options = [
+        SegmentedOption::new("value", "数值").with_preview(
+            vxe_ui::primitives::SegmentedPreview::Taskbar {
+                kind: TaskbarStylePreview::Value,
+                side_px: preview_side,
+            },
+        ),
+        SegmentedOption::new("fill", "填充").with_preview(
+            vxe_ui::primitives::SegmentedPreview::Taskbar {
+                kind: TaskbarStylePreview::Fill,
+                side_px: preview_side,
+            },
+        ),
+        SegmentedOption::new("ring", "环形").with_preview(
+            vxe_ui::primitives::SegmentedPreview::Taskbar {
+                kind: TaskbarStylePreview::Ring,
+                side_px: preview_side,
+            },
+        ),
+    ];
+    let taskbar_style = segmented(
+        "settings-taskbar-style",
+        &taskbar_style_options,
+        snap.taskbar_style.as_str(),
+        None,
+        move |id: &str, _, cx| {
+            persist_store(
+                &taskbar_style_state,
+                "taskbar_style",
+                serde_json::json!(id),
+                cx,
+            )
+        },
+        |_, _, _| {},
+        style,
+    );
+
+    let taskbar_color_state = state.clone();
+    let taskbar_color_options = [
+        SegmentedOption::new("color", "彩色"),
+        SegmentedOption::new("white", "纯白"),
+        SegmentedOption::new("black", "纯黑"),
+    ];
+    let taskbar_color = segmented(
+        "settings-taskbar-color",
+        &taskbar_color_options,
+        snap.taskbar_color.as_str(),
+        None,
+        move |id: &str, _, cx| {
+            persist_store(
+                &taskbar_color_state,
+                "taskbar_color",
+                serde_json::json!(id),
+                cx,
+            )
+        },
+        |_, _, _| {},
+        style,
+    );
+
+    let first_online = online_device_options(&snap.statuses)
+        .first()
+        .map(|(id, _)| id.clone());
+    let taskbar_device_state = state.clone();
+    let taskbar_select_first = first_online;
+    let taskbar_expand_view = view.clone();
+    let taskbar_toggle_view = view.clone();
+    let taskbar_device_options = [
+        SegmentedOption::new("all", "全部设备"),
+        {
+            let mut option = SegmentedOption::new("selected", "自选设备");
+            option.expandable = true;
+            option
+        },
+    ];
+    let taskbar_device = segmented_with_progress(
+        "settings-taskbar-device",
+        &taskbar_device_options,
+        snap.taskbar_device_mode.as_str(),
+        move |option: &SegmentedOption| {
+            if option.id.as_ref() == "selected" {
+                taskbar_expand_progress
+            } else {
+                0.0
+            }
+        },
+        move |id: &str, _, cx| {
+            let id = id.to_owned();
+            let first = taskbar_select_first.clone();
+            taskbar_device_state.update(cx, |app, cx| {
+                if let Err(error) = app.store.set("taskbar_device_mode", serde_json::json!(id)) {
+                    eprintln!("[settings] taskbar_device_mode: {error}");
+                }
+                if id == "selected"
+                    && app.store.taskbar_selected().is_empty()
+                    && let Some(first) = first
+                    && let Err(error) =
+                        app.store.set("taskbar_selected", serde_json::json!([first]))
+                {
+                    eprintln!("[settings] taskbar_selected: {error}");
+                }
+                cx.notify();
+            });
+            let expanded = id == "selected";
+            taskbar_expand_view.update(cx, |view, cx| {
+                view.taskbar_pills_expand = expanded;
+                view.set_icon_lottie("seg-taskbar-device", expanded, MENU_LOTTIE_MS, cx);
+            });
+        },
+        move |_, _, cx| {
+            // 箭头只展开/收起胶囊，不切模式：默认保持「全部设备」，调整胶囊才切「自选设备」。
+            taskbar_toggle_view.update(cx, |view, cx| {
+                view.taskbar_pills_expand = !view.taskbar_pills_expand;
+                let on = view.taskbar_pills_expand;
+                view.set_icon_lottie("seg-taskbar-device", on, MENU_LOTTIE_MS, cx);
+            });
+        },
+        style,
+    );
+
+    let mut taskbar_children: Vec<gpui::AnyElement> = Vec::new();
+    taskbar_children.push(
+        settings_row(
+            "settings-row-taskbar-style",
+            "任务栏外观",
+            Some("任务栏电量外观：数值 / 填充 / 环形"),
+            HintTone::Muted,
+            RowSize::Sub,
+            taskbar_style,
+            metrics,
+            style,
+        )
+        .into_any_element(),
+    );
+    taskbar_children.push(
+        settings_row(
+            "settings-row-taskbar-color",
+            "任务栏颜色",
+            Some("任务栏电量配色：彩色（电量状态色）/ 纯白 / 纯黑"),
+            HintTone::Muted,
+            RowSize::Sub,
+            taskbar_color,
+            metrics,
+            style,
+        )
+        .into_any_element(),
+    );
+    taskbar_children.push(
+        settings_row(
+            "settings-row-taskbar-device",
+            "显示设备",
+            Some("全部设备按电量从低到高；自选可排序"),
+            HintTone::Muted,
+            RowSize::Sub,
+            taskbar_device,
+            metrics,
+            style,
+        )
+        .into_any_element(),
+    );
+    if taskbar_pills_expand {
+        taskbar_children.push(taskbar_device_pills(
+            snap,
+            state,
+            view,
+            metrics,
+            tokens,
+            style,
+            taskbar_drag_source.as_deref(),
+            taskbar_drag_target
+                .as_ref()
+                .map(|(id, after)| (id.as_str(), *after)),
+        ));
+    }
+    let taskbar_style_fold = fold_section_with_progress(
+        "settings-fold-taskbar-style",
+        "任务栏样式",
+        fold_taskbar_style,
+        snap.tray_taskbar_mode == "tray",
+        RowSize::Sub,
+        fold_progress[5],
+        {
+            let fold_view = view.clone();
+            move |_, _, cx| {
+                fold_view.update(cx, |view, cx| {
+                    view.fold_taskbar_style = !view.fold_taskbar_style;
+                    let on = view.fold_taskbar_style;
+                    view.set_icon_lottie("fold-taskbar-style", on, MENU_LOTTIE_MS, cx);
+                });
+            }
+        },
+        div().flex().flex_col().children(taskbar_children),
+        style,
     );
 
     let card_alerts = settings_card(
@@ -8582,7 +9588,18 @@ fn settings_page(
             ))
             .child(popup_fold)
             .child(tray_fold)
-            .children(tray_children),
+            .child(settings_row(
+                "settings-row-tray-taskbar",
+                "托盘-任务栏",
+                Some("开启托盘样式、任务栏样式，或两者同时"),
+                HintTone::Muted,
+                RowSize::Row,
+                tray_taskbar,
+                metrics,
+                style,
+            ))
+            .child(tray_style_fold)
+            .child(taskbar_style_fold),
     );
 
     // ---- 启动与配置 -------------------------------------------------------
@@ -8810,12 +9827,14 @@ fn settings_page(
         style,
     );
     let card_hotkey = settings_card(theme, metrics, textures, window_size, hotkey_row);
+    let card_about = settings_about_card(theme, metrics, tokens, textures, window_size);
 
     // ---- Scrollable column ------------------------------------------------
     let content = div()
         .flex()
         .flex_col()
         .w_full()
+        .pb(px(metrics.s(24.0)))
         .child(settings_title(metrics, tokens, "外观与尺寸", None, true))
         .child(card_appearance)
         .child(settings_title(
@@ -8844,7 +9863,9 @@ fn settings_page(
                 .child(config_card),
         )
         .child(settings_title(metrics, tokens, "快捷键", None, false))
-        .child(card_hotkey);
+        .child(card_hotkey)
+        .child(settings_title(metrics, tokens, "关于", None, false))
+        .child(card_about);
 
     let scroll_view_entity = view.downgrade();
     let scroll_watch = scroll.clone();
@@ -9079,8 +10100,8 @@ fn persist_store(
             crate::state::send_global_action(AppAction::MainScaleChanged);
         }
         if let Some(surface) = match key {
-            "popup_scale" | "display_popup" => Some(SurfaceId::Popup),
-            "tip_scale" | "display_tip" => Some(SurfaceId::Tooltip),
+            "popup_scale" => Some(SurfaceId::Popup),
+            "tip_scale" => Some(SurfaceId::Tooltip),
             "alert_scale" => Some(SurfaceId::Alert),
             _ => None,
         } {
@@ -10040,5 +11061,89 @@ mod tests {
             other => panic!("expected enter, got {other:?}"),
         }
         assert_eq!(clock.stage(1_340.0), PageStage::Done);
+    }
+
+    #[test]
+    fn taskbar_pill_ordering_helpers_keep_order_and_edges() {
+        let ids = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(taskbar_selected_toggle(&ids, "b"), ["a", "c"]);
+        assert_eq!(taskbar_selected_toggle(&ids, "d"), ["a", "b", "c", "d"]);
+        assert_eq!(taskbar_selected_move(&ids, "a", -1), None);
+        assert_eq!(
+            taskbar_selected_move(&ids, "a", 1),
+            Some(vec!["b".to_owned(), "a".to_owned(), "c".to_owned()])
+        );
+        assert_eq!(taskbar_selected_move(&ids, "c", 1), None);
+        assert_eq!(
+            taskbar_selected_reorder(&ids, "a", "c", true),
+            Some(vec!["b".to_owned(), "c".to_owned(), "a".to_owned()])
+        );
+        assert_eq!(
+            taskbar_selected_reorder(&ids, "c", "a", false),
+            Some(vec!["c".to_owned(), "a".to_owned(), "b".to_owned()])
+        );
+        assert_eq!(
+            taskbar_selected_reorder(&ids, "a", "b", false),
+            None,
+            "drop in place is a no-op"
+        );
+        assert_eq!(taskbar_selected_reorder(&ids, "a", "a", true), None);
+        assert_eq!(taskbar_selected_reorder(&ids, "a", "missing", true), None);
+    }
+
+    #[test]
+    fn taskbar_device_entries_keep_online_and_order() {
+        let statuses = [
+            status("a", BatteryState::Ok, Some(80), None),
+            status("sleep", BatteryState::Sleep, None, Some(30)),
+            status("absent", BatteryState::Absent, None, Some(40)),
+        ];
+        let online = online_device_options(&statuses);
+        let online_ids: Vec<&str> = online.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(online_ids, ["a", "sleep"]);
+
+        let configured = [
+            ("a".to_owned(), "配置 a".to_owned()),
+            ("sleep".to_owned(), "配置 sleep".to_owned()),
+            ("absent".to_owned(), "配置 absent".to_owned()),
+        ];
+        let devices = device_options_with_online(&configured, &statuses);
+        assert_eq!(devices[0], ("a".to_owned(), "星岚 a 测试设备".to_owned(), true));
+        assert!(devices[1].2);
+        assert_eq!(
+            devices[2],
+            ("absent".to_owned(), "星岚 absent 测试设备".to_owned(), false)
+        );
+
+        let selected = [
+            "sleep".to_owned(),
+            "missing".to_owned(),
+            "a".to_owned(),
+            "absent".to_owned(),
+        ];
+        let entries = taskbar_selected_entries(&selected, &devices);
+        let entry_ids: Vec<&str> = entries.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(entry_ids, ["sleep", "missing", "a", "absent"]);
+        assert_eq!(entries[0].1, "星岚 sleep 测试设备");
+        assert!(entries[0].2);
+        assert!(!entries[1].2, "不存在的已选项仍可见/可移除");
+        assert!(!entries[3].2, "离线已选项保留在已选列表并标记离线");
+
+        let chosen = ["a".to_owned()];
+        let rest = taskbar_unselected_entries(&chosen, &devices);
+        let rest_ids: Vec<&str> = rest.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(rest_ids, ["sleep"], "添加区只列在线且未选的设备");
+
+        assert_eq!(taskbar_empty_text(&[]), "还没有添加设备");
+        assert_eq!(taskbar_empty_text(&statuses), "暂无在线设备");
+    }
+
+    #[test]
+    fn about_entry_links_and_version_are_release_ready() {
+        assert_eq!(VXE_GITHUB_URL, "https://github.com/xuexinxs/VXE");
+        assert_eq!(VXE_RELEASES_URL, "https://github.com/xuexinxs/VXE/releases");
+        assert!(env!("VXE_VERSION").starts_with('v'));
+        assert!(!ABOUT_DESCRIPTION.is_empty());
+        assert!(GITHUB_MARK_PATH.starts_with("M165.9"));
     }
 }

@@ -130,6 +130,7 @@ pub fn mac_of(address: u64) -> String {
 /// 扩展状态更新消息 ID。
 pub const MSG_EXTENDED_STATUS_UPDATED: u8 = 0x61;
 /// 基本状态更新消息 ID。
+#[cfg(test)]
 pub const MSG_STATUS_UPDATED: u8 = 0x60;
 /// 管理器信息消息 ID（握手用）。
 pub const MSG_MANAGER_INFO: u8 = 0x50;
@@ -218,6 +219,7 @@ pub const BUDS_2019: ModelSpec = ModelSpec {
 };
 
 /// Galaxy Buds+ 及之后：新 2 字节头 + `FD`/`DD`，索引 7 是充电盒电量。
+#[cfg(test)]
 pub const BUDS_PLUS: ModelSpec = ModelSpec {
     name: "Galaxy Buds+",
     som: 0xFD,
@@ -807,28 +809,28 @@ fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<String, Entry>> {
 /// 一轮要查 SDP、连上去、握手、等状态帧，可能好几秒，所以放在后台线程里，
 /// 刷新循环只读缓存。
 pub fn start() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    STARTED.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("rfcomm-poll".to_string())
-            .spawn(|| {
-                loop {
-                    for device in scan_once() {
-                        let key = device.addr.clone();
-                        lock_cache().insert(
-                            key,
-                            Entry {
-                                device,
-                                at: Instant::now(),
-                            },
-                        );
-                    }
-                    std::thread::sleep(POLL_INTERVAL);
-                }
-            })
-            .ok();
-    });
+    POLLER.start("rfcomm-poll", POLL_INTERVAL, scan_and_store);
 }
+
+/// 停止后台轮询线程（配置不再需要 RFCOMM 时调用）；之后可被 [`start`] 重新拉起。
+pub fn stop() {
+    POLLER.stop();
+}
+
+fn scan_and_store() {
+    for device in scan_once() {
+        let key = device.addr.clone();
+        lock_cache().insert(
+            key,
+            Entry {
+                device,
+                at: Instant::now(),
+            },
+        );
+    }
+}
+
+static POLLER: crate::poller::Poller = crate::poller::Poller::new();
 
 /// 缓存里未过期的 RFCOMM 读数；没起过后台轮询时恒为空。
 pub fn read_all() -> Vec<RfcommDevice> {

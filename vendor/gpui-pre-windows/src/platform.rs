@@ -42,6 +42,7 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    paint_posted: Arc<AtomicBool>,
 }
 
 impl TrackedWindow {
@@ -475,20 +476,34 @@ impl WindowsPlatform {
                                     hwnd.frame_signal.take();
                                 }
                             }
+                            if !visible {
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                    .ok()
+                                    .log_err();
+                                continue;
+                            }
+                            // Keep at most one queued paint per window: a frame
+                            // slower than the refresh period must not let paint
+                            // requests pile up ahead of input and foreground tasks.
+                            if hwnd.paint_posted.swap(true, Ordering::AcqRel) {
+                                continue;
+                            }
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                 .ok()
                                 .log_err();
-                            if visible {
-                                // Click-through (WS_EX_TRANSPARENT) windows are
-                                // skipped by WM_PAINT synthesis while a sibling
-                                // window keeps repainting (e.g. a tooltip beside
-                                // an animating main window), so post it directly.
-                                let _ = PostMessageW(
-                                    Some(hwnd.as_raw()),
-                                    WM_PAINT,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
+                            // Click-through (WS_EX_TRANSPARENT) windows are
+                            // skipped by WM_PAINT synthesis while a sibling
+                            // window keeps repainting (e.g. a tooltip beside
+                            // an animating main window), so post it directly.
+                            if PostMessageW(
+                                Some(hwnd.as_raw()),
+                                WM_PAINT,
+                                WPARAM(0),
+                                LPARAM(0),
+                            )
+                            .is_err()
+                            {
+                                hwnd.paint_posted.store(false, Ordering::Release);
                             }
                         }
                     }
@@ -764,6 +779,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            paint_posted: window.state.paint_posted.clone(),
         });
 
         Ok(Box::new(window))

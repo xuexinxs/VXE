@@ -94,6 +94,16 @@ impl AlertMode {
         }
     }
 
+    /// Effective mode for a store: while the tray icon is hidden
+    /// (`tray_taskbar_mode = taskbar`) tray blinking is unavailable, so every
+    /// mode degrades to the popup capsule without rewriting `alert_mode`.
+    pub fn from_store(store: &Store) -> Self {
+        Self::parse(vxe_core::taskbar::effective_alert_mode(
+            store.alert_mode(),
+            store.tray_taskbar_mode(),
+        ))
+    }
+
     /// Whether the capsule window is part of this mode.
     pub fn shows_popup(self) -> bool {
         !matches!(self, AlertMode::Tray)
@@ -166,7 +176,7 @@ pub fn evaluate(
 /// Build the capsule payload for one low reading (old `alert_color` call site).
 pub fn payload_for(settings: &AlertSettings, status: &DeviceStatus, level: u8) -> AlertPayload {
     AlertPayload::new(
-        status.label.clone(),
+        vxe_core::ui_logic::display_label(&status.label),
         level,
         Some(alert_color(
             level,
@@ -538,11 +548,14 @@ mod tests {
         assert_eq!(current, None, "finish clears the displayed payload");
         assert_eq!(next, Some(payload("second", 8)));
         current = next;
-        assert!(queue.is_showing());
+        // Showing state: another alert queues behind instead of taking the slot.
+        assert!(!enqueue(&mut queue, payload("third", 7)));
+        assert_eq!(finish_alert(&mut queue, &mut current), Some(payload("third", 7)));
+        current = Some(payload("third", 7));
 
         assert_eq!(finish_alert(&mut queue, &mut current), None);
-        assert_eq!(current, None);
-        assert!(!queue.is_showing(), "empty queue releases the display slot");
+        assert_eq!(current, None, "empty queue releases the display slot");
+        assert!(enqueue(&mut queue, payload("fourth", 6)));
     }
 
     #[test]
@@ -559,6 +572,39 @@ mod tests {
         assert!(AlertMode::Tray.blinks_tray());
         assert!(AlertMode::Both.shows_popup());
         assert!(AlertMode::Both.blinks_tray());
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        for (index, (alert, taskbar, want)) in [
+            ("popup", "taskbar", AlertMode::Popup),
+            ("tray", "taskbar", AlertMode::Popup),
+            ("both", "taskbar", AlertMode::Popup),
+            ("tray", "tray", AlertMode::Tray),
+            ("both", "both", AlertMode::Both),
+            ("both", "tray", AlertMode::Both),
+            ("weird", "both", AlertMode::Popup),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = std::env::temp_dir().join(format!("vxe-alert-effective-{stamp}-{index}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.json");
+            std::fs::write(
+                &path,
+                json!({"alert_mode": alert, "tray_taskbar_mode": taskbar}).to_string(),
+            )
+            .unwrap();
+            let store = Store::load_at(&path);
+            assert_eq!(
+                AlertMode::from_store(&store),
+                want,
+                "alert={alert} mode={taskbar}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

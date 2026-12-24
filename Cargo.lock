@@ -5416,6 +5416,7 @@ dependencies = [
  "vxe-core",
  "windows 0.62.2",
  "windows-future 0.3.2",
+ "windows-numerics 0.3.1",
  "winreg",
 ]
 

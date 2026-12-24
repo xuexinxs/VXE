@@ -74,16 +74,19 @@ impl DeviceStatus {
         }
     }
 
+    #[cfg(test)]
     pub fn with_last(mut self, last: Option<f64>) -> Self {
         self.last = last;
         self
     }
 
+    #[cfg(test)]
     pub fn with_charging(mut self, charging: bool) -> Self {
         self.charging = charging;
         self
     }
 
+    #[cfg(test)]
     pub fn with_link(mut self, link: &str) -> Self {
         self.link = link.to_owned();
         self

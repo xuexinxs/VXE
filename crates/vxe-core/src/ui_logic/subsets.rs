@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use crate::ui_logic::card::is_device_present;
 use crate::ui_logic::stats::DeviceStatus;
 
-/// 「显示设备」两档（`settings.display_summary` / `display_devices` / `display_popup`）。
+/// 「显示设备」两档（`settings.display_summary` / `display_devices`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DeviceDisplay {
     /// 含未连接。

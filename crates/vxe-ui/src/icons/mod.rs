@@ -64,10 +64,6 @@ pub enum LineIconName {
     Battery,
     /// Filled lightning bolt.
     Bolt,
-    /// Trash with lid and inner lines.
-    Trash,
-    /// Pencil.
-    Pencil,
     /// Check mark.
     Check,
     /// Magnifier.
@@ -84,11 +80,13 @@ pub enum LineIconName {
     Move,
     /// Rounded square with three dot-and-line rows (device library; IconMCP process-list, MIT).
     ProcessList,
+    /// Speech bubble with two text lines (issue feedback; IconMCP message-text, MIT).
+    MessageText,
 }
 
 impl LineIconName {
     /// Every line icon, in design order.
-    pub const ALL: [LineIconName; 19] = [
+    pub const ALL: [LineIconName; 18] = [
         LineIconName::Gauge,
         LineIconName::Mouse,
         LineIconName::Sliders,
@@ -98,8 +96,6 @@ impl LineIconName {
         LineIconName::Refresh,
         LineIconName::Battery,
         LineIconName::Bolt,
-        LineIconName::Trash,
-        LineIconName::Pencil,
         LineIconName::Check,
         LineIconName::Search,
         LineIconName::Power,
@@ -108,6 +104,7 @@ impl LineIconName {
         LineIconName::Chevron,
         LineIconName::Move,
         LineIconName::ProcessList,
+        LineIconName::MessageText,
     ];
 
     /// Number of line icons.
@@ -127,8 +124,6 @@ impl LineIconName {
             LineIconName::Refresh => "refresh",
             LineIconName::Battery => "battery",
             LineIconName::Bolt => "bolt",
-            LineIconName::Trash => "trash",
-            LineIconName::Pencil => "pencil",
             LineIconName::Check => "check",
             LineIconName::Search => "search",
             LineIconName::Power => "power",
@@ -137,6 +132,7 @@ impl LineIconName {
             LineIconName::Chevron => "chevron",
             LineIconName::Move => "move",
             LineIconName::ProcessList => "process-list",
+            LineIconName::MessageText => "message-text",
         }
     }
 }
@@ -184,14 +180,6 @@ const LINE_BATTERY: &str = concat!(
     r#"<rect x="5.6" y="8.6" width="6.52" height="6.8" rx="1.2" fill="currentColor" stroke="none"/>"#,
 );
 const LINE_BOLT: &str = r#"<path d="M13.4 2.6 L5.6 13.6 L11.2 13.6 L9.6 21.4 L18.2 10.2 L12.2 10.2 Z" fill="currentColor" stroke="none"/>"#;
-const LINE_TRASH: &str = concat!(
-    r#"<line x1="5" y1="7" x2="19" y2="7"/>"#,
-    r#"<line x1="9" y1="4" x2="15" y2="4"/>"#,
-    r#"<path d="M6.4 9 L7.4 20 L16.6 20 L17.6 9"/>"#,
-    r#"<line x1="10.2" y1="12" x2="10.2" y2="17"/>"#,
-    r#"<line x1="13.8" y1="12" x2="13.8" y2="17"/>"#,
-);
-const LINE_PENCIL: &str = r#"<path d="M6 18 L7 14.4 L16.2 5.4 L18.4 7.6 L9.2 16.6 Z"/>"#;
 const LINE_CHECK: &str = r#"<path d="M6.5 12.4 L10.4 16.4 L17.8 7.6"/>"#;
 const LINE_SEARCH: &str = concat!(
     r#"<circle cx="10.56" cy="10.56" r="7.2"/>"#,
@@ -234,6 +222,13 @@ const LINE_PROCESS_LIST: &str = concat!(
     r#"<line x1="11.25" y1="16.125" x2="16.5" y2="16.125"/>"#,
 );
 
+/// IconMCP `message-text` (MIT) scaled from its 16-unit grid to the 24-unit set.
+const LINE_MESSAGE_TEXT: &str = concat!(
+    r#"<path d="M6.375 4.5 L17.625 4.5 C19.282 4.5 20.625 5.843 20.625 7.5 L20.625 13.875 C20.625 15.533 19.282 16.875 17.625 16.875 L10.875 16.875 L6.375 20.625 L6.375 16.875 L4.875 16.875 C4.047 16.875 3.375 16.203 3.375 15.375 L3.375 7.5 C3.375 5.843 4.718 4.5 6.375 4.5 Z"/>"#,
+    r#"<line x1="7.875" y1="8.625" x2="16.125" y2="8.625"/>"#,
+    r#"<line x1="7.875" y1="12.75" x2="13.125" y2="12.75"/>"#,
+);
+
 /// The static geometry for a line icon.
 pub const fn line_body(name: LineIconName) -> &'static str {
     match name {
@@ -246,8 +241,6 @@ pub const fn line_body(name: LineIconName) -> &'static str {
         LineIconName::Refresh => LINE_REFRESH,
         LineIconName::Battery => LINE_BATTERY,
         LineIconName::Bolt => LINE_BOLT,
-        LineIconName::Trash => LINE_TRASH,
-        LineIconName::Pencil => LINE_PENCIL,
         LineIconName::Check => LINE_CHECK,
         LineIconName::Search => LINE_SEARCH,
         LineIconName::Power => LINE_POWER,
@@ -256,6 +249,7 @@ pub const fn line_body(name: LineIconName) -> &'static str {
         LineIconName::Chevron => LINE_CHEVRON,
         LineIconName::Move => LINE_MOVE,
         LineIconName::ProcessList => LINE_PROCESS_LIST,
+        LineIconName::MessageText => LINE_MESSAGE_TEXT,
     }
 }
 
@@ -928,15 +922,15 @@ mod tests {
 
     #[test]
     fn line_icon_count_and_order_match_the_baseline() {
-        assert_eq!(LineIconName::count(), 19);
-        assert_eq!(LineIconName::ALL.len(), 19);
+        assert_eq!(LineIconName::count(), 18);
+        assert_eq!(LineIconName::ALL.len(), 18);
         let names: Vec<&str> = LineIconName::ALL.iter().map(|n| n.as_str()).collect();
         assert_eq!(
             names,
             vec![
                 "gauge", "mouse", "sliders", "plus", "minus", "close", "refresh", "battery",
-                "bolt", "trash", "pencil", "check", "search", "power", "sun", "moon", "chevron",
-                "move", "process-list",
+                "bolt", "check", "search", "power", "sun", "moon", "chevron", "move",
+                "process-list", "message-text",
             ]
         );
         for name in LineIconName::ALL {

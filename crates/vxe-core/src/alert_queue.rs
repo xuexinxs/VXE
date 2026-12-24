@@ -91,6 +91,7 @@ impl AlertQueue {
     }
 
     /// 是否有提醒正在展示（旧 `alert_showing`）。
+    #[cfg(test)]
     pub fn is_showing(&self) -> bool {
         self.showing
     }

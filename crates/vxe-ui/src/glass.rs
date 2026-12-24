@@ -19,19 +19,13 @@
 //! image, in BGRA format"), so each RGBA bake is channel-swapped before
 //! `RenderImage::new(vec![image::Frame::new(bgra)])`.
 //!
-//! [`GlassCache`] is window-scoped: the cached `Arc<RenderImage>`s belong to
-//! the GPU surface that first used them. Call [`GlassCache::clear`] (or drop
-//! the cache) when that window is destroyed or the GPU device is detached;
-//! never share baked textures across windows/devices.
+//! Baked textures are window-scoped: never share them across windows/devices.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
 
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use rayon::prelude::*;
-use vxe_core::events::ThemeId;
 
 use crate::theme::Theme;
 use crate::wallpaper::{WallpaperParams, render_wallpaper};
@@ -40,8 +34,6 @@ use crate::wallpaper::{WallpaperParams, render_wallpaper};
 const CH: usize = 4;
 /// Saturation applied to a custom wallpaper backdrop (`saturate(115%)`).
 pub const CUSTOM_BACKDROP_SATURATE: f32 = 1.15;
-/// Maximum number of baked texture pairs kept per window.
-pub const GLASS_CACHE_CAPACITY: usize = 8;
 /// Blur fallback when `--card-blur` is missing from the token table.
 const CARD_BLUR_FALLBACK: f32 = 10.0;
 /// Saturation fallback when `--card-sat` is missing from the token table.
@@ -126,17 +118,6 @@ pub struct GlassTextures {
     pub height: u32,
 }
 
-/// Stage timings of one bake, in milliseconds. Diagnostics only.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct BakeTimings {
-    /// Wallpaper render + backdrop blur/saturate + dim + gradient.
-    pub window_ms: f64,
-    /// Card blur + card saturation.
-    pub card_ms: f64,
-    /// Whole raw pipeline (both layers).
-    pub total_ms: f64,
-}
-
 // ---------------------------------------------------------------------------
 // Bake
 // ---------------------------------------------------------------------------
@@ -205,41 +186,12 @@ pub fn bake_raw(
     scale: f32,
     params: BackgroundParams,
 ) -> GlassRaw {
-    run_bake(source, theme, width, height, scale, params).0
-}
-
-/// Run one bake and return `(window_ms, card_ms, total_ms)` for QA/tests.
-/// The library itself never logs.
-pub fn bake_timing_ms(
-    source: &RgbaImage,
-    theme: &Theme,
-    width: u32,
-    height: u32,
-    scale: f32,
-    params: BackgroundParams,
-) -> (f64, f64, f64) {
-    let timings = run_bake(source, theme, width, height, scale, params).1;
-    (timings.window_ms, timings.card_ms, timings.total_ms)
-}
-
-fn run_bake(
-    source: &RgbaImage,
-    theme: &Theme,
-    width: u32,
-    height: u32,
-    scale: f32,
-    params: BackgroundParams,
-) -> (GlassRaw, BakeTimings) {
-    let total_start = Instant::now();
-    let window_start = Instant::now();
     let window_bg = bake_window_raw(source, theme, width, height, scale, params);
-    let window_ms = elapsed_ms(window_start);
     let (width, height) = window_bg.dimensions();
     let scale = normalized_scale(scale);
 
     // Card layer: the window backdrop blurred and saturated, like
     // `backdrop-filter: blur(var(--card-blur)) saturate(var(--card-sat))`.
-    let card_start = Instant::now();
     let card_blur_token = theme.tokens.card_blur();
     let card_blur = if card_blur_token > 0.0 {
         card_blur_token
@@ -248,22 +200,12 @@ fn run_bake(
     };
     let mut card_bg = box_blur(&window_bg, card_blur * scale / 2.0);
     saturate(&mut card_bg, card_saturation(theme));
-    let card_ms = elapsed_ms(card_start);
-
-    let total_ms = elapsed_ms(total_start);
-    (
-        GlassRaw {
-            window_bg,
-            card_bg,
-            width,
-            height,
-        },
-        BakeTimings {
-            window_ms,
-            card_ms,
-            total_ms,
-        },
-    )
+    GlassRaw {
+        window_bg,
+        card_bg,
+        width,
+        height,
+    }
 }
 
 /// `--card-sat` (percent as written) as a saturation multiplier.
@@ -284,10 +226,6 @@ fn normalized_scale(scale: f32) -> f32 {
     } else {
         1.0
     }
-}
-
-fn elapsed_ms(start: Instant) -> f64 {
-    start.elapsed().as_secs_f64() * 1000.0
 }
 
 /// `RenderImage` stores BGRA frames, so swap R and B exactly like
@@ -667,167 +605,6 @@ fn box_blur_vertical(src: &[u8], dst: &mut [u8], width: usize, height: usize, ke
 }
 
 // ---------------------------------------------------------------------------
-// LRU cache
-// ---------------------------------------------------------------------------
-
-/// Baked-texture cache key: theme + device size + scale + the background state
-/// quantized to editor precision. `bg_blur` is ignored (folded to 0) for the
-/// built-in wallpaper because the bake ignores it too.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct GlassKey {
-    pub theme: ThemeId,
-    pub width: u32,
-    pub height: u32,
-    /// Scale × 1000.
-    pub scale_milli: u32,
-    pub custom: bool,
-    /// Ratio × 1000.
-    pub ratio_milli: i32,
-    /// Pan x × 100.
-    pub dx_centi: i32,
-    /// Pan y × 100.
-    pub dy_centi: i32,
-    /// Blur px × 100 (0 when `custom` is false).
-    pub bg_blur_centi: i32,
-    pub dim: u8,
-    pub fill_dark: bool,
-}
-
-impl GlassKey {
-    pub fn new(
-        theme: &Theme,
-        width: u32,
-        height: u32,
-        scale: f32,
-        params: BackgroundParams,
-    ) -> Self {
-        let wallpaper = params.wallpaper;
-        Self {
-            theme: theme.id,
-            width: width.max(1),
-            height: height.max(1),
-            scale_milli: quantize_u32(normalized_scale(scale), 1000.0),
-            custom: params.custom,
-            ratio_milli: quantize_i32(wallpaper.ratio, 1000.0),
-            dx_centi: quantize_i32(wallpaper.dx, 100.0),
-            dy_centi: quantize_i32(wallpaper.dy, 100.0),
-            bg_blur_centi: if params.custom {
-                quantize_i32(wallpaper.bg_blur, 100.0)
-            } else {
-                0
-            },
-            dim: wallpaper.dim,
-            fill_dark: wallpaper.fill_dark,
-        }
-    }
-}
-
-fn quantize_i32(value: f32, factor: f32) -> i32 {
-    if value.is_finite() {
-        (value * factor)
-            .round()
-            .clamp(i32::MIN as f32 + 1.0, i32::MAX as f32 - 1.0) as i32
-    } else {
-        0
-    }
-}
-
-fn quantize_u32(value: f32, factor: f32) -> u32 {
-    if value.is_finite() {
-        (value * factor).round().clamp(0.0, u32::MAX as f32) as u32
-    } else {
-        0
-    }
-}
-
-/// LRU cache of baked glass textures, at most [`GLASS_CACHE_CAPACITY`] pairs.
-///
-/// Window-scoped: the `Arc<RenderImage>` values belong to the GPU surface that
-/// created them. Drop the cache or call [`GlassCache::clear`] when that window
-/// is destroyed or the GPU device is detached.
-#[derive(Clone)]
-pub struct GlassCache {
-    capacity: usize,
-    entries: VecDeque<(GlassKey, GlassTextures)>,
-}
-
-impl Default for GlassCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GlassCache {
-    /// A cache with the default capacity of [`GLASS_CACHE_CAPACITY`].
-    pub fn new() -> Self {
-        Self::with_capacity(GLASS_CACHE_CAPACITY)
-    }
-
-    /// A cache with `capacity` entries, clamped to `1..=8` (LRU is capped at 8).
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.clamp(1, GLASS_CACHE_CAPACITY),
-            entries: VecDeque::new(),
-        }
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    pub fn contains(&self, key: &GlassKey) -> bool {
-        self.entries.iter().any(|(cached, _)| cached == key)
-    }
-
-    /// Drop every baked texture (call on window/GPU teardown).
-    pub fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    /// Return the cached textures for this state or bake and insert them.
-    /// A hit refreshes the entry's LRU position.
-    pub fn get_or_bake(
-        &mut self,
-        source: &RgbaImage,
-        theme: &Theme,
-        width: u32,
-        height: u32,
-        scale: f32,
-        params: BackgroundParams,
-    ) -> GlassTextures {
-        let key = GlassKey::new(theme, width, height, scale, params);
-        if let Some(index) = self.entries.iter().position(|(cached, _)| *cached == key)
-            && let Some(entry) = self.entries.remove(index)
-        {
-            let textures = entry.1.clone();
-            self.entries.push_back(entry);
-            return textures;
-        }
-        let textures = bake(source, theme, width, height, scale, params);
-        self.put(key, textures.clone());
-        textures
-    }
-
-    fn put(&mut self, key: GlassKey, textures: GlassTextures) {
-        if let Some(index) = self.entries.iter().position(|(cached, _)| *cached == key) {
-            self.entries.remove(index);
-        }
-        if self.entries.len() >= self.capacity {
-            self.entries.pop_front();
-        }
-        self.entries.push_back((key, textures));
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -851,42 +628,6 @@ mod tests {
             ]);
         }
         image
-    }
-
-    /// Smooth field representative of wallpaper backdrops (no pathological
-    /// high-frequency content) for the timing test.
-    fn smooth(width: u32, height: u32) -> RgbaImage {
-        let mut image = RgbaImage::new(width, height);
-        for (x, y, pixel) in image.enumerate_pixels_mut() {
-            let fx = x as f32;
-            let fy = y as f32;
-            let dx = fx - width as f32 * 0.5;
-            let dy = fy - height as f32 * 0.3;
-            let value = 128.0
-                + 55.0 * (fx * 0.055).sin() * (fy * 0.041).cos()
-                + 45.0 * (-(dx * dx + dy * dy) / (width as f32 * width as f32 * 0.05)).exp();
-            let value = value.clamp(0.0, 255.0) as u8;
-            *pixel = Rgba([
-                value,
-                (value as u16 + 37).min(255) as u8,
-                value.saturating_sub(21),
-                255,
-            ]);
-        }
-        image
-    }
-
-    fn median(values: &mut [f64]) -> f64 {
-        if values.is_empty() {
-            return 0.0;
-        }
-        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let middle = values.len() / 2;
-        if values.len() % 2 == 1 {
-            values[middle]
-        } else {
-            (values[middle - 1] + values[middle]) / 2.0
-        }
     }
 
     #[test]
@@ -1166,163 +907,4 @@ mod tests {
         assert_ne!(textures.window_bg.id, textures.card_bg.id);
     }
 
-    fn cache_params(dim: u8) -> BackgroundParams {
-        BackgroundParams {
-            wallpaper: WallpaperParams {
-                dim,
-                ..WallpaperParams::default()
-            },
-            custom: false,
-        }
-    }
-
-    #[test]
-    fn cache_keys_quantize_editor_values() {
-        let theme = Theme::dark();
-        let params = cache_params(0);
-        let base = GlassKey::new(&theme, 8, 8, 1.0, params);
-        let same_scale = GlassKey::new(&theme, 8, 8, 1.0004, params);
-        assert_eq!(base, same_scale, "scale is quantized to 0.001");
-        let other_scale = GlassKey::new(&theme, 8, 8, 1.001, params);
-        assert_ne!(base, other_scale);
-
-        let ratio_a = GlassKey::new(
-            &theme,
-            8,
-            8,
-            1.0,
-            BackgroundParams {
-                wallpaper: WallpaperParams {
-                    ratio: 1.0,
-                    dx: 0.02,
-                    ..WallpaperParams::default()
-                },
-                custom: false,
-            },
-        );
-        let ratio_b = GlassKey::new(
-            &theme,
-            8,
-            8,
-            1.0,
-            BackgroundParams {
-                wallpaper: WallpaperParams {
-                    ratio: 1.001,
-                    dx: 0.0,
-                    ..WallpaperParams::default()
-                },
-                custom: false,
-            },
-        );
-        assert_ne!(base, ratio_a, "a 0.02 pan step must change the key");
-        assert_ne!(ratio_a, ratio_b);
-    }
-
-    #[test]
-    fn builtin_cache_key_ignores_the_blur_strength() {
-        let theme = Theme::dark();
-        let mut with_blur = BackgroundParams::builtin();
-        with_blur.wallpaper.bg_blur = 30.0;
-        let builtin = BackgroundParams::builtin();
-        assert_eq!(
-            GlassKey::new(&theme, 8, 8, 1.0, builtin),
-            GlassKey::new(&theme, 8, 8, 1.0, with_blur)
-        );
-
-        let mut custom_a = BackgroundParams::custom();
-        custom_a.wallpaper.bg_blur = 0.0;
-        let mut custom_b = BackgroundParams::custom();
-        custom_b.wallpaper.bg_blur = 30.0;
-        assert_ne!(
-            GlassKey::new(&theme, 8, 8, 1.0, custom_a),
-            GlassKey::new(&theme, 8, 8, 1.0, custom_b),
-            "a custom wallpaper keeps the blur in the key"
-        );
-    }
-
-    #[test]
-    fn cache_hit_reuses_the_same_textures() {
-        let source = solid(8, 8, [60, 90, 120, 255]);
-        let theme = Theme::dark();
-        let params = cache_params(3);
-        let mut cache = GlassCache::new();
-        let first = cache.get_or_bake(&source, &theme, 8, 8, 1.0, params);
-        let second = cache.get_or_bake(&source, &theme, 8, 8, 1.0, params);
-        assert_eq!(cache.len(), 1);
-        assert!(Arc::ptr_eq(&first.window_bg, &second.window_bg));
-        assert!(Arc::ptr_eq(&first.card_bg, &second.card_bg));
-    }
-
-    #[test]
-    fn cache_evicts_the_least_recently_used_entry() {
-        let source = solid(8, 8, [60, 90, 120, 255]);
-        let theme = Theme::dark();
-        let mut cache = GlassCache::new();
-        for dim in 0..=GLASS_CACHE_CAPACITY as u8 {
-            cache.get_or_bake(&source, &theme, 8, 8, 1.0, cache_params(dim));
-        }
-        assert_eq!(cache.len(), GLASS_CACHE_CAPACITY);
-        assert!(!cache.contains(&GlassKey::new(&theme, 8, 8, 1.0, cache_params(0))));
-        assert!(cache.contains(&GlassKey::new(
-            &theme,
-            8,
-            8,
-            1.0,
-            cache_params(GLASS_CACHE_CAPACITY as u8)
-        )));
-    }
-
-    #[test]
-    fn cache_hits_refresh_lru_position_and_clear_empties_it() {
-        let source = solid(4, 4, [60, 90, 120, 255]);
-        let theme = Theme::light();
-        let mut cache = GlassCache::with_capacity(2);
-        assert_eq!(cache.capacity(), 2);
-        let key_a = GlassKey::new(&theme, 4, 4, 1.0, cache_params(1));
-        let key_b = GlassKey::new(&theme, 4, 4, 1.0, cache_params(2));
-        let key_c = GlassKey::new(&theme, 4, 4, 1.0, cache_params(3));
-        cache.get_or_bake(&source, &theme, 4, 4, 1.0, cache_params(1));
-        cache.get_or_bake(&source, &theme, 4, 4, 1.0, cache_params(2));
-        // Touch A so B becomes the least recently used entry.
-        cache.get_or_bake(&source, &theme, 4, 4, 1.0, cache_params(1));
-        cache.get_or_bake(&source, &theme, 4, 4, 1.0, cache_params(3));
-        assert_eq!(cache.len(), 2);
-        assert!(cache.contains(&key_a));
-        assert!(!cache.contains(&key_b));
-        assert!(cache.contains(&key_c));
-
-        cache.clear();
-        assert_eq!(cache.len(), 0);
-        assert!(cache.is_empty());
-        cache.get_or_bake(&source, &theme, 4, 4, 1.0, cache_params(1));
-        assert_eq!(cache.len(), 1);
-    }
-
-    #[test]
-    fn timing_meets_the_main_window_budget() {
-        let source = smooth(1280, 720);
-        let theme = Theme::dark();
-        let runs = if cfg!(debug_assertions) { 2 } else { 5 };
-        let measure = |params| {
-            // Warm-up: rayon pool creation + first-touch allocations.
-            let _ = bake_timing_ms(&source, &theme, 832, 576, 1.0, params);
-            let mut samples: Vec<f64> = (0..runs)
-                .map(|_| bake_timing_ms(&source, &theme, 832, 576, 1.0, params).2)
-                .collect();
-            median(&mut samples)
-        };
-        let builtin = measure(BackgroundParams::default());
-        let custom = measure(BackgroundParams::custom());
-        println!("[glass] 832x576 builtin median={builtin:.2} ms custom median={custom:.2} ms");
-
-        if cfg!(debug_assertions) {
-            assert!(
-                builtin > 0.0 && custom > 0.0,
-                "debug timings must be measured"
-            );
-        } else {
-            assert!(builtin <= 60.0, "builtin median {builtin:.2} ms > 60 ms");
-            assert!(custom <= 60.0, "custom median {custom:.2} ms > 60 ms");
-        }
-    }
 }

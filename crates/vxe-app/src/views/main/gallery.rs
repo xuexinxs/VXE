@@ -96,6 +96,7 @@ pub(super) fn prebake_tiles(
 pub(super) struct Gallery {
     motion: Motion,
     ids: Vec<String>,
+    hover: Option<usize>,
     active: bool,
     timer: Option<Task<()>>,
     tiles: HashMap<usize, Rc<Vec<Layer>>>,
@@ -113,6 +114,7 @@ impl Default for Gallery {
         Self {
             motion: Motion::default(),
             ids: Vec::new(),
+            hover: None,
             active: false,
             timer: None,
             tiles: HashMap::new(),
@@ -234,6 +236,7 @@ impl Gallery {
             self.clear(window);
             card::clear_artwork();
         }
+        self.hover = None;
     }
     pub(super) fn step(&mut self, dir: i32) -> bool {
         if !self.active || self.ids.len() <= slots(self.ids.len()) {
@@ -275,6 +278,7 @@ impl Gallery {
             self.motion.pos = ids.iter().position(|id| Some(id) == old).unwrap_or(0) as f32;
             self.timer = None;
             self.ids = ids;
+            self.hover = None;
             self.clear(window);
         }
         self.active = true;
@@ -331,10 +335,6 @@ impl Gallery {
             self.motion.settle(n);
         }
         self.motion.tick(n, now);
-        // Picture-less cards ripple continuously (same clock as the photo orb).
-        if !reduced && self.readings.iter().any(|r| r.source.is_none()) {
-            window.request_animation_frame();
-        }
         if self.motion.moving() {
             window.request_animation_frame();
         }
@@ -407,11 +407,12 @@ impl Gallery {
                 )
                 .size_full(),
             );
-        // Expanding rings around the orb, rotated with the card (photo-card clock).
+        // Static rest frame of the ripple rings, rotated with the card. Live
+        // rings forced a full gallery repaint every frame while idle.
         if let Some((image, design_w)) = ripple
             && !self.reduced
         {
-            for ring in vxe_ui::motion::photo_card_rings(vxe_ui::motion::orb_clock_ms()) {
+            for ring in vxe_ui::motion::photo_card_rings(0.0) {
                 if ring.opacity <= 0.0 {
                     continue;
                 }
@@ -488,6 +489,7 @@ impl Gallery {
             drop_layers(layers, window);
             false
         });
+        let origin = Rc::new(Cell::new(gpui::Point::<gpui::Pixels>::default()));
         let mut deck = div()
             .id("arc-deck")
             .relative()
@@ -503,65 +505,104 @@ impl Gallery {
                 TextSpec::new(FONT_BODY, 18., FontWeight::NORMAL).scaled(m),
                 tokens.ink2().into(),
             ));
-        } else if n > slots(n) {
-            let origin = Rc::new(Cell::new(gpui::Point::<gpui::Pixels>::default()));
-            let location = origin.clone();
-            let drag_view = view.clone();
-            let press_view = view.clone();
-            deck = deck
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |e, _, cx| {
-                    let point = e.position - origin.get();
-                    let x = f32::from(point.x) / m.zoom - 408.;
-                    let y = f32::from(point.y) / m.zoom;
-                    let hit = poses
-                        .iter()
-                        .rev()
-                        .find(|pose| pose.contains(x, y))
-                        .map(|p| p.index);
-                    press_view.update(cx, |v, cx| {
-                        v.gallery
-                            .motion
-                            .press(f32::from(e.position.x) / m.zoom, hit);
-                        v.gallery.timer = None;
-                        cx.notify();
-                    });
-                })
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            location.set(bounds.origin);
-                            let moved = drag_view.clone();
-                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                                if phase.bubble() && moved.read(cx).gallery.motion.dragging() {
-                                    moved.update(cx, |v, cx| {
-                                        if e.pressed_button == Some(MouseButton::Left) {
-                                            v.gallery.motion.drag(f32::from(e.position.x) / m.zoom);
-                                        } else {
-                                            v.gallery.motion.release(n, now_ms());
-                                        }
-                                        cx.notify();
-                                    });
-                                }
-                            });
-                            window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                                if phase.bubble()
-                                    && e.button == MouseButton::Left
-                                    && drag_view.read(cx).gallery.motion.dragging()
-                                {
-                                    drag_view.update(cx, |v, cx| {
-                                        v.gallery.motion.release(n, now_ms());
-                                        cx.notify();
-                                    });
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
         }
+        let interactive = n > slots(n);
+        if interactive {
+            let press_view = view.clone();
+            let press_origin = origin.clone();
+            let press_poses = poses.clone();
+            deck = deck.cursor_pointer().on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                let point = e.position - press_origin.get();
+                let x = f32::from(point.x) / m.zoom - 408.;
+                let y = f32::from(point.y) / m.zoom;
+                let hit = press_poses
+                    .iter()
+                    .rev()
+                    .find(|pose| pose.contains(x, y))
+                    .map(|pose| pose.index);
+                press_view.update(cx, |v, cx| {
+                    v.gallery
+                        .motion
+                        .press(f32::from(e.position.x) / m.zoom, hit);
+                    v.gallery.timer = None;
+                    cx.notify();
+                });
+            });
+        }
+        let location = origin.clone();
+        let move_view = view.clone();
+        let move_poses = poses.clone();
+        deck = deck.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    location.set(bounds.origin);
+                    let moved = move_view.clone();
+                    let hovered = move_view.clone();
+                    let hover_origin = origin.clone();
+                    let hover_poses = move_poses.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if !phase.bubble() {
+                            return;
+                        }
+                        if interactive && moved.read(cx).gallery.motion.dragging() {
+                            moved.update(cx, |v, cx| {
+                                if e.pressed_button == Some(MouseButton::Left) {
+                                    v.gallery.motion.drag(f32::from(e.position.x) / m.zoom);
+                                } else {
+                                    v.gallery.motion.release(n, now_ms());
+                                }
+                                cx.notify();
+                            });
+                            return;
+                        }
+                        let point = e.position - hover_origin.get();
+                        let x = f32::from(point.x) / m.zoom - 408.;
+                        let y = f32::from(point.y) / m.zoom;
+                        let hit = hover_poses
+                            .iter()
+                            .rev()
+                            .find(|pose| pose.contains(x, y))
+                            .map(|pose| pose.index);
+                        hovered.update(cx, |v, cx| {
+                            if v.gallery.hover != hit {
+                                v.gallery.hover = hit;
+                                cx.notify();
+                            }
+                        });
+                    });
+                    let released = move_view.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if interactive
+                            && phase.bubble()
+                            && e.button == MouseButton::Left
+                            && released.read(cx).gallery.motion.dragging()
+                        {
+                            released.update(cx, |v, cx| {
+                                v.gallery.motion.release(n, now_ms());
+                                cx.notify();
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+        let hover_tip = self.hover.and_then(|index| {
+            let status = visible.get(index)?;
+            let fields = card_display(status, snap.good, snap.warn);
+            let name = snap
+                .photo_cards
+                .as_ref()
+                .and_then(|cards| cards.get(&status.id))
+                .filter(|appearance| !appearance.preview)
+                .map_or(fields.model.as_str(), |appearance| {
+                    appearance.draft.name.as_str()
+                });
+            let pose = poses.iter().find(|pose| pose.index == index)?;
+            (!name.trim().is_empty()).then(|| (name.to_owned(), *pose))
+        });
         let mut gallery = div()
             .id("arc-gallery")
             .relative()
@@ -576,6 +617,33 @@ impl Gallery {
                 tokens,
                 self.motion.pos,
             ));
+        if let Some((name, pose)) = &hover_tip {
+            let center = 408.0 + pose.x;
+            let top = (pose.y - 243.0 * pose.scale * 0.5 - 14.0).max(2.0);
+            let width = (name.chars().count() as f32 * 7.2 + 22.0).clamp(48.0, 780.0);
+            let left = (center - width / 2.0).clamp(4.0, 816.0 - width - 4.0).max(4.0);
+            let tip_bg: Hsla = tokens.color("menu-solid").into();
+            let tip_line: Hsla = tokens.color("card-line-hover").into();
+            let tip_ink: Hsla = tokens.ink().into();
+            gallery = gallery.child(
+                div()
+                    .id("arc-name-tip")
+                    .absolute()
+                    .left(p(left))
+                    .top(p(top))
+                    .px(p(9.))
+                    .py(p(5.))
+                    .rounded(p(8.))
+                    .border_1()
+                    .border_color(tip_line)
+                    .bg(tip_bg)
+                    .child(text_el(
+                        name.clone(),
+                        TextSpec::new(FONT_BODY, 12.0, FontWeight::NORMAL).scaled(m),
+                        tip_ink,
+                    )),
+            );
+        }
         if n > slots(n) {
             let notice = self.notice_dir(now_ms());
             for side in [-1, 1] {

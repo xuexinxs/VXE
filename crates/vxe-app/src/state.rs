@@ -51,15 +51,25 @@ use crate::services::diagnose::{
     StageStatus,
 };
 
+/// 诊断界面所属窗口：主窗设备卡片 / 添加设备窗的「测试反馈」。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagOrigin {
+    Main,
+    Add,
+}
+
 pub struct DiagPopover {
-    pub device_id: String,
     pub target: DiagTargetView,
-    /// 点击位置（逻辑窗口像素，相对主窗左上角）。
+    /// 点击位置（逻辑窗口像素，相对所属窗口左上角）；添加窗居中显示时忽略。
     pub anchor: (f32, f32),
+    pub origin: DiagOrigin,
+    pub spec: DeviceSpec,
 }
 
 pub struct DiagSession {
     pub target: DiagTargetView,
+    pub origin: DiagOrigin,
+    pub modal_scroll: gpui::ScrollHandle,
     pub mode: DiagMode,
     pub limit_ms: u64,
     pub started: Instant,
@@ -666,13 +676,35 @@ impl AppState {
             .statuses
             .iter()
             .find(|status| status.id == device_id)
-            .map(|status| status.label.clone())
+            .map(|status| vxe_core::ui_logic::display_label(&status.label))
             .filter(|label| !label.trim().is_empty())
             .unwrap_or_else(|| spec.label.clone());
         self.diag.popover = Some(DiagPopover {
-            device_id: device_id.to_string(),
             target: diagnose::describe_target(&spec, &label),
             anchor,
+            origin: DiagOrigin::Main,
+            spec,
+        });
+        self.diag.actual_model.clear();
+        true
+    }
+
+    /// 添加设备窗口的「测试反馈」：目标是尚未入库的扫描设备 + 当前表单值。
+    pub fn open_add_diag_popover(
+        &mut self,
+        spec: DeviceSpec,
+        label: &str,
+        model_label: &str,
+        anchor: (f32, f32),
+    ) -> bool {
+        if self.diag.session.is_some() {
+            return false;
+        }
+        self.diag.popover = Some(DiagPopover {
+            target: diagnose::describe_add_target(&spec, label, model_label),
+            anchor,
+            origin: DiagOrigin::Add,
+            spec,
         });
         self.diag.actual_model.clear();
         true
@@ -700,16 +732,13 @@ impl AppState {
         let Some(popover) = self.diag.popover.take() else {
             return false;
         };
-        let Some(device) = self
-            .devices
-            .iter()
-            .find(|value| value.get("id").and_then(Value::as_str) == Some(popover.device_id.as_str()))
-            .cloned()
-        else {
-            return false;
-        };
-        let spec = DeviceSpec::from_json(&device);
-        let label = popover.target.name.clone();
+        let DiagPopover {
+            target,
+            origin,
+            spec,
+            ..
+        } = popover;
+        let label = target.name.clone();
         let started = Instant::now();
         let limit_ms = mode.limit_ms();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -725,7 +754,6 @@ impl AppState {
             marks: Arc::clone(&marks),
             tx,
         };
-        let target = popover.target.clone();
         let spawned = std::thread::Builder::new()
             .name("vxe-diag".to_owned())
             .spawn(move || {
@@ -734,6 +762,8 @@ impl AppState {
         let spawn_error = spawned.err().map(|error| format!("诊断线程不可用：{error}"));
         let mut session = DiagSession {
             target,
+            origin,
+            modal_scroll: gpui::ScrollHandle::new(),
             mode,
             limit_ms,
             started,
@@ -857,6 +887,7 @@ impl AppState {
                         session.finished = Some(result);
                         session.stage_follow = true;
                         session.stage_scroll.offset = 0.0;
+                        session.modal_scroll.scroll_to_bottom();
                         changed = true;
                     }
                     Err(TryRecvError::Empty) => break,
@@ -1433,7 +1464,7 @@ impl AppState {
         if payloads.is_empty() {
             return false;
         }
-        let mode = AlertMode::parse(self.store.alert_mode());
+        let mode = AlertMode::from_store(&self.store);
         let blink = (
             self.store.tray_blink_seconds() as u32,
             IconStyle::parse(self.store.tray_icon_style()),
@@ -1578,7 +1609,7 @@ fn reconcile_statuses(
             }
             status.vid = spec.vid.clone();
             status.pid = spec.pid.clone();
-            status.link = spec.link.clone();
+            // 连接方式由刷新线程按实际插线/无线状态实时给出，这里不能用配置默认值覆盖。
             status.profile = spec.profile.clone();
             status.color = spec.color.clone();
             status.colors = spec.colors.clone();
@@ -2588,9 +2619,10 @@ mod tests {
         let mut app = state_at(&path);
         assert!(app.open_diag_popover("d1", (10.0, 20.0)));
         let popover = app.diag.popover.as_ref().expect("popover");
-        assert_eq!(popover.device_id, "d1");
+        assert_eq!(popover.origin, DiagOrigin::Main);
         assert_eq!(popover.target.name, "测试设备");
         assert_eq!(popover.target.profile, "vxe-v3-nk");
+        assert_eq!(popover.target.identity_label, "实例");
         assert!(popover.target.identity.contains("****"));
         assert!(app.set_diag_actual_model("A7 V2"));
         assert_eq!(app.diag.actual_model, "A7 V2");
@@ -2603,6 +2635,35 @@ mod tests {
         assert!(app.close_diag_popover());
         assert!(!app.set_diag_actual_model("Y"));
         assert!(!app.open_diag_popover("missing", (0.0, 0.0)));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn add_diag_popover_uses_form_target_and_model_label() {
+        let path = temp_config("diag-add-popover");
+        std::fs::write(&path, json!({ "devices": [] }).to_string()).unwrap();
+        let mut app = state_at(&path);
+        let spec = DeviceSpec::from_json(&json!({
+            "id": "scan-1",
+            "label": "威界 VXE R1 鼠标",
+            "vid": "373B",
+            "pid": "10C9",
+            "profile": "vxe-v3-nk",
+            "link": "2.4G",
+            "model": "vxe-r1",
+            "instance": "8&25b48033"
+        }));
+        assert!(app.open_add_diag_popover(
+            spec,
+            "威界 VXE R1 鼠标",
+            "威界 VXE R1 鼠标",
+            (0.0, 0.0)
+        ));
+        let popover = app.diag.popover.as_ref().expect("popover");
+        assert_eq!(popover.origin, DiagOrigin::Add);
+        assert_eq!(popover.target.identity_label, "型号");
+        assert_eq!(popover.target.identity, "威界 VXE R1 鼠标");
+        assert_eq!(popover.target.profile, "vxe-v3-nk");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

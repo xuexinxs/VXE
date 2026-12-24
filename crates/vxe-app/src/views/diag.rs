@@ -9,15 +9,16 @@ use gpui::{
     MouseButton, Rgba, SharedString, Window, div, px, svg,
 };
 use vxe_ui::Theme;
-use vxe_ui::metrics::Metrics;
+use vxe_ui::metrics::{Metrics, main_outer_size};
 use vxe_ui::primitives::{
-    PressExt, ScrollViewState, TextField, scroll_delta_px, scroll_view,
+    ControlStyle, PillButtonVariant, PressExt, ScrollViewState, TextField, icon_button,
+    scroll_delta_px, scroll_view,
 };
 use vxe_ui::text::{FONT_BODY, FONT_MONO};
 use vxe_ui::tokens::Tokens;
 
 use crate::services::diagnose::{DiagMode, DiagResult, FEEDBACK_URL, StageStatus};
-use crate::state::{AppState, DiagPopover, DiagSession};
+use crate::state::{AppState, DiagOrigin, DiagPopover, DiagSession};
 
 pub(crate) const DIAG_ICON_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.2-5 4.2 10 2.2-5H21"/></svg>"#;
 
@@ -68,6 +69,27 @@ fn text_block(
         .font_family(FONT_BODY)
         .text_size(px(size))
         .line_height(px((size * 1.45).max(1.0)))
+        .font_weight(weight)
+        .text_color(color)
+        .child(text.into())
+}
+
+/// Same metrics as [`text`] but allowed to wrap inside a constrained width.
+fn text_wrap(
+    text: impl Into<SharedString>,
+    size_design: f32,
+    weight: FontWeight,
+    color: Hsla,
+    metrics: Metrics,
+) -> Div {
+    let size = metrics.font(size_design);
+    div()
+        .flex_none()
+        .min_w(px(0.0))
+        .whitespace_normal()
+        .font_family(FONT_BODY)
+        .text_size(px(size))
+        .line_height(px((size * 1.28).max(1.0)))
         .font_weight(weight)
         .text_color(color)
         .child(text.into())
@@ -213,6 +235,7 @@ fn action_button(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_layers(
     state: &Entity<AppState>,
     field: &Entity<TextField>,
@@ -221,8 +244,11 @@ pub(crate) fn render_layers(
     tokens: &'static Tokens,
     metrics: Metrics,
     window_size: (f32, f32),
+    origin: DiagOrigin,
 ) -> Option<AnyElement> {
-    if let Some(session) = app.diag.session.as_ref() {
+    if let Some(session) = app.diag.session.as_ref()
+        && session.origin == origin
+    {
         return Some(render_session(
             state,
             session,
@@ -230,11 +256,13 @@ pub(crate) fn render_layers(
             tokens,
             metrics,
             window_size,
+            app.ui_scale(),
         ));
     }
     app.diag
         .popover
         .as_ref()
+        .filter(|popover| popover.origin == origin)
         .map(|popover| render_popover(state, popover, field, tokens, metrics, window_size))
 }
 
@@ -265,18 +293,27 @@ fn render_popover(
     });
 
     // 模式选择层整体放大到原尺寸的 1.5 倍以上（334 → 510 设计像素）。
-    let width = metrics.s(510.0).min((window_size.0 - 16.0).max(300.0));
-    let panel_h = metrics.s(440.0);
-    let mut left = popover.anchor.0 - width * 0.5;
-    left = left.max(8.0).min((window_size.0 - width - 8.0).max(8.0));
-    let mut top = popover.anchor.1 + 10.0;
-    if top + panel_h > window_size.1 - 8.0 {
-        top = (popover.anchor.1 - panel_h - 10.0).max(8.0);
-    }
+    // 添加设备窗更窄：左右各留 16，水平居中，垂直按面板高度居中。
+    let (width, left, top) = if popover.origin == DiagOrigin::Add {
+        let width = metrics.s(510.0).min((window_size.0 - 32.0).max(300.0));
+        let left = ((window_size.0 - width) * 0.5).max(8.0);
+        let top = ((window_size.1 - metrics.s(360.0)) * 0.5).max(8.0);
+        (width, left, top)
+    } else {
+        let width = metrics.s(510.0).min((window_size.0 - 16.0).max(300.0));
+        let panel_h = metrics.s(440.0);
+        let mut left = popover.anchor.0 - width * 0.5;
+        left = left.max(8.0).min((window_size.0 - width - 8.0).max(8.0));
+        let mut top = popover.anchor.1 + 10.0;
+        if top + panel_h > window_size.1 - 8.0 {
+            top = (popover.anchor.1 - panel_h - 10.0).max(8.0);
+        }
+        (width, left, top)
+    };
 
     let target = &popover.target;
     let device_summary = format!(
-        "{} · {}{}\n匹配协议 {} · 实例 {}",
+        "{} · {}{}\n匹配协议 {} · {} {}",
         target.name,
         if target.vid.is_empty() {
             "—".to_string()
@@ -289,12 +326,14 @@ fn render_popover(
             format!(" · {}", target.link)
         },
         target.profile,
+        target.identity_label,
         target.identity,
     );
 
     let backdrop_state = state.clone();
     let normal_state = state.clone();
     let full_state = state.clone();
+    let close_state = state.clone();
 
     let normal_button = div()
         .id("diag-mode-normal")
@@ -363,6 +402,34 @@ fn render_popover(
         ))
         .press_feedback();
 
+    let close_button = div()
+        .id("diag-popover-close")
+        .absolute()
+        .top(px(metrics.s(10.0)))
+        .right(px(metrics.s(10.0)))
+        .size(px(metrics.s(28.0)))
+        .rounded(px(metrics.s(8.0)))
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(tokens.color("card-hi")))
+        .on_click(move |_, _, cx| {
+            let state = close_state.clone();
+            state.update(cx, |app, cx| {
+                if app.close_diag_popover() {
+                    cx.notify();
+                }
+            });
+        })
+        .child(vxe_ui::icons::line_icon(
+            vxe_ui::icons::LineIconName::Close,
+            metrics.s(14.0),
+            ink2,
+        ))
+        .press_feedback();
+
     let panel = div()
         .id("diag-mode-popover")
         .absolute()
@@ -381,6 +448,7 @@ fn render_popover(
                 .blur_radius(px(metrics.s(40.0))),
         ])
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(close_button)
         .child(
             div()
                 .flex()
@@ -492,6 +560,9 @@ fn char_units(ch: char) -> f32 {
     if ch.is_ascii() { 0.56 } else { 1.0 }
 }
 
+/// Row `border_1()` takes 1 unscaled px per edge (top+bottom / left+right).
+const STAGE_ROW_BORDER: f32 = 2.0;
+
 /// Estimated stage record height in logical px (matches the rendered row metrics).
 fn estimate_stage_height(stages: &[crate::services::diagnose::DiagStage], text_width: f32, metrics: Metrics) -> f32 {
     if stages.is_empty() {
@@ -501,7 +572,7 @@ fn estimate_stage_height(stages: &[crate::services::diagnose::DiagStage], text_w
     let detail_font = metrics.font(13.5);
     let title_line = (title_font * 1.28).max(1.0);
     let detail_line = (detail_font * 1.45).max(1.0);
-    let row_chrome = metrics.s(8.0) * 2.0;
+    let row_chrome = metrics.s(8.0) * 2.0 + STAGE_ROW_BORDER;
     let width = text_width.max(1.0);
     let mut total = 0.0;
     for (index, stage) in stages.iter().enumerate() {
@@ -522,6 +593,19 @@ fn estimate_stage_height(stages: &[crate::services::diagnose::DiagStage], text_w
     total
 }
 
+/// Test modal size for a host window: 800-design width cap, never wider than the
+/// host window minus 12 px; taller content scrolls inside the modal.
+fn test_modal_size(window_size: (f32, f32), metrics: Metrics) -> (f32, f32) {
+    let width = metrics.s(800.0).min((window_size.0 - 24.0).max(240.0));
+    let max_h = (window_size.1 - metrics.s(24.0)).max(metrics.s(120.0));
+    (width, max_h)
+}
+
+/// Device-page 「测试反馈」 window size: Add-flow reuses these exact dimensions.
+pub(crate) fn device_page_test_modal_size(ui_scale: f32) -> (f32, f32) {
+    test_modal_size(main_outer_size(ui_scale), Metrics::main(ui_scale))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_session(
     state: &Entity<AppState>,
@@ -530,7 +614,14 @@ fn render_session(
     tokens: &'static Tokens,
     metrics: Metrics,
     window_size: (f32, f32),
+    ui_scale: f32,
 ) -> AnyElement {
+    // 添加窗的测试窗口与设备页完全一致：尺寸与排版都复用主窗 metrics（zoom 0.8×ui_scale）。
+    let metrics = if session.origin == DiagOrigin::Add {
+        Metrics::main(ui_scale)
+    } else {
+        metrics
+    };
     let ink: Hsla = tokens.ink().into();
     let ink2: Hsla = tokens.color("ink-2").into();
     let accent: Hsla = tokens.color("accent").into();
@@ -556,7 +647,11 @@ fn render_session(
     let limit_ms = session.limit_ms.max(1);
     let progress = (elapsed_ms as f32 / limit_ms as f32).clamp(0.0, 1.0);
 
-    let modal_width = metrics.s(800.0).min((window_size.0 - 24.0).max(320.0));
+    let (modal_width, modal_max_h) = if session.origin == DiagOrigin::Add {
+        device_page_test_modal_size(ui_scale)
+    } else {
+        test_modal_size(window_size, metrics)
+    };
     let pad_x = metrics.s(24.0);
     let inner_width = (modal_width - pad_x * 2.0).max(120.0);
     let fill_width = (inner_width * progress).max(0.0);
@@ -609,6 +704,58 @@ fn render_session(
         ),
         None => chip("正在匹配当前枚举…", ink2, card_line, card_soft, metrics),
     };
+    let target_icon = div()
+        .flex_none()
+        .size(px(metrics.s(40.0)))
+        .rounded(px(metrics.s(11.0)))
+        .border_1()
+        .border_color(card_line)
+        .bg(accent.opacity(0.12))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(diag_icon(metrics.s(21.0), accent));
+    let target_info = div()
+        .flex_1()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .child(text_wrap(
+            target.name.clone(),
+            16.5,
+            FontWeight::SEMIBOLD,
+            ink,
+            metrics,
+        ))
+        .child(div().mt(px(metrics.s(2.0))).child(text_block(
+            format!(
+                "{} · {}{} · {} {}",
+                if target.vid.is_empty() {
+                    "—".to_string()
+                } else {
+                    format!("{}:{}", target.vid, target.pid)
+                },
+                target.profile,
+                if target.link.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {}", target.link)
+                },
+                target.identity_label,
+                target.identity,
+            ),
+            13.5,
+            FontWeight::NORMAL,
+            ink2,
+            metrics,
+        )));
+    let current_chip = chip(
+        "仅当前设备",
+        accent,
+        accent.opacity(0.4),
+        accent_soft,
+        metrics,
+    );
     let target_strip = div()
         .mx(px(pad_x))
         .mt(px(metrics.s(4.0)))
@@ -621,48 +768,8 @@ fn render_session(
         .flex()
         .items_center()
         .gap(px(metrics.s(12.0)))
-        .child(
-            div()
-                .flex_none()
-                .size(px(metrics.s(40.0)))
-                .rounded(px(metrics.s(11.0)))
-                .border_1()
-                .border_color(card_line)
-                .bg(accent.opacity(0.12))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(diag_icon(metrics.s(21.0), accent)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .child(text(target.name.clone(), 16.5, FontWeight::SEMIBOLD, ink, metrics))
-                .child(div().mt(px(metrics.s(2.0))).child(text_block(
-                    format!(
-                        "{} · {}{} · 实例 {}",
-                        if target.vid.is_empty() {
-                            "—".to_string()
-                        } else {
-                            format!("{}:{}", target.vid, target.pid)
-                        },
-                        target.profile,
-                        if target.link.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" · {}", target.link)
-                        },
-                        target.identity,
-                    ),
-                    13.5,
-                    FontWeight::NORMAL,
-                    ink2,
-                    metrics,
-                ))),
-        )
+        .child(target_icon)
+        .child(target_info)
         .child(
             div()
                 .flex_none()
@@ -670,13 +777,7 @@ fn render_session(
                 .flex_col()
                 .items_end()
                 .gap(px(metrics.s(5.0)))
-                .child(chip(
-                    "仅当前设备",
-                    accent,
-                    accent.opacity(0.4),
-                    accent_soft,
-                    metrics,
-                ))
+                .child(current_chip)
                 .child(online_chip),
         );
 
@@ -707,6 +808,7 @@ fn render_session(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(metrics.s(10.0)))
@@ -800,6 +902,7 @@ fn render_session(
     let stage_viewport = metrics.s(stage_h);
     let stage_text_w = (inner_width
         - metrics.s(10.0) * 2.0
+        - STAGE_ROW_BORDER
         - metrics.s(22.0)
         - metrics.s(10.0))
     .max(metrics.s(120.0));
@@ -926,7 +1029,9 @@ fn render_session(
         .child(scroll);
 
     // Inline result block.
-    let inline_result = finished.map(|result| render_inline_result(state, result, tokens, metrics, pad_x));
+    let inline_result = finished.map(|result| {
+        render_inline_result(state, result, tokens, metrics, pad_x, inner_width)
+    });
 
     // Footer.
     let speed_note = if finished.is_some() {
@@ -976,8 +1081,6 @@ fn render_session(
             div()
                 .flex_1()
                 .min_w(px(0.0))
-                .flex()
-                .when(!running, |el| el.justify_center())
                 .child(if running {
                     footer_note
                 } else {
@@ -986,29 +1089,78 @@ fn render_session(
         )
         .when(running, |el| el.child(cancel_button));
 
-    let mut modal = div()
+    // Scrollable body: `flex_none` keeps the natural content height so the
+    // modal's `max_h` scrolls instead of compressing/clipping children.
+    let mut content = div()
+        .w_full()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(target_strip);
+    if let Some(banner) = wake_banner {
+        content = content.child(banner);
+    }
+    content = content.child(progress_row).child(stage_list);
+    if let Some(result) = inline_result {
+        content = content.child(result);
+    }
+    content = content.child(footer);
+
+    let modal = div()
         .id("diag-test-modal")
         .w(px(modal_width))
+        .max_h(px(modal_max_h))
+        .overflow_hidden()
+        .overflow_y_scroll()
+        .track_scroll(&session.modal_scroll)
         .rounded(px(metrics.s(16.0)))
         .border_1()
         .border_color(card_line)
         .bg(panel_bg)
-        .shadow(vec![
-            BoxShadow::new(px(0.0), px(metrics.s(18.0)), shadow_color)
-                .blur_radius(px(metrics.s(52.0))),
-        ])
+        // 添加窗里测试窗口独占窗口，矩形窗口会把阴影裁出直角，故只在设备页画阴影。
+        .when(session.origin != DiagOrigin::Add, |el| {
+            el.shadow(vec![
+                BoxShadow::new(px(0.0), px(metrics.s(18.0)), shadow_color)
+                    .blur_radius(px(metrics.s(52.0))),
+            ])
+        })
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(header)
-        .child(target_strip);
-    if let Some(banner) = wake_banner {
-        modal = modal.child(banner);
-    }
-    modal = modal.child(progress_row).child(stage_list);
-    if let Some(result) = inline_result {
-        modal = modal.child(result);
-    }
-    modal = modal.child(footer);
+        .child(content);
+
+    // 完成窗口右上角关闭按钮：复用添加窗/设备库的 Ghost 图标关闭按钮，
+    // 固定在弹窗右上角，不随测试内容滚动。
+    let close_state = state.clone();
+    let close_button = icon_button(
+        "diag-test-close",
+        vxe_ui::icons::LineIconName::Close,
+        31,
+        PillButtonVariant::Ghost,
+        false,
+        move |_, _, cx| {
+            let state = close_state.clone();
+            state.update(cx, |app, cx| {
+                if app.close_diag_session() {
+                    cx.notify();
+                }
+            });
+        },
+        ControlStyle::new(*theme, metrics),
+    );
+    let modal = div()
+        .relative()
+        .child(modal)
+        .when(finished.is_some(), |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top(px(metrics.s(8.0)))
+                    .right(px(metrics.s(8.0)))
+                    .occlude()
+                    .child(close_button),
+            )
+        });
 
     // No dark backdrop under the test window.
     div()
@@ -1027,6 +1179,7 @@ fn render_inline_result(
     tokens: &'static Tokens,
     metrics: Metrics,
     pad_x: f32,
+    inner_width: f32,
 ) -> AnyElement {
     let ink: Hsla = tokens.ink().into();
     let ink2: Hsla = tokens.color("ink-2").into();
@@ -1038,6 +1191,10 @@ fn render_inline_result(
     let red: Hsla = tokens.color("red-text").into();
     let danger_line: Hsla = tokens.color("danger-line").into();
     let danger_bg: Hsla = tokens.color("danger-bg").into();
+    // Card content width: modal inner minus modal/card borders and card padding.
+    let card_inner_w = (inner_width - 4.0 - metrics.s(14.0) * 2.0).max(metrics.s(80.0));
+    // Status icon (34) + row gap (12) leave this much width for header text.
+    let head_text_w = (card_inner_w - metrics.s(34.0) - metrics.s(12.0)).max(metrics.s(80.0));
     let close_state = state.clone();
     let close_button = action_button(
         "diag-inline-close",
@@ -1087,7 +1244,9 @@ fn render_inline_result(
                         div()
                             .flex()
                             .flex_col()
-                            .child(text(
+                            .min_w(px(0.0))
+                            .max_w(px(head_text_w))
+                            .child(text_wrap(
                                 "日志写入失败，无法生成反馈日志",
                                 17.0,
                                 FontWeight::SEMIBOLD,
@@ -1095,7 +1254,7 @@ fn render_inline_result(
                                 metrics,
                             ))
                             .child(div().mt(px(metrics.s(2.0))).child(text_block(
-                                error.clone(),
+                                breakable_path(error),
                                 13.8,
                                 FontWeight::NORMAL,
                                 ink2,
@@ -1136,10 +1295,11 @@ fn render_inline_result(
         "测试完成"
     };
     let icon = if cancelled { "!" } else { "✓" };
+    let breakable_log_name = breakable_path(&log_name);
     let title = if cancelled {
-        format!("部分日志已生成：{log_name}")
+        format!("部分日志已生成：{breakable_log_name}")
     } else {
-        format!("日志已生成：{log_name}")
+        format!("日志已生成：{breakable_log_name}")
     };
     let path = result
         .log_path
@@ -1231,8 +1391,10 @@ fn render_inline_result(
                     div()
                         .flex()
                         .flex_col()
+                        .min_w(px(0.0))
+                        .max_w(px(head_text_w))
                         .child(text(kicker, 13.0, FontWeight::SEMIBOLD, ink2, metrics))
-                        .child(text(title, 18.5, FontWeight::SEMIBOLD, ink, metrics)),
+                        .child(text_wrap(title, 18.5, FontWeight::SEMIBOLD, ink, metrics)),
                 ),
         )
         .child(location_row)
@@ -1298,4 +1460,46 @@ fn render_inline_result(
             ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::diagnose::DiagStage;
+
+    fn one_line_stage() -> DiagStage {
+        DiagStage {
+            id: "s".to_string(),
+            status: StageStatus::Ok,
+            title: "标题".to_string(),
+            detail: "详情".to_string(),
+        }
+    }
+
+    #[test]
+    fn stage_estimate_counts_row_border_and_gap() {
+        let metrics = Metrics::main(1.0);
+        // zoom 0.8：上下内边距 6.4×2 + 边框 1×2 + 标题 16.0 + 间距 1.6 + 详情 15.95
+        let row = 14.8 + 16.0 + 1.6 + 15.95;
+        let one = estimate_stage_height(&[one_line_stage()], 560.0, metrics);
+        assert!((one - row).abs() < 0.01, "single row height = {one}");
+        let two = estimate_stage_height(&[one_line_stage(), one_line_stage()], 560.0, metrics);
+        assert!((two - (row * 2.0 + 5.6)).abs() < 0.01, "two rows height = {two}");
+    }
+
+    #[test]
+    fn modal_size_matches_device_page_on_add_and_main() {
+        // 添加窗测试窗口直接复用设备页尺寸：主窗 832×576 @ 0.8 → 640×556.8。
+        let (add_w, add_h) = device_page_test_modal_size(1.0);
+        assert!((add_w - 640.0).abs() < 0.01, "add modal width = {add_w}");
+        assert!((add_h - 556.8).abs() < 0.01, "add modal height = {add_h}");
+        let (wide_w, wide_h) = device_page_test_modal_size(1.25);
+        assert!((wide_w - 800.0).abs() < 0.01, "wide modal width = {wide_w}");
+        assert!((wide_h - 696.0).abs() < 0.01, "wide modal height = {wide_h}");
+        let add = Metrics::default();
+        assert_eq!(test_modal_size((320.0, 380.0), add), (296.0, 356.0));
+        // 主窗（zoom 0.8）：维持 800 设计宽上限（640 逻辑 px）。
+        let (main_w, _) = test_modal_size((832.0, 576.0), Metrics::main(1.0));
+        assert!((main_w - 640.0).abs() < 0.01, "main modal width = {main_w}");
+    }
 }

@@ -8,9 +8,8 @@
 //!   fill a local scan list and choices from one fresh protocol/model snapshot,
 //!   never the old demo lists;
 //! * 试读 runs [`discover::detect`] for the selected row + drafted protocol;
-//! * 自动探测 uses the batch's unknown vendor HID interfaces
-//!   and runs [`discover::probe_unknown`] for each one, appending the devices it
-//!   recognizes;
+//! * 测试反馈 opens the shared diagnostics popover/test window for the selected
+//!   row + drafted model/protocol (reusing [`crate::views::diag`]);
 //! * 保存 / 更新 dedupes against the configured devices by hardware identity,
 //!   writes through [`AppState::save_device`] (Store normalization), starts a
 //!   refresh and hides the window.
@@ -19,21 +18,20 @@
 //! channels polled by a 50 ms GPUI task, so the foreground thread never blocks.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
     AnyElement, BoxShadow, Context, Entity, FontWeight, Hsla, IntoElement, SharedString,
-    Subscription, Window, div, px, solid_background,
+    Subscription, TextAlign, Window, div, px, solid_background,
 };
 use serde_json::{Map, Value, json};
 use vxe_core::battery::DeviceSpec;
 use vxe_core::battery::models::ModelChoice;
 use vxe_core::battery::{BatteryState, DeviceStatus};
 use vxe_core::surface::SurfaceId;
+use vxe_core::ui_logic::display_label;
 use vxe_core::ui_logic::{COLOR_KEYS, ColorKey};
 use vxe_ui::Theme;
 use vxe_ui::Tokens;
@@ -45,11 +43,9 @@ use vxe_ui::primitives::{
     pill_button, scroll_delta_px, scroll_view, text_field,
 };
 use vxe_ui::text::{FONT_BODY, TextSpec};
-use vxe_win::discover::{
-    self, DetectResult, DiscoveredDevice, ProbeResult, ProfileChoice, ScanBatch as ScanOutcome,
-    UnknownHid,
-};
+use vxe_win::discover::{self, DetectResult, DiscoveredDevice, ScanBatch as ScanOutcome};
 
+use crate::fluid::Triggers;
 use crate::services::refresh;
 use crate::state::{AppAction, AppState};
 use crate::views::{AuxiliaryBackdrop, window_motion};
@@ -63,6 +59,8 @@ use crate::views::{AuxiliaryBackdrop, window_motion};
 pub const ADD_WIDTH: f32 = 459.0;
 /// Design height.
 pub const ADD_HEIGHT: f32 = 586.5;
+/// Header height (title row + gap + enlarged feedback subtitle; subtitle sits 6.4 px lower).
+const ADD_HEADER_HEIGHT: f32 = 74.9;
 /// Horizontal page padding.
 pub const ADD_PAD_X: f32 = 22.1;
 /// One device row.
@@ -73,21 +71,23 @@ pub const ADD_ROW_GAP: f32 = 5.1;
 pub const ADD_ROWS_PER_PAGE: usize = 4;
 /// Device list top offset.
 #[cfg(test)]
-pub const ADD_LIST_TOP: f32 = 91.8;
+pub const ADD_LIST_TOP: f32 = 107.2;
 /// Device list height: 4 × 45.9 + 3 × 5.1.
 pub const ADD_LIST_HEIGHT: f32 = 198.9;
-/// Footer row top offset.
-pub const ADD_FOOTER_TOP: f32 = 515.0;
+/// Footer row top offset (design-height bottom margin = [`ADD_PAD_X`]; header growth is taken from here).
+pub const ADD_FOOTER_TOP: f32 = 530.4;
 /// Footer control height.
 pub const ADD_FOOTER_HEIGHT: f32 = 34.0;
+/// Design-height footer bottom margin.
+const ADD_FOOTER_MB: f32 = ADD_HEIGHT - ADD_FOOTER_TOP - ADD_FOOTER_HEIGHT;
 /// Window corner radius.
 pub const ADD_RADIUS: f32 = 15.3;
 /// Popover anchor: selector card top minus the 5.1 px gap.
-const PICKER_BOTTOM: f32 = 316.0 - 5.1;
+const PICKER_BOTTOM: f32 = 344.6 - 5.1;
 /// Choice popover max height.
 const PICKER_HEIGHT: f32 = 219.3;
-/// Search row height.
-const PICKER_SEARCH_H: f32 = 32.3;
+/// Search row height (prominent search box).
+const PICKER_SEARCH_H: f32 = 44.0;
 /// One choice row height.
 const PICKER_ROW_H: f32 = 30.6;
 /// Visible choice rows (scroll viewport estimate).
@@ -113,9 +113,14 @@ impl AddMode {
         "添加设备"
     }
 
-    /// Header subtitle.
-    pub fn subtitle(self) -> &'static str {
-        "扫描本机 HID 与蓝牙设备，匹配电量协议（可手动试读）"
+    /// Header subtitle prefix (accent, followed by the highlighted 「测试反馈」).
+    pub fn subtitle_prefix(self) -> &'static str {
+        "如未识别设备，请查阅「设备列表」，再点击-"
+    }
+
+    /// Header subtitle highlighted action word.
+    pub fn subtitle_highlight(self) -> &'static str {
+        "测试反馈"
     }
 
     /// Footer primary action label.
@@ -135,29 +140,10 @@ impl AddMode {
     }
 }
 
-/// Which list a popover selector shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum PickerKind {
-    /// 电量协议 (`discover::profile_choices`).
-    Protocol,
-    /// 设备型号 (`discover::model_choices` / the row candidates).
-    Model,
-}
-
-impl PickerKind {
-    /// Label of the selector axis (`showModelPicker`).
-    pub fn selector_label(self) -> &'static str {
-        match self {
-            PickerKind::Protocol => "电量协议",
-            PickerKind::Model => "设备型号",
-        }
-    }
-}
-
 /// One normalized selector row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// Value written to `profile` / `model` (`""` = 不指定 / 自动).
+    /// Model id (`""` = 请选择型号).
     pub id: String,
     /// Visible label.
     pub label: String,
@@ -167,48 +153,16 @@ pub struct Choice {
     pub keywords: String,
 }
 
-/// Build protocol rows from the core catalog (the first entry is 不指定).
-pub fn protocol_choices(profiles: &[ProfileChoice]) -> Vec<Choice> {
-    if profiles.is_empty() {
-        return vec![Choice {
-            id: String::new(),
-            label: "不指定".to_owned(),
-            detail: "自动".to_owned(),
-            keywords: String::new(),
-        }];
-    }
-    let mut rows: Vec<Choice> = profiles
-        .iter()
-        .map(|choice| Choice {
-            id: choice.id.clone(),
-            label: choice.label.clone(),
-            detail: choice.vendor.clone(),
-            keywords: choice.keywords.clone(),
-        })
-        .collect();
-    if !rows.iter().any(|row| row.id.is_empty()) {
-        rows.insert(
-            0,
-            Choice {
-                id: String::new(),
-                label: "不指定".to_owned(),
-                detail: "自动".to_owned(),
-                keywords: String::new(),
-            },
-        );
-    }
-    rows
-}
-
-/// Build model rows for one scanned device from its candidates (or a catalog).
-pub fn model_choices(candidates: &[ModelChoice], model_id: &str, label: &str) -> Vec<Choice> {
+/// Build model rows: placeholder, the full model catalog, and a fallback row
+/// for a current model that is not in the catalog.
+pub fn model_choices(catalog: &[ModelChoice], model_id: &str, label: &str) -> Vec<Choice> {
     let mut rows = vec![Choice {
         id: String::new(),
         label: "请选择型号".to_owned(),
         detail: "型号".to_owned(),
         keywords: String::new(),
     }];
-    for choice in candidates {
+    for choice in catalog {
         rows.push(Choice {
             id: choice.id.clone(),
             label: choice.label.clone(),
@@ -232,30 +186,6 @@ pub fn model_choices(candidates: &[ModelChoice], model_id: &str, label: &str) ->
         );
     }
     rows
-}
-
-/// Index of `id` in `choices`, `None` when absent.
-#[cfg(test)]
-pub fn choice_index(choices: &[Choice], id: &str) -> Option<usize> {
-    choices.iter().position(|choice| choice.id == id)
-}
-
-/// Protocol a picked model implies (row candidates first, then the catalog).
-#[cfg(test)]
-pub fn model_profile_for(
-    candidates: &[ModelChoice],
-    catalog: &[ModelChoice],
-    id: &str,
-) -> Option<String> {
-    if id.is_empty() {
-        return None;
-    }
-    candidates
-        .iter()
-        .chain(catalog.iter())
-        .find(|model| model.id == id)
-        .map(|model| model.profile.clone())
-        .filter(|profile| !profile.is_empty())
 }
 
 /// Display label for the current selection.
@@ -303,21 +233,6 @@ pub fn choice_groups(choices: &[Choice], query: &str) -> Vec<ChoiceGroup> {
     }
     groups.sort_by_key(|group| group.vendor == "其他");
     groups
-}
-
-/// Strip a link suffix (`"示例键盘 (2.4G)"` → `"示例键盘"`).
-pub fn profile_model_name(label: &str) -> String {
-    let mut out = String::with_capacity(label.len());
-    let mut depth = 0usize;
-    for ch in label.chars() {
-        match ch {
-            '（' | '(' => depth += 1,
-            '）' | ')' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(ch),
-            _ => {}
-        }
-    }
-    out.trim().to_owned()
 }
 
 /// Old configs may store a neutral `VID:PID 2.4G 键盘` label as the name.
@@ -408,9 +323,34 @@ pub fn fresh_checked<'a>(
         .collect()
 }
 
-/// 共用 VID:PID 且候选协议不同时不自动套第一个候选，等用户点选型号。
-pub fn auto_model_choice(device: &DiscoveredDevice) -> Option<&ModelChoice> {
+/// 共用 VID:PID 且候选协议不同或跨品牌时需用户手选型号。
+fn needs_manual_model(device: &DiscoveredDevice) -> bool {
     if device.shared_conflict {
+        return true;
+    }
+    if device.model_candidates.len() <= 1 {
+        return false;
+    }
+    let mut vendors = device
+        .model_candidates
+        .iter()
+        .map(|choice| choice.vendor.trim());
+    let first = vendors.next().unwrap_or_default();
+    vendors.any(|vendor| vendor != first)
+}
+
+/// 跨品牌共用接收器时下拉默认项提示需要自选设备，其余保持「请选择型号」。
+fn model_placeholder(device: Option<&DiscoveredDevice>) -> &'static str {
+    if device.is_some_and(needs_manual_model) {
+        "该协议多设备共用，请自选设备"
+    } else {
+        "请选择型号"
+    }
+}
+
+/// 共用 VID:PID 且候选协议不同或跨品牌时不自动套第一个候选，等用户点选型号。
+pub fn auto_model_choice(device: &DiscoveredDevice) -> Option<&ModelChoice> {
+    if needs_manual_model(device) {
         None
     } else {
         device.model_candidates.first()
@@ -420,8 +360,8 @@ pub fn auto_model_choice(device: &DiscoveredDevice) -> Option<&ModelChoice> {
 /// Fresh checked devices that still need a model pick before batch saving.
 ///
 /// The highlighted row blocks while its form sits on the placeholder; other
-/// checked rows block only when their model candidates use different wire
-/// protocols and no pick was remembered.
+/// checked rows block when their model candidates need a manual pick
+/// (protocol conflict or cross-vendor) and no pick was remembered.
 pub fn unresolved_checked<'a>(
     scan: &'a [DiscoveredDevice],
     checked: &[String],
@@ -436,7 +376,7 @@ pub fn unresolved_checked<'a>(
             if Some(device.id.as_str()) == selected {
                 selected_needs_pick
             } else {
-                device.shared_conflict && !model_picks.contains_key(&device.id)
+                needs_manual_model(device) && !model_picks.contains_key(&device.id)
             }
         })
         .collect()
@@ -462,8 +402,6 @@ pub struct AddRow {
     pub id: String,
     /// Display label.
     pub label: String,
-    /// `VID:PID` line (or BT address).
-    pub ident: String,
     /// Link chip (`2.4G` / `蓝牙` / `HID`).
     pub link: String,
     /// Right-hand state (`92%` / `已添加` / `未添加`).
@@ -549,12 +487,7 @@ pub fn scan_rows(
                 label: if device.label.trim().is_empty() {
                     format!("{}:{}", device.vid, device.pid)
                 } else {
-                    device.label.clone()
-                },
-                ident: if device.bt_addr.is_empty() {
-                    format!("{}:{}", device.vid, device.pid)
-                } else {
-                    device.bt_addr.to_uppercase()
+                    display_label(&device.label)
                 },
                 link: if device.link.is_empty() {
                     "HID".to_owned()
@@ -600,22 +533,18 @@ pub fn configured_rows(devices: &[Value], statuses: &[DeviceStatus]) -> Vec<AddR
             let id = text("id");
             let status = statuses.iter().find(|status| status.id == id);
             let icon = known_icon(ui_device_icon(&text("icon")));
-            let vid = text("vid");
-            let pid = text("pid");
             AddRow {
                 label: {
-                    let label = text("label");
-                    if label.is_empty() { id.clone() } else { label }
-                },
-                ident: if vid.is_empty() || pid.is_empty() {
-                    let addr = text("bt_addr");
-                    if addr.is_empty() {
-                        id.clone()
+                    let live = status
+                        .map(|status| status.label.trim())
+                        .filter(|label| !label.is_empty());
+                    let raw = if let Some(label) = live {
+                        label.to_owned()
                     } else {
-                        addr.to_uppercase()
-                    }
-                } else {
-                    format!("{vid}:{pid}")
+                        let label = text("label");
+                        if label.is_empty() { id.clone() } else { label }
+                    };
+                    display_label(&raw)
                 },
                 link: {
                     let link = text("link");
@@ -689,6 +618,70 @@ pub fn same_hardware(existing: &Value, candidate: &DiscoveredDevice) -> bool {
     !id.is_empty() && (text("id") == id || text("key") == id)
 }
 
+/// 连接元数据：有线 VID/PID、名称匹配、无线接收器、蓝牙关键词。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ConnectionFields {
+    wired_vid: String,
+    wired_pid: String,
+    wired_match: String,
+    wireless_vid: String,
+    wireless_pid: String,
+    bt_match: String,
+}
+
+impl ConnectionFields {
+    fn from_device(device: &DiscoveredDevice) -> Self {
+        Self {
+            wired_vid: device.wired_vid.clone(),
+            wired_pid: device.wired_pid.clone(),
+            wired_match: device.wired_match.clone(),
+            wireless_vid: device.wireless_vid.clone(),
+            wireless_pid: device.wireless_pid.clone(),
+            bt_match: device.bt_match.clone(),
+        }
+    }
+
+    fn from_model_choice(choice: &ModelChoice) -> Self {
+        Self {
+            wired_vid: choice.wired_vid.clone(),
+            wired_pid: choice.wired_pid.clone(),
+            wired_match: choice.wired_match.clone(),
+            wireless_vid: choice.wireless_vid.clone(),
+            wireless_pid: choice.wireless_pid.clone(),
+            bt_match: choice.bt_match.clone(),
+        }
+    }
+
+    /// 编辑已有设备：配置里非空的连接字段优先，扫描空串不会把它清掉。
+    fn with_existing_preferred(mut self, existing: Option<&Value>) -> Self {
+        let Some(entry) = existing else {
+            return self;
+        };
+        let text = |key: &str| {
+            entry
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
+        for (slot, key) in [
+            (&mut self.wired_vid, "wired_vid"),
+            (&mut self.wired_pid, "wired_pid"),
+            (&mut self.wired_match, "wired_match"),
+            (&mut self.wireless_vid, "wireless_vid"),
+            (&mut self.wireless_pid, "wireless_pid"),
+            (&mut self.bt_match, "bt_match"),
+        ] {
+            let value = text(key);
+            if !value.is_empty() {
+                *slot = value;
+            }
+        }
+        self
+    }
+}
+
 /// Draft values written by the footer form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddForm {
@@ -704,6 +697,12 @@ pub struct AddForm {
     pub color: String,
     /// Device icon key.
     pub icon: String,
+    pub wired_vid: String,
+    pub wired_pid: String,
+    pub wired_match: String,
+    pub wireless_vid: String,
+    pub wireless_pid: String,
+    pub bt_match: String,
 }
 
 impl Default for AddForm {
@@ -715,6 +714,12 @@ impl Default for AddForm {
             link: String::new(),
             color: "blue".to_owned(),
             icon: "mouse".to_owned(),
+            wired_vid: String::new(),
+            wired_pid: String::new(),
+            wired_match: String::new(),
+            wireless_vid: String::new(),
+            wireless_pid: String::new(),
+            bt_match: String::new(),
         }
     }
 }
@@ -749,7 +754,12 @@ pub fn build_device_value(device: &DiscoveredDevice, form: &AddForm) -> Value {
         "label": label,
         "vid": device.vid.clone(),
         "pid": device.pid.clone(),
-        "wired_pid": device.wired_pid.clone(),
+        "wired_vid": form.wired_vid.clone(),
+        "wired_pid": form.wired_pid.clone(),
+        "wired_match": form.wired_match.clone(),
+        "wireless_vid": form.wireless_vid.clone(),
+        "wireless_pid": form.wireless_pid.clone(),
+        "bt_match": form.bt_match.clone(),
         "profile": form.protocol.clone(),
         "link": if form.link.trim().is_empty() {
             device.link.clone()
@@ -788,7 +798,12 @@ pub fn update_fields(device: &DiscoveredDevice, form: &AddForm) -> Map<String, V
                 form.link.clone()
             }),
         ),
-        ("wired_pid", Value::from(device.wired_pid.clone())),
+        ("wired_vid", Value::from(form.wired_vid.clone())),
+        ("wired_pid", Value::from(form.wired_pid.clone())),
+        ("wired_match", Value::from(form.wired_match.clone())),
+        ("wireless_vid", Value::from(form.wireless_vid.clone())),
+        ("wireless_pid", Value::from(form.wireless_pid.clone())),
+        ("bt_match", Value::from(form.bt_match.clone())),
     ] {
         fields.insert(key.to_owned(), value);
     }
@@ -806,44 +821,31 @@ fn now_ms() -> f64 {
 // View
 // ---------------------------------------------------------------------------
 
-/// 自动探测工作线程回传的事件：进度与单接口结果。
-enum ProbeEvent {
-    Progress {
-        index: usize,
-        done: usize,
-        total: usize,
-    },
-    Finished {
-        unknown: UnknownHid,
-        result: Result<ProbeResult, String>,
-    },
-}
-
 /// The add-device root view.
 pub struct AddView {
     state: Entity<AppState>,
     mode: AddMode,
     scanning: bool,
     detecting: bool,
-    probing_unknown: bool,
     /// A scan pass has completed (even with zero rows) → list shows scan results.
     scan_ready: bool,
     /// First scan finished: reset selection/check to none (no auto-check).
     auto_check_pending: bool,
     scan: Vec<DiscoveredDevice>,
-    unknowns: Vec<UnknownHid>,
-    profiles: Vec<ProfileChoice>,
+    /// Full model catalog from the last scan (`discover::ScanBatch::models`).
     models: Vec<ModelChoice>,
-    unknown_report: Option<String>,
     selected: Option<String>,
     /// Devices checked for batch add, in check order (`checkedIds`).
     checked: Vec<String>,
     /// Per-device picked model id (device id → model id), so a batch add keeps
     /// each device's own choice after the highlight moves on.
     model_picks: HashMap<String, String>,
-    protocol_editing: bool,
+    picker_open: bool,
+    picker_auto_scroll: bool,
+    picker_leading_pad: f32,
+    /// 最近一次居中时的 (dpi, 视口高) 位模式；窗口尺寸或 DPI 变化时重新居中。
+    picker_center_key: Option<(u32, u32)>,
     picker_search: String,
-    picker_expanded: Vec<String>,
     offset: usize,
     protocol: String,
     model: String,
@@ -851,26 +853,19 @@ pub struct AddView {
     color: ColorKey,
     icon: DeviceIconName,
     draft_name: String,
+    connection: ConnectionFields,
     probe: Option<(bool, String)>,
     status: Option<String>,
-    picker: Option<PickerKind>,
     picker_scroll: ScrollViewState,
-    /// Menu-toggle Lottie (hamburger ↔ X) for the protocol/model trigger.
+    /// Menu-toggle Lottie (hamburger ↔ X) for the model trigger.
     menu_play: vxe_ui::motion::LottiePlay,
     /// A 16 ms repaint loop is driving `menu_play`.
     menu_ticker: bool,
     scan_rx: Option<Receiver<ScanOutcome>>,
     detect_rx: Option<Receiver<DetectResult>>,
-    probe_rx: Option<Receiver<ProbeEvent>>,
-    /// 取消自动探测：置位后各接口线程不再派发新模板。
-    probe_cancel: Option<Arc<AtomicBool>>,
-    probe_workers: usize,
-    probe_finished: usize,
-    /// 每个未知接口的 (已完成组数, 总组数)。
-    probe_progress: Vec<Option<(usize, usize)>>,
-    probe_results: Vec<(UnknownHid, Result<ProbeResult, String>)>,
     name_field: Entity<TextField>,
     picker_search_field: Entity<TextField>,
+    diag_model_field: Entity<TextField>,
     backdrop: AuxiliaryBackdrop,
     resize_gate: crate::views::ResizeBakeGate,
     _state_observation: Subscription,
@@ -900,17 +895,24 @@ impl AddView {
                 style,
             )
         });
+        name_field.update(cx, |field, cx| {
+            field.input().update(cx, |input, cx| {
+                input.set_text_align(TextAlign::Center, cx);
+            });
+        });
         let search_weak = cx.weak_entity();
         let picker_search_field = cx.new(|cx| {
             text_field(
                 window,
                 cx,
-                "搜索协议 / 型号 / 厂家…",
+                "搜索型号 / 厂家 / 别名…",
                 move |text, _, cx| {
                     if let Some(view) = search_weak.upgrade() {
                         view.update(cx, |view, cx| {
                             view.picker_search = text.to_owned();
                             view.picker_scroll.offset = 0.0;
+                            view.picker_leading_pad = 0.0;
+                            view.picker_center_key = None;
                             cx.notify();
                         });
                     }
@@ -920,25 +922,39 @@ impl AddView {
             )
             .with_bare()
         });
+        let diag_field_weak = cx.weak_entity();
+        let diag_model_field = cx.new(|cx| {
+            text_field(
+                window,
+                cx,
+                "实际型号（可选，如 迈从 A7 V2）",
+                move |text, _window, cx| {
+                    if let Some(view) = diag_field_weak.upgrade() {
+                        view.update(cx, |view, cx| view.set_diag_model_text(text, cx));
+                    }
+                },
+                |_, _, _| {},
+                style,
+            )
+            .with_centered_accent(cx)
+        });
         let view = Self {
             state,
             mode: AddMode::Add,
             scanning: false,
             detecting: false,
-            probing_unknown: false,
             scan_ready: false,
             auto_check_pending: false,
             scan: Vec::new(),
-            unknowns: Vec::new(),
-            profiles: Vec::new(),
             models: Vec::new(),
-            unknown_report: None,
             selected: None,
             checked: Vec::new(),
             model_picks: HashMap::new(),
-            protocol_editing: false,
+            picker_open: false,
+            picker_auto_scroll: false,
+            picker_leading_pad: 0.0,
+            picker_center_key: None,
             picker_search: String::new(),
-            picker_expanded: Vec::new(),
             offset: 0,
             protocol: String::new(),
             model: String::new(),
@@ -946,22 +962,17 @@ impl AddView {
             color: ColorKey::Blue,
             icon: DeviceIconName::Mouse,
             draft_name: String::new(),
+            connection: ConnectionFields::default(),
             probe: None,
             status: None,
-            picker: None,
             picker_scroll: ScrollViewState::new(PICKER_VISIBLE_ROWS as f32 * PICKER_ROW_H),
             menu_play: vxe_ui::motion::LottiePlay::new(false, vxe_ui::motion::MENU_LOTTIE_MS),
             menu_ticker: false,
             scan_rx: None,
             detect_rx: None,
-            probe_rx: None,
-            probe_cancel: None,
-            probe_workers: 0,
-            probe_finished: 0,
-            probe_progress: Vec::new(),
-            probe_results: Vec::new(),
             name_field,
             picker_search_field,
+            diag_model_field,
             backdrop: AuxiliaryBackdrop::default(),
             resize_gate: crate::views::ResizeBakeGate::new(),
             _state_observation: observation,
@@ -1001,35 +1012,51 @@ impl AddView {
             .map(str::to_owned)
     }
 
+    /// Full model rows: placeholder + the whole model catalog (+ current fallback).
     fn model_rows(&self) -> Vec<Choice> {
-        let Some(device) = self.selected_device() else {
-            return Vec::new();
-        };
-        model_choices(&device.model_candidates, &self.model, &device.model_label)
+        let label = self.current_model_label();
+        let mut rows = model_choices(&self.models, &self.model, &label);
+        rows[0].label = model_placeholder(self.selected_device()).to_owned();
+        rows
     }
 
-    /// Current scan row reported model candidates (`hasModelChoices`).
-    fn has_model_choices(&self) -> bool {
-        self.selected_device()
-            .map(|device| !device.model_candidates.is_empty())
-            .unwrap_or(false)
+    /// Display label of the selected model (catalog first, then scan candidates).
+    fn current_model_label(&self) -> String {
+        if self.model.trim().is_empty() {
+            return String::new();
+        }
+        if let Some(model) = self.models.iter().find(|model| model.id == self.model) {
+            return model.label.clone();
+        }
+        if let Some(device) = self.selected_device() {
+            if let Some(choice) = device
+                .model_candidates
+                .iter()
+                .find(|choice| choice.id == self.model)
+            {
+                return choice.label.clone();
+            }
+            if device.model == self.model && !device.model_label.trim().is_empty() {
+                return device.model_label.clone();
+            }
+        }
+        self.model.clone()
+    }
+
+    /// Find one model choice by id: scan candidates first, then the catalog.
+    fn find_model_choice(&self, device: Option<&DiscoveredDevice>, id: &str) -> Option<ModelChoice> {
+        if id.is_empty() {
+            return None;
+        }
+        device
+            .and_then(|device| device.model_candidates.iter().find(|choice| choice.id == id))
+            .or_else(|| self.models.iter().find(|choice| choice.id == id))
+            .cloned()
     }
 
     /// A model must be picked before saving/testing (`modelNeedsPick`).
     fn model_needs_pick(&self) -> bool {
-        self.has_model_choices() && self.model.trim().is_empty()
-    }
-
-    fn protocol_rows(&self) -> Vec<Choice> {
-        protocol_choices(&self.profiles)
-    }
-
-    fn selector_kind(&self) -> PickerKind {
-        if self.has_model_choices() && !self.protocol_editing {
-            PickerKind::Model
-        } else {
-            PickerKind::Protocol
-        }
+        self.model.trim().is_empty()
     }
 
     /// Rows shown in the list: scan results once available, else configured.
@@ -1045,7 +1072,7 @@ impl AddView {
     }
 
     fn start_scan(&mut self, cx: &mut Context<Self>) {
-        if self.scanning || self.detecting || self.probing_unknown {
+        if self.scanning || self.detecting {
             return;
         }
         self.scanning = true;
@@ -1053,8 +1080,9 @@ impl AddView {
         self.auto_check_pending = false;
         self.status = None;
         self.probe = None;
-        self.unknown_report = None;
-        self.picker = None;
+        self.picker_open = false;
+        self.picker_auto_scroll = false;
+        self.picker_leading_pad = 0.0;
         self.selected = None;
         self.checked.clear();
         self.model_picks.clear();
@@ -1064,9 +1092,8 @@ impl AddView {
         self.protocol.clear();
         self.model.clear();
         self.link.clear();
-        self.protocol_editing = false;
+        self.connection = ConnectionFields::default();
         self.picker_search.clear();
-        self.picker_expanded.clear();
         println!("[add] scan requested");
         cx.notify();
 
@@ -1098,7 +1125,7 @@ impl AddView {
     }
 
     fn run_detect(&mut self, cx: &mut Context<Self>) {
-        if self.scanning || self.detecting || self.probing_unknown {
+        if self.scanning || self.detecting {
             return;
         }
         let Some(device) = self.selected_device().cloned() else {
@@ -1136,125 +1163,7 @@ impl AddView {
     }
 
     fn probe_picking_disabled(&self) -> bool {
-        self.scanning || self.detecting || self.probing_unknown
-    }
-
-    fn run_probe_unknown(&mut self, cx: &mut Context<Self>) {
-        if self.probe_picking_disabled() || self.unknowns.is_empty() {
-            return;
-        }
-        let unknowns = self.unknowns.clone();
-        let dirs = refresh::profile_dirs();
-        let (sender, receiver) = mpsc::channel::<ProbeEvent>();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut workers = 0usize;
-        let mut spawn_error = None;
-        // 并行只允许跨不同未知接口；同接口的模板在各自线程内串行轮试。
-        for (index, unknown) in unknowns.into_iter().enumerate() {
-            let progress_tx = sender.clone();
-            let done_tx = sender.clone();
-            let dirs = dirs.clone();
-            let cancel_flag = Arc::clone(&cancel);
-            let spawned = std::thread::Builder::new()
-                .name(format!("vxe-add-probe-{index}"))
-                .spawn(move || {
-                    let result = discover::probe_unknown_with(
-                        &dirs,
-                        &unknown,
-                        &cancel_flag,
-                        |done, total| {
-                            let _ = progress_tx.send(ProbeEvent::Progress {
-                                index,
-                                done,
-                                total,
-                            });
-                        },
-                    );
-                    let _ = done_tx.send(ProbeEvent::Finished { unknown, result });
-                });
-            match spawned {
-                Ok(_) => workers += 1,
-                Err(error) => {
-                    spawn_error = Some(error);
-                    break;
-                }
-            }
-        }
-        drop(sender);
-        if workers == 0 {
-            self.status = Some(format!(
-                "探测线程不可用：{}",
-                spawn_error.map(|error| error.to_string()).unwrap_or_default()
-            ));
-            cx.notify();
-            return;
-        }
-        self.probing_unknown = true;
-        self.unknown_report = None;
-        self.status = None;
-        self.probe_cancel = Some(cancel);
-        self.probe_workers = workers;
-        self.probe_finished = 0;
-        self.probe_progress = vec![None; self.unknowns.len()];
-        self.probe_results.clear();
-        self.probe_rx = Some(receiver);
-        println!(
-            "[add] unknown probe requested ({} interfaces, {} workers)",
-            self.unknowns.len(),
-            workers
-        );
-        self.pump(cx);
-    }
-
-    fn cancel_probe_unknown(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = &self.probe_cancel {
-            cancel.store(true, Ordering::Relaxed);
-            println!("[add] unknown probe cancel requested");
-            cx.notify();
-        }
-    }
-
-    /// 所有接口线程结束后汇总结果并收尾。
-    fn finish_probe(&mut self, cx: &mut Context<Self>) {
-        let was_cancelled = self
-            .probe_cancel
-            .as_ref()
-            .is_some_and(|cancel| cancel.load(Ordering::Relaxed));
-        self.probing_unknown = false;
-        self.probe_rx = None;
-        self.probe_cancel = None;
-        self.probe_workers = 0;
-        self.probe_finished = 0;
-        self.probe_progress.clear();
-        let results = std::mem::take(&mut self.probe_results);
-        let mut ok = 0usize;
-        for (unknown, result) in results {
-            let Ok(probe) = result else {
-                continue;
-            };
-            if !probe.ok {
-                continue;
-            }
-            ok += 1;
-            self.adopt_probe(&unknown, &probe);
-        }
-        let failed = self.unknowns.len().saturating_sub(ok);
-        self.unknown_report = Some(if ok > 0 {
-            format!(
-                "已适配 {ok} 台{}",
-                if failed > 0 {
-                    format!("，未识别 {failed} 台")
-                } else {
-                    String::new()
-                }
-            )
-        } else if was_cancelled {
-            "已取消自动探测".to_owned()
-        } else {
-            "未识别出电量协议（可抓包后手动写协议）".to_owned()
-        });
-        println!("[add] unknown probe finished: {ok} recognized");
-        cx.notify();
+        self.scanning || self.detecting
     }
 
     /// Poll every worker channel until none is left; never blocks the UI thread.
@@ -1282,7 +1191,7 @@ impl AddView {
     }
 
     fn has_workers(&self) -> bool {
-        self.scan_rx.is_some() || self.detect_rx.is_some() || self.probe_rx.is_some()
+        self.scan_rx.is_some() || self.detect_rx.is_some()
     }
 
     fn apply_workers(&mut self, cx: &mut Context<Self>) -> bool {
@@ -1290,12 +1199,7 @@ impl AddView {
         if let Some(receiver) = self.scan_rx.take() {
             match receiver.try_recv() {
                 Ok(outcome) => {
-                    let ScanOutcome {
-                        devices,
-                        unknowns,
-                        profiles,
-                        models,
-                    } = outcome;
+                    let ScanOutcome { devices, models } = outcome;
                     self.state.update(cx, |app, cx| {
                         let mut changed = false;
                         for (id, fields) in recognized_label_updates(&app.devices, &devices) {
@@ -1314,10 +1218,6 @@ impl AddView {
                     self.scan_ready = true;
                     self.scan = devices;
                     self.auto_check_pending = !self.scan.is_empty();
-                    self.unknowns = unknowns;
-                    if !profiles.is_empty() {
-                        self.profiles = profiles;
-                    }
                     self.models = models;
                     self.probe = None;
                     self.status = if self.scan.is_empty() {
@@ -1326,10 +1226,8 @@ impl AddView {
                         None
                     };
                     println!(
-                        "[add] scan finished {} rows, {} unknown, {} profiles, {} models",
+                        "[add] scan finished {} rows, {} models",
                         self.scan.len(),
-                        self.unknowns.len(),
-                        self.profiles.len(),
                         self.models.len()
                     );
                     changed = true;
@@ -1357,81 +1255,7 @@ impl AddView {
                 }
             }
         }
-        if let Some(receiver) = self.probe_rx.take() {
-            let mut disconnected = false;
-            loop {
-                match receiver.try_recv() {
-                    Ok(ProbeEvent::Progress { index, done, total }) => {
-                        if let Some(slot) = self.probe_progress.get_mut(index) {
-                            *slot = Some((done, total));
-                        }
-                        changed = true;
-                    }
-                    Ok(ProbeEvent::Finished { unknown, result }) => {
-                        self.probe_results.push((unknown, result));
-                        self.probe_finished += 1;
-                        changed = true;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
-                        break;
-                    }
-                }
-            }
-            if self.probe_finished >= self.probe_workers {
-                self.finish_probe(cx);
-                changed = true;
-            } else if disconnected {
-                self.status = Some("探测线程异常结束".to_owned());
-                self.probe_results.clear();
-                self.probing_unknown = false;
-                self.probe_cancel = None;
-                self.probe_workers = 0;
-                self.probe_finished = 0;
-                self.probe_progress.clear();
-                changed = true;
-            } else {
-                self.probe_rx = Some(receiver);
-            }
-        }
         changed
-    }
-
-    /// Append a recognized unknown interface to the local scan list.
-    fn adopt_probe(&mut self, unknown: &UnknownHid, probe: &ProbeResult) {
-        if self.scan.iter().any(|device| {
-            device.vid.eq_ignore_ascii_case(&unknown.vid)
-                && device.pid.eq_ignore_ascii_case(&unknown.pid)
-        }) {
-            return;
-        }
-        let index = self.scan.len();
-        self.scan.push(DiscoveredDevice {
-            id: format!(
-                "auto{}{}",
-                unknown.vid.to_lowercase(),
-                unknown.pid.to_lowercase()
-            ),
-            label: format!("未知设备 {}:{}", unknown.vid, unknown.pid),
-            vid: unknown.vid.clone(),
-            pid: unknown.pid.clone(),
-            wired_pid: String::new(),
-            link: "2.4G".to_owned(),
-            bt_addr: String::new(),
-            icon: "mouse".to_owned(),
-            color: pick_hex(index),
-            profile: probe.profile_id.clone(),
-            profile_label: probe.text.clone(),
-            model: String::new(),
-            model_label: String::new(),
-            model_candidates: Vec::new(),
-            shared_conflict: false,
-            instance: String::new(),
-            hit: true,
-            level: probe.level,
-            charging: probe.charging,
-        });
     }
 
     fn form(&self) -> AddForm {
@@ -1442,6 +1266,12 @@ impl AddView {
             link: self.link.clone(),
             color: self.color.as_str().to_owned(),
             icon: self.icon.as_str().to_owned(),
+            wired_vid: self.connection.wired_vid.clone(),
+            wired_pid: self.connection.wired_pid.clone(),
+            wired_match: self.connection.wired_match.clone(),
+            wireless_vid: self.connection.wireless_vid.clone(),
+            wireless_pid: self.connection.wireless_pid.clone(),
+            bt_match: self.connection.bt_match.clone(),
         }
     }
 
@@ -1452,7 +1282,7 @@ impl AddView {
         self.model.clear();
         self.link.clear();
         self.draft_name.clear();
-        self.protocol_editing = false;
+        self.connection = ConnectionFields::default();
         self.probe = None;
         self.status = None;
         self.name_field
@@ -1504,12 +1334,20 @@ impl AddView {
                 device.link.clone(),
             ),
         };
+        let mut connection = ConnectionFields::from_device(device)
+            .with_existing_preferred(existing);
         // 共用 VID:PID 的设备记住上次点选的型号；选中别的再切回来不丢。
         if existing.is_none()
             && let Some(pick) = self
                 .model_picks
                 .get(&device.id)
-                .and_then(|id| device.model_candidates.iter().find(|c| &c.id == id))
+                .and_then(|id| {
+                    device
+                        .model_candidates
+                        .iter()
+                        .find(|choice| &choice.id == id)
+                        .or_else(|| self.models.iter().find(|model| &model.id == id))
+                })
                 .cloned()
         {
             model = pick.id.clone();
@@ -1522,6 +1360,7 @@ impl AddView {
             if !pick.profile.is_empty() {
                 protocol = pick.profile.clone();
             }
+            connection = ConnectionFields::from_model_choice(&pick);
         }
         self.selected = Some(device.id.clone());
         self.mode = if existing.is_some() {
@@ -1535,12 +1374,17 @@ impl AddView {
         self.protocol = protocol;
         self.model = model;
         self.link = link;
-        self.protocol_editing = false;
+        self.connection = connection;
         // 共用 VID:PID 且候选协议不同：等用户点选型号；协议等价时默认取第一台。
         if self.model.trim().is_empty()
-            && let Some(first) = auto_model_choice(&device)
+            && let Some(first) = auto_model_choice(device)
         {
             self.apply_model_choice(first);
+            // 编辑已有设备时，已有配置的非空连接字段不被型号默认值清掉。
+            self.connection = self
+                .connection
+                .clone()
+                .with_existing_preferred(existing);
             // 自动识别出型号时，旧复合协议名（如 "VXE V3 NK / R1 Nearlink 鼠标"）改成具体型号名。
             let current = self.draft_name.trim();
             if current.is_empty()
@@ -1553,6 +1397,7 @@ impl AddView {
         } else if let Some(choice) = device
             .model_candidates
             .iter()
+            .chain(self.models.iter())
             .find(|choice| choice.id == self.model)
         {
             let current = self.draft_name.trim();
@@ -1565,7 +1410,9 @@ impl AddView {
         }
         self.probe = device.level.map(|_| (true, hit_text(device)));
         self.status = None;
-        self.picker = None;
+        self.picker_open = false;
+        self.picker_auto_scroll = false;
+        self.picker_leading_pad = 0.0;
         let name = self.draft_name.clone();
         self.name_field.update(cx, |field, cx| {
             field.set_value(name, window, cx);
@@ -1598,6 +1445,7 @@ impl AddView {
         if !choice.profile.is_empty() {
             self.protocol = choice.profile.clone();
         }
+        self.connection = ConnectionFields::from_model_choice(choice);
     }
 
     fn toggle_row(&mut self, row: AddRow, window: &mut Window, cx: &mut Context<Self>) {
@@ -1645,7 +1493,7 @@ impl AddView {
         self.protocol = device.profile.clone();
         self.model = device.model.clone();
         self.link = device.link.clone();
-        self.protocol_editing = false;
+        self.connection = ConnectionFields::from_device(&device);
         // 与 `select_device` 一致：共用 VID:PID 且协议冲突时不自动取第一个候选。
         if self.model.trim().is_empty()
             && let Some(first) = auto_model_choice(&device)
@@ -1669,87 +1517,37 @@ impl AddView {
         cx.notify();
     }
 
-    /// Apply a popover selection (`onProfilePick` / `onModelPick`).
-    fn choose_choice(
-        &mut self,
-        kind: PickerKind,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Apply a picked model from the popover (whole catalog + device candidates).
+    fn choose_choice(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.draft_name.trim().to_owned();
         let device = self.selected_device().cloned();
+        let previous = self.current_model_label();
         let mut suggested_name: Option<String> = None;
-        match kind {
-            PickerKind::Protocol => {
-                let choices = self.protocol_rows();
-                let prev_auto = choices
-                    .iter()
-                    .find(|choice| choice.id == self.protocol)
-                    .map(|choice| profile_model_name(&choice.label))
-                    .unwrap_or_default();
-                self.protocol = id.clone();
-                if !id.is_empty()
-                    && self.model.is_empty()
-                    && let Some(device) = &device
-                {
-                    let suggested = choices
-                        .iter()
-                        .find(|choice| choice.id == id)
-                        .map(|choice| profile_model_name(&choice.label))
-                        .unwrap_or_default();
-                    let auto = before.is_empty()
-                        || neutral_label(&before, device)
-                        || (!prev_auto.is_empty() && before == prev_auto);
-                    if !suggested.is_empty() && auto {
-                        self.draft_name = suggested.clone();
-                        suggested_name = Some(suggested);
-                    }
-                }
-            }
-            PickerKind::Model => {
-                let previous = device
+        if id.is_empty() {
+            self.model.clear();
+        } else if let Some(choice) = self.find_model_choice(device.as_ref(), &id) {
+            let auto = before.is_empty()
+                || device
                     .as_ref()
-                    .and_then(|device| {
-                        device
-                            .model_candidates
-                            .iter()
-                            .find(|choice| choice.id == self.model)
-                    })
-                    .map(|choice| choice.label.clone())
-                    .unwrap_or_default();
-                if let (Some(choice), Some(device)) = (
-                    device.as_ref().and_then(|device| {
-                        device
-                            .model_candidates
-                            .iter()
-                            .find(|choice| choice.id == id)
-                    }),
-                    &device,
-                ) {
-                    let auto = before.is_empty()
-                        || neutral_label(&before, device)
-                        || before == device.profile_label
-                        || before == device.model_label
-                        || before == previous;
-                    if auto {
-                        self.draft_name = choice.label.clone();
-                        suggested_name = Some(choice.label.clone());
-                    }
-                    self.apply_model_choice(choice);
-                } else {
-                    self.model = id.clone();
-                }
-                self.protocol_editing = false;
+                    .is_some_and(|device| neutral_label(&before, device))
+                || device.as_ref().is_some_and(|device| {
+                    before == device.profile_label || before == device.model_label
+                })
+                || before == previous;
+            if auto {
+                self.draft_name = choice.label.clone();
+                suggested_name = Some(choice.label.clone());
             }
+            self.apply_model_choice(&choice);
+        } else {
+            self.model = id.clone();
         }
         if let Some(name) = suggested_name {
             self.name_field.update(cx, |field, cx| {
                 field.set_value(name, window, cx);
             });
         }
-        if kind == PickerKind::Model
-            && self.mode == AddMode::Add
+        if self.mode == AddMode::Add
             && let Some(device) = &device
         {
             if self.model.trim().is_empty() {
@@ -1758,11 +1556,52 @@ impl AddView {
                 self.model_picks.insert(device.id.clone(), self.model.clone());
             }
         }
-        self.picker = None;
+        self.picker_open = false;
+        self.picker_auto_scroll = false;
+        self.picker_leading_pad = 0.0;
         self.picker_search.clear();
         self.probe = None;
         self.status = None;
-        println!("[add] picker {:?} -> {}", kind, id);
+        println!("[add] picker -> {}", id);
+        cx.notify();
+    }
+
+    fn set_diag_model_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.state.update(cx, |app, _| {
+            app.set_diag_actual_model(text);
+        });
+        cx.notify();
+    }
+
+    /// 打开「测试反馈」：目标 = 当前选中设备 + 表单里的名称 / 型号 / 协议 / 连接方式。
+    fn open_test_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(device) = self.selected_device().cloned() else {
+            return;
+        };
+        let form = self.form();
+        let value = build_device_value(&device, &form);
+        let spec = DeviceSpec::from_json(&value);
+        let label = value
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or(&device.label)
+            .to_owned();
+        let model_label = self.current_model_label();
+        self.picker_open = false;
+        self.picker_auto_scroll = false;
+        self.picker_leading_pad = 0.0;
+        self.picker_search.clear();
+        let opened = self.state.update(cx, |app, cx| {
+            let opened = app.open_add_diag_popover(spec, &label, &model_label, (0.0, 0.0));
+            if opened {
+                cx.notify();
+            }
+            opened
+        });
+        if opened {
+            self.diag_model_field
+                .update(cx, |field, cx| field.set_value(String::new(), window, cx));
+        }
         cx.notify();
     }
 
@@ -1818,6 +1657,7 @@ impl AddView {
                         }
                         _ => "mouse".to_owned(),
                     };
+                    let mut connection = ConnectionFields::from_device(fresh_device);
                     // 共用接收器的设备：优先用记住/点选的型号；协议等价时才兜底
                     // 第一个候选。协议冲突且没选过的设备已由 unresolved_checked 拦住。
                     if model.trim().is_empty()
@@ -1829,6 +1669,7 @@ impl AddView {
                                     .model_candidates
                                     .iter()
                                     .find(|choice| &choice.id == id)
+                                    .or_else(|| self.models.iter().find(|model| &model.id == id))
                             })
                             .or_else(|| auto_model_choice(fresh_device))
                     {
@@ -1842,6 +1683,7 @@ impl AddView {
                         if is_device_icon_key(&choice.icon) {
                             icon = choice.icon.clone();
                         }
+                        connection = ConnectionFields::from_model_choice(choice);
                         let current = name.trim();
                         if current.is_empty()
                             || neutral_label(current, fresh_device)
@@ -1860,6 +1702,12 @@ impl AddView {
                             .map(|color| color.as_str().to_owned())
                             .unwrap_or_else(|| pick_color(&config).as_str().to_owned()),
                         icon,
+                        wired_vid: connection.wired_vid,
+                        wired_pid: connection.wired_pid,
+                        wired_match: connection.wired_match,
+                        wireless_vid: connection.wireless_vid,
+                        wireless_pid: connection.wireless_pid,
+                        bt_match: connection.bt_match,
                     }
                 };
                 let value = build_device_value(fresh_device, &item_form);
@@ -1945,7 +1793,7 @@ impl Render for AddView {
         if self.state.read(cx).awaiting_panel_bounds(SurfaceId::Add) {
             return div().size_full();
         }
-        let (theme, unknown_count, motion, minimal) = {
+        let (theme, motion, minimal) = {
             let app = self.state.read(cx);
             let minimal = crate::views::minimal_style::is_minimal(&app.store);
             crate::views::minimal_style::sync_button_motion(minimal);
@@ -1956,7 +1804,6 @@ impl Render for AddView {
             };
             (
                 theme,
-                self.unknowns.len(),
                 window_motion::panel_frame(app, SurfaceId::Add, window),
                 minimal,
             )
@@ -1992,7 +1839,7 @@ impl Render for AddView {
         let extra_h = (panel_height - ADD_HEIGHT).max(0.0);
         let list_h = ADD_LIST_HEIGHT + extra_h;
         let rows_per_page = add_rows_per_page(panel_height);
-        let footer_mb = (panel_height - (ADD_FOOTER_TOP + ADD_FOOTER_HEIGHT)).clamp(8.0, 37.5);
+        let footer_mb = (panel_height - (ADD_FOOTER_TOP + ADD_FOOTER_HEIGHT)).clamp(8.0, ADD_FOOTER_MB);
         let ink: Hsla = tokens.ink().into();
         let ink2: Hsla = tokens.ink2().into();
         let ink3: Hsla = tokens.ink3().into();
@@ -2003,7 +1850,7 @@ impl Render for AddView {
         // The add surface has no shared animation ticker, so a local 16 ms loop
         // drives the morph while it runs.
         let now = now_ms();
-        self.menu_play.set_target(self.picker.is_some(), now);
+        self.menu_play.set_target(self.picker_open, now);
         if self.menu_play.is_animating(now) && !self.menu_ticker {
             self.menu_ticker = true;
             cx.spawn(async move |view, cx| {
@@ -2013,7 +1860,7 @@ impl Render for AddView {
                         .await;
                     let Ok(keep) = view.update(cx, |view, cx| {
                         let now = now_ms();
-                        view.menu_play.set_target(view.picker.is_some(), now);
+                        view.menu_play.set_target(view.picker_open, now);
                         cx.notify();
                         if view.menu_play.is_animating(now) {
                             true
@@ -2056,11 +1903,37 @@ impl Render for AddView {
             .collect();
 
         // ----- header -----------------------------------------------------
+        // 设备页「设备列表」胶囊的直接复用：同一个 cta_button，按 28.9 / 44 缩放适配标题行。
+        let library_style = ControlStyle {
+            metrics: Metrics {
+                zoom: metrics.zoom * (28.9 / 44.0),
+                ..metrics
+            },
+            ..style
+        };
+        let library_button = Triggers::wrap(
+            "add-library",
+            // 固定成胶囊本体尺寸：复用 cta_button 时它自带的右侧 4 设计 px 外边距
+            // 会撑大 Trigger 记录的源 bounds，使飞行/回落胶囊比按钮宽 2.63px、中心
+            // 右偏，展开与收起与按钮对不齐。
+            div()
+                .occlude()
+                .w(library_style.px(142.0))
+                .h(library_style.px(44.0))
+                .child(crate::views::main::cta_button(
+                    library_style,
+                    false,
+                    true,
+                    |_, _, cx| {
+                        Triggers::open(cx, "add-library");
+                    },
+                )),
+        );
         let header = div()
             .relative()
             .flex_none()
             .w_full()
-            .h(px(metrics.s(59.5)))
+            .h(px(metrics.s(ADD_HEADER_HEIGHT)))
             .when(!motion.transitioning(), |el| {
                 el.on_mouse_down(gpui::MouseButton::Left, crate::shell::drag_caption)
             })
@@ -2069,24 +1942,36 @@ impl Render for AddView {
                     .absolute()
                     .top(px(metrics.s(17.0)))
                     .left(px(metrics.s(ADD_PAD_X)))
+                    .flex()
+                    .items_center()
+                    .gap(px(metrics.s(12.75)))
                     .child(text_el(
                         self.mode.header(),
                         TextSpec::new(FONT_BODY, 17.85, FontWeight::BOLD),
                         ink,
-                    )),
+                    ))
+                    .child(library_button),
             )
             .child(
                 div()
                     .absolute()
-                    .top(px(metrics.s(43.35)))
-                    .left(px(metrics.s(ADD_PAD_X)))
-                    .right(px(metrics.s(ADD_PAD_X)))
-                    .overflow_hidden()
+                    .top(px(metrics.s(52.4)))
+                    .left(px(metrics.s(20.0)))
+                    .right(px(metrics.s(20.0)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .whitespace_nowrap()
+                    .overflow_hidden()
                     .child(text_el(
-                        self.mode.subtitle(),
-                        TextSpec::new(FONT_BODY, 12.325, FontWeight::NORMAL),
-                        ink2,
+                        self.mode.subtitle_prefix(),
+                        TextSpec::new(FONT_BODY, 16.0, FontWeight::BOLD),
+                        accent,
+                    ))
+                    .child(text_el(
+                        self.mode.subtitle_highlight(),
+                        TextSpec::new(FONT_BODY, 16.0, FontWeight::BOLD),
+                        accent,
                     )),
             )
             .child(
@@ -2110,7 +1995,7 @@ impl Render for AddView {
                     )),
             );
 
-        let busy = self.scanning || self.probing_unknown;
+        let busy = self.scanning || self.detecting;
         let rescan_color = if busy { ink3 } else { accent };
         let rescan_entity = entity.clone();
         let rescan = div()
@@ -2157,7 +2042,7 @@ impl Render for AddView {
             let (title, detail) = if self.scanning {
                 (
                     "正在扫描…",
-                    "扫描本机 HID 与蓝牙设备，匹配电量协议；需要时可点「试读」验证。",
+                    "扫描本机 HID 与蓝牙设备，匹配电量协议；选中设备后可试读或测试反馈。",
                 )
             } else {
                 ("没有找到可读电量的设备", "蓝牙设备要先配对并连上再扫描。")
@@ -2274,17 +2159,10 @@ impl Render for AddView {
                 .children(children)
         };
 
-        // ----- protocol / model row --------------------------------------
-        let kind = self.selector_kind();
-        let choices = match kind {
-            PickerKind::Protocol => self.protocol_rows(),
-            PickerKind::Model => self.model_rows(),
-        };
-        let current = match kind {
-            PickerKind::Protocol => self.protocol.as_str(),
-            PickerKind::Model => self.model.as_str(),
-        };
-        let current_label = choice_label(&choices, current, "自动");
+        // ----- model selector row ----------------------------------------
+        let choices = self.model_rows();
+        let current_label = choice_label(&choices, self.model.as_str(), "自动");
+        let placeholder = self.model.trim().is_empty();
 
         let probe_text = if self.detecting {
             "正在试读…".to_owned()
@@ -2310,70 +2188,24 @@ impl Render for AddView {
             ink3
         };
 
-        let toggle = self.has_model_choices().then(|| {
-            let toggle_entity = entity.clone();
-            div()
-                .id("add-protocol-toggle")
-                .cursor_pointer()
-                .text_color(accent)
-                .font_family(FONT_BODY)
-                .text_size(px(12.75))
-                .font_weight(FontWeight::BOLD)
-                .hover(move |el| el.text_color(ink))
-                .on_click(move |_, _, cx| {
-                    toggle_entity.update(cx, |view, cx| {
-                        view.protocol_editing = !view.protocol_editing;
-                        view.picker = None;
-                        view.picker_search.clear();
-                        cx.notify();
-                    });
-                })
-                .child(if self.protocol_editing {
-                    "返回型号"
-                } else {
-                    "更改协议"
-                })
-        });
-
-        let (probe_done, probe_total) = self
-            .probe_progress
-            .iter()
-            .filter_map(|slot| *slot)
-            .fold((0usize, 0usize), |(done, total), (item_done, item_total)| {
-                (done + item_done, total + item_total)
-            });
-        let probe_action_label = if self.probing_unknown {
-            if probe_total > 0 {
-                format!("探测中 {probe_done}/{probe_total} · 取消")
-            } else {
-                "探测中 · 取消".to_owned()
-            }
-        } else {
-            format!("未知 {unknown_count} · 自动探测")
-        };
-        let unknown_entity = entity.clone();
-        let unknown_link = (unknown_count > 0).then(|| {
-            div()
-                .id("add-probe-unknown")
-                .min_w(px(0.0))
-                .truncate()
-                .cursor_pointer()
-                .text_color(accent)
-                .font_family(FONT_BODY)
-                .text_size(px(12.75))
-                .font_weight(FontWeight::BOLD)
-                .hover(move |el| el.text_color(ink))
-                .on_click(move |_, _, cx| {
-                    unknown_entity.update(cx, |view, cx| {
-                        if view.probing_unknown {
-                            view.cancel_probe_unknown(cx);
-                        } else {
-                            view.run_probe_unknown(cx);
-                        }
-                    });
-                })
-                .child(probe_action_label)
-        });
+        let feedback_entity = entity.clone();
+        let can_feedback = self.selected.is_some();
+        let test_feedback = div()
+            .id("add-test-feedback")
+            .flex_none()
+            .font_family(FONT_BODY)
+            .text_size(px(metrics.s(12.75)))
+            .font_weight(FontWeight::BOLD)
+            .text_color(if can_feedback { accent } else { ink3 })
+            .when(can_feedback, |el| {
+                el.cursor_pointer()
+                    .hover(move |el| el.text_color(ink))
+                    .on_click(move |_, window, cx| {
+                        feedback_entity.update(cx, |view, cx| view.open_test_feedback(window, cx));
+                    })
+            })
+            .when(!can_feedback, |el| el.opacity(0.55))
+            .child("测试反馈");
         let status_row = div()
             .id("add-status-row")
             .flex_none()
@@ -2391,11 +2223,10 @@ impl Render for AddView {
                     .items_center()
                     .gap(px(metrics.s(15.3)))
                     .child(text_el(
-                        kind.selector_label(),
+                        "设备型号",
                         TextSpec::new(FONT_BODY, 12.75, FontWeight::BOLD),
                         ink,
-                    ))
-                    .children(toggle),
+                    )),
             )
             .child(
                 div()
@@ -2405,14 +2236,7 @@ impl Render for AddView {
                     .items_center()
                     .justify_end()
                     .gap(px(metrics.s(6.8)))
-                    .children(unknown_link)
-                    .when_some(self.unknown_report.clone(), |el, report| {
-                        el.child(div().flex_1().min_w(px(0.0)).truncate().child(text_el(
-                            report,
-                            TextSpec::new(FONT_BODY, 12.75, FontWeight::BOLD),
-                            ink3,
-                        )))
-                    })
+                    .child(test_feedback)
                     .child(
                         div()
                             .flex_none()
@@ -2437,7 +2261,8 @@ impl Render for AddView {
             .flex_1()
             .min_w(px(0.0))
             .h(px(metrics.s(28.9)))
-            .px(px(metrics.s(11.9)))
+            // 左侧留出与右侧箭头等宽的空白，文字才能相对胶囊真正居中。
+            .pl(px(metrics.s(32.3)))
             .pr(px(metrics.s(10.2)))
             .rounded_full()
             .border_1()
@@ -2449,28 +2274,18 @@ impl Render for AddView {
             .on_click(move |_, window, cx| {
                 let mut opening = false;
                 selector_entity.update(cx, |view, cx| {
-                    if view.picker.is_some() {
-                        view.picker = None;
+                    if view.picker_open {
+                        view.picker_open = false;
+                        view.picker_auto_scroll = false;
+                        view.picker_leading_pad = 0.0;
                         view.picker_search.clear();
                     } else {
-                        let kind = view.selector_kind();
-                        view.picker = Some(kind);
+                        view.picker_open = true;
+                        view.picker_auto_scroll = true;
+                        view.picker_leading_pad = 0.0;
                         view.picker_search.clear();
                         view.picker_scroll =
                             ScrollViewState::new(PICKER_VISIBLE_ROWS as f32 * PICKER_ROW_H);
-                        let current = match kind {
-                            PickerKind::Protocol => view.protocol.clone(),
-                            PickerKind::Model => view.model.clone(),
-                        };
-                        let choices = match kind {
-                            PickerKind::Protocol => view.protocol_rows(),
-                            PickerKind::Model => view.model_rows(),
-                        };
-                        view.picker_expanded = choices
-                            .iter()
-                            .find(|choice| choice.id == current)
-                            .map(|choice| vec![choice.detail.clone()])
-                            .unwrap_or_default();
                         opening = true;
                     }
                     cx.notify();
@@ -2483,11 +2298,24 @@ impl Render for AddView {
                     });
                 }
             })
-            .child(div().flex_1().min_w(px(0.0)).truncate().child(text_el(
-                current_label.to_owned(),
-                TextSpec::new(FONT_BODY, 13.0, FontWeight::BOLD),
-                ink,
-            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_center()
+                            .child(text_el(
+                                current_label.to_owned(),
+                                TextSpec::new(FONT_BODY, 13.0, FontWeight::BOLD),
+                                if placeholder { accent } else { ink },
+                            )),
+                    ),
+            )
             .child(menu_icon(metrics.s(15.3), ink3, menu_progress))
             .press_feedback();
 
@@ -2678,32 +2506,19 @@ impl Render for AddView {
         let max_panel_h =
             (panel_height - picker_bottom_offset - 8.0).max(PICKER_SEARCH_H + PICKER_ROW_H);
         let mut picker_layer: Vec<AnyElement> = Vec::new();
-        if let Some(kind) = self.picker {
-            let rows_choices = match kind {
-                PickerKind::Protocol => self.protocol_rows(),
-                PickerKind::Model => self.model_rows(),
-            };
-            let selected_value = match kind {
-                PickerKind::Protocol => self.protocol.clone(),
-                PickerKind::Model => self.model.clone(),
-            };
+        if self.picker_open {
+            let rows_choices = self.model_rows();
+            let selected_value = self.model.clone();
             let searching = !self.picker_search.trim().is_empty();
-            let expand_all = kind == PickerKind::Model || searching;
             let groups = choice_groups(&rows_choices, &self.picker_search);
             let empty_row = rows_choices
                 .iter()
                 .find(|choice| choice.id.is_empty())
                 .cloned();
             let show_empty = !searching && empty_row.is_some();
-            let expanded =
-                |vendor: &str| expand_all || self.picker_expanded.iter().any(|item| item == vendor);
             let mut content_rows = usize::from(show_empty);
             for group in &groups {
-                content_rows += 1 + if expanded(&group.vendor) {
-                    group.items.len()
-                } else {
-                    0
-                };
+                content_rows += 1 + group.items.len();
             }
             if groups.is_empty() {
                 content_rows += 1;
@@ -2711,8 +2526,43 @@ impl Render for AddView {
             let max_body_h = (max_panel_h - PICKER_SEARCH_H).min(PICKER_HEIGHT - PICKER_SEARCH_H);
             let body_h = ((content_rows as f32 * PICKER_ROW_H) + 10.2)
                 .clamp(PICKER_ROW_H, max_body_h.max(PICKER_ROW_H));
-            self.picker_scroll.viewport_height = body_h;
-            self.picker_scroll.content_height = content_rows as f32 * PICKER_ROW_H + 10.2;
+            let dpi = window.scale_factor();
+            let row_h = snap_device_px(metrics.s(PICKER_ROW_H), dpi);
+            let base_pad = snap_device_px(metrics.s(5.1), dpi);
+            let viewport_h = snap_device_px(metrics.s(body_h), dpi);
+            let center_key = (dpi.to_bits(), viewport_h.to_bits());
+            let wants_center = self.picker_auto_scroll
+                || self.picker_center_key.is_some_and(|key| key != center_key);
+            if wants_center {
+                self.picker_auto_scroll = false;
+                self.picker_leading_pad = 0.0;
+                self.picker_center_key = None;
+                let mut active_index = None;
+                if !searching && !selected_value.is_empty() {
+                    let mut row_index = usize::from(show_empty);
+                    for group in &groups {
+                        if active_index.is_none()
+                            && let Some(position) =
+                                group.items.iter().position(|item| item.id == selected_value)
+                        {
+                            active_index = Some(row_index + 1 + position);
+                        }
+                        row_index += 1 + group.items.len();
+                    }
+                }
+                if let Some(active_index) = active_index {
+                    let (pad, offset) =
+                        picker_center_offset(active_index, row_h, base_pad, viewport_h);
+                    self.picker_leading_pad = pad;
+                    let content_h = base_pad * 2.0 + content_rows as f32 * row_h + pad;
+                    self.picker_scroll.offset = offset.clamp(0.0, (content_h - viewport_h).max(0.0));
+                    self.picker_center_key = Some(center_key);
+                }
+            }
+            let top_pad = 5.1 + self.picker_leading_pad;
+            self.picker_scroll.viewport_height = viewport_h;
+            self.picker_scroll.content_height =
+                base_pad * 2.0 + content_rows as f32 * row_h + self.picker_leading_pad;
             self.picker_scroll.clamp_offset();
 
             let backdrop_entity = entity.clone();
@@ -2722,12 +2572,15 @@ impl Render for AddView {
                 .top_0()
                 .left_0()
                 .size_full()
+                .occlude()
                 .on_click(move |_, _, cx| {
                     // 遮罩在卡片之上，同一点击也会落到下方 selector 的 on_click；
                     // 不停止传播的话会先关再开，视觉上就是「点图标收不起」。
                     cx.stop_propagation();
                     backdrop_entity.update(cx, |view, cx| {
-                        view.picker = None;
+                        view.picker_open = false;
+                        view.picker_auto_scroll = false;
+                        view.picker_leading_pad = 0.0;
                         view.picker_search.clear();
                         cx.notify();
                     });
@@ -2735,7 +2588,7 @@ impl Render for AddView {
 
             let mut body_children: Vec<AnyElement> = Vec::new();
 
-            // 固定首行：不指定 / 请选择型号（仅无搜索词时出现）。
+            // 固定首行：请选择型号（仅无搜索词时出现）。
             if let Some(choice) = empty_row.filter(|_| show_empty) {
                 let click_entity = entity.clone();
                 let id = choice.id.clone();
@@ -2746,6 +2599,7 @@ impl Render for AddView {
                         .px(px(metrics.s(8.5)))
                         .flex()
                         .items_center()
+                        .justify_center()
                         .rounded(px(metrics.s(7.0)))
                         .when(selected_value.is_empty(), |el| {
                             el.bg(solid_background(tokens.color("accent-soft")))
@@ -2754,17 +2608,13 @@ impl Render for AddView {
                         .hover(move |el| el.bg(solid_background(tokens.color("card-hi"))))
                         .on_click(move |_, window, cx| {
                             click_entity.update(cx, |view, cx| {
-                                view.choose_choice(kind, id.clone(), window, cx)
+                                view.choose_choice(id.clone(), window, cx)
                             });
                         })
                         .child(text_el(
                             choice.label.clone(),
                             TextSpec::new(FONT_BODY, 12.75, FontWeight::BOLD),
-                            if selected_value.is_empty() {
-                                accent
-                            } else {
-                                ink
-                            },
+                            accent,
                         ))
                         .press_feedback()
                         .into_any_element(),
@@ -2772,35 +2622,18 @@ impl Render for AddView {
             }
 
             for group in &groups {
-                let is_open = expanded(&group.vendor);
-                let toggle_entity = entity.clone();
-                let vendor = group.vendor.clone();
                 body_children.push(
                     div()
-                        .id(format!("add-group-{vendor}"))
+                        .id(format!("add-group-{}", group.vendor))
                         .h(px(metrics.s(PICKER_ROW_H)))
                         .px(px(metrics.s(8.5)))
                         .flex()
                         .items_center()
                         .gap(px(metrics.s(6.8)))
                         .rounded(px(metrics.s(7.0)))
-                        .cursor_pointer()
                         .text_color(ink3)
-                        .hover(move |el| el.bg(solid_background(tokens.color("card-hi"))))
-                        .on_click(move |_, _, cx| {
-                            toggle_entity.update(cx, |view, cx| {
-                                if let Some(position) =
-                                    view.picker_expanded.iter().position(|item| item == &vendor)
-                                {
-                                    view.picker_expanded.remove(position);
-                                } else {
-                                    view.picker_expanded.push(vendor.clone());
-                                }
-                                cx.notify();
-                            });
-                        })
                         .child(text_el(
-                            if is_open { "▾" } else { "▸" },
+                            "▾",
                             TextSpec::new(FONT_BODY, 9.35, FontWeight::NORMAL),
                             ink3,
                         ))
@@ -2814,12 +2647,8 @@ impl Render for AddView {
                             TextSpec::new(FONT_BODY, 10.5, FontWeight::NORMAL),
                             ink3,
                         ))
-                        .press_feedback()
                         .into_any_element(),
                 );
-                if !is_open {
-                    continue;
-                }
                 for choice in &group.items {
                     let active = choice.id == selected_value;
                     let click_entity = entity.clone();
@@ -2828,11 +2657,9 @@ impl Render for AddView {
                         div()
                             .id(format!("add-choice-{id}"))
                             .h(px(metrics.s(PICKER_ROW_H)))
-                            .pl(px(metrics.s(25.5)))
-                            .pr(px(metrics.s(10.2)))
+                            .px(px(metrics.s(10.2)))
                             .flex()
                             .items_center()
-                            .gap(px(metrics.s(6.8)))
                             .rounded(px(metrics.s(7.0)))
                             .when(active, |el| {
                                 el.bg(solid_background(tokens.color("accent-soft")))
@@ -2841,14 +2668,27 @@ impl Render for AddView {
                             .hover(move |el| el.bg(solid_background(tokens.color("card-hi"))))
                             .on_click(move |_, window, cx| {
                                 click_entity.update(cx, |view, cx| {
-                                    view.choose_choice(kind, id.clone(), window, cx)
+                                    view.choose_choice(id.clone(), window, cx)
                                 });
                             })
-                            .child(div().flex_1().min_w(px(0.0)).truncate().child(text_el(
-                                choice.label.clone(),
-                                TextSpec::new(FONT_BODY, 12.75, FontWeight::SEMIBOLD),
-                                if active { accent } else { ink },
-                            )))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .justify_center()
+                                    .child(
+                                        div()
+                                            .min_w(px(0.0))
+                                            .truncate()
+                                            .text_center()
+                                            .child(text_el(
+                                                choice.label.clone(),
+                                                TextSpec::new(FONT_BODY, 12.75, FontWeight::SEMIBOLD),
+                                                if active { accent } else { ink },
+                                            )),
+                                    ),
+                            )
                             .press_feedback()
                             .into_any_element(),
                     );
@@ -2861,7 +2701,7 @@ impl Render for AddView {
                         .py(px(metrics.s(11.9)))
                         .text_center()
                         .child(text_el(
-                            "没有匹配的协议",
+                            "没有匹配的型号",
                             TextSpec::new(FONT_BODY, 11.475, FontWeight::NORMAL),
                             ink3,
                         ))
@@ -2874,7 +2714,8 @@ impl Render for AddView {
                 .flex()
                 .flex_col()
                 .px(px(metrics.s(5.1)))
-                .py(px(metrics.s(5.1)))
+                .pt(px(metrics.s(top_pad)))
+                .pb(px(metrics.s(5.1)))
                 .children(body_children);
             let scroll = scroll_view(
                 &theme,
@@ -2904,19 +2745,29 @@ impl Render for AddView {
             let search_row = div()
                 .flex_none()
                 .h(px(metrics.s(PICKER_SEARCH_H)))
-                .px(px(metrics.s(10.2)))
+                .px(px(metrics.s(8.0)))
                 .flex()
                 .items_center()
-                .gap(px(metrics.s(6.8)))
-                .border_b_1()
-                .border_color(tokens.color("card-line"))
-                .child(line_icon(LineIconName::Search, metrics.s(11.9), ink3))
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
-                        .h_full()
-                        .child(self.picker_search_field.clone()),
+                        .h(px(metrics.s(32.0)))
+                        .px(px(metrics.s(10.2)))
+                        .flex()
+                        .items_center()
+                        .gap(px(metrics.s(6.8)))
+                        .rounded(px(metrics.s(10.0)))
+                        .border_1()
+                        .border_color(accent.opacity(0.55))
+                        .child(line_icon(LineIconName::Search, metrics.s(13.0), accent))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .h_full()
+                                .child(self.picker_search_field.clone()),
+                        ),
                 );
 
             let panel_h = PICKER_SEARCH_H + body_h;
@@ -2933,6 +2784,7 @@ impl Render for AddView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .occlude()
                 .shadow(vec![
                     BoxShadow::new(
                         px(0.0),
@@ -2989,31 +2841,78 @@ impl Render for AddView {
             )
             .child(footer_wrap);
 
-        window_motion::wrap_panel(
-            self.state.read(cx),
-            SurfaceId::Add,
-            motion
-                .panel(window, window_size, ADD_RADIUS)
+        self.diag_model_field
+            .update(cx, |field, cx| field.set_style(style, cx));
+        let diag_layer = {
+            let app = self.state.read(cx);
+            crate::views::diag::render_layers(
+                &self.state,
+                &self.diag_model_field,
+                app,
+                &theme,
+                tokens,
+                metrics,
+                window_size,
+                crate::state::DiagOrigin::Add,
+            )
+        };
+        let diag_session_active = self
+            .state
+            .read(cx)
+            .diag
+            .session
+            .as_ref()
+            .is_some_and(|session| session.origin == crate::state::DiagOrigin::Add);
+        let panel = motion
+            .panel(window, window_size, ADD_RADIUS)
+            .font_family(FONT_BODY);
+        // 测试会话独占添加窗：只渲染测试模态本身，不再垫添加窗背景。
+        let panel = if diag_session_active {
+            panel.when_some(diag_layer, |el, layer| el.child(layer))
+        } else {
+            panel
                 .when(tokens.theme().is_light(), |el| {
                     el.border_1().border_color(tokens.color("card-line"))
                 })
-                .font_family(FONT_BODY)
                 .when(tokens.theme().is_light(), |el| {
                     el.bg(tokens.color("bg").opacity(motion.texture_opacity()))
                 })
                 .child(backdrop)
                 .child(motion.group(0, column))
-                .children(picker_layer),
-            &motion,
-            metrics,
-        )
-        .children(label)
+                .when_some(diag_layer, |el, layer| el.child(layer))
+                .children(picker_layer)
+        };
+        window_motion::wrap_panel(self.state.read(cx), SurfaceId::Add, panel, &motion, metrics)
+            .children(label)
     }
 }
 
 // ---------------------------------------------------------------------------
 // Element helpers
 // ---------------------------------------------------------------------------
+
+/// 让当前项垂直居中的滚动量；靠前的项滚动量为负时改用顶部留白补足。
+fn picker_center_offset(
+    active_index: usize,
+    row_h: f32,
+    base_pad: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    let center_top = (viewport_h - row_h) * 0.5;
+    let natural_top = base_pad + active_index as f32 * row_h;
+    let offset = natural_top - center_top;
+    if offset < 0.0 {
+        (-offset, 0.0)
+    } else {
+        (0.0, offset)
+    }
+}
+
+/// GPUI/Taffy 会把每个布局长度按物理像素取整；滚动定位要与实际行高一致。
+fn snap_device_px(logical: f32, scale_factor: f32) -> f32 {
+    let value = logical * scale_factor;
+    (value.abs() - 0.5).ceil().copysign(value) / scale_factor.max(f32::EPSILON)
+}
 
 fn text_el(text: impl Into<SharedString>, spec: TextSpec, color: Hsla) -> impl IntoElement {
     let text: SharedString = text.into();
@@ -3122,18 +3021,22 @@ fn device_row_element(
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
-                .flex_col()
-                // 裁剪盒上下各扩 2 px，避免紧行高 + overflow hidden 裁掉 CJK 字形下缘（如「耳机」的「耳」）。
-                .child(div().truncate().py(px(2.0)).my(px(-2.0)).child(text_el(
-                    row.label.clone(),
-                    TextSpec::new(FONT_BODY, 12.75, FontWeight::BOLD),
-                    ink,
-                )))
-                .child(div().truncate().py(px(2.0)).my(px(-2.0)).child(text_el(
-                    row.ident.clone(),
-                    TextSpec::new(FONT_BODY, 11.9, FontWeight::NORMAL),
-                    ink2,
-                ))),
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .text_center()
+                        // 裁剪盒上下各扩 2 px，避免紧行高 + overflow hidden 裁掉 CJK 字形下缘。
+                        .py(px(2.0))
+                        .my(px(-2.0))
+                        .child(text_el(
+                            row.label.clone(),
+                            TextSpec::new(FONT_BODY, 15.0, FontWeight::BOLD),
+                            ink,
+                        )),
+                ),
         )
         .child(
             div()
@@ -3264,6 +3167,7 @@ fn icon_grid(
 }
 
 /// Palette entry used by the probe-adopted rows (index-cycled hex string).
+#[cfg(test)]
 pub fn pick_hex(index: usize) -> String {
     vxe_core::config::PALETTE[index % vxe_core::config::PALETTE.len()].to_owned()
 }
@@ -3287,7 +3191,12 @@ mod tests {
             label: format!("示例 {id}"),
             vid: vid.to_owned(),
             pid: pid.to_owned(),
+            wired_vid: String::new(),
             wired_pid: String::new(),
+            wired_match: String::new(),
+            wireless_vid: String::new(),
+            wireless_pid: String::new(),
+            bt_match: String::new(),
             link: "2.4G".to_owned(),
             bt_addr: String::new(),
             icon: "keyboard".to_owned(),
@@ -3325,14 +3234,16 @@ mod tests {
     }
 
     #[test]
-    fn add_geometry_matches_the_vue_window() {
+    fn add_geometry_keeps_design_dimensions() {
         assert_eq!((ADD_WIDTH, ADD_HEIGHT), (459.0, 586.5));
         assert_eq!((ADD_ROW_HEIGHT, ADD_ROW_GAP), (45.9, 5.1));
         assert_eq!(ADD_ROWS_PER_PAGE, 4);
         let rows = ADD_ROWS_PER_PAGE as f32 * ADD_ROW_HEIGHT
             + (ADD_ROWS_PER_PAGE - 1) as f32 * ADD_ROW_GAP;
         approx(rows, ADD_LIST_HEIGHT);
-        approx(ADD_LIST_TOP + ADD_LIST_HEIGHT, 290.7);
+        approx(ADD_LIST_TOP + ADD_LIST_HEIGHT, 306.1);
+        approx(ADD_FOOTER_MB, 22.1);
+        approx(ADD_FOOTER_MB, ADD_PAD_X);
         const { assert!(ADD_FOOTER_TOP + ADD_FOOTER_HEIGHT + 15.0 <= ADD_HEIGHT) };
     }
 
@@ -3358,60 +3269,64 @@ mod tests {
         assert_eq!(AddMode::Add.save_label(), "保存");
         assert_eq!(AddMode::Edit.save_label(), "更新");
         assert_ne!(AddMode::Add.footer_hint(), AddMode::Edit.footer_hint());
-        assert_eq!(PickerKind::Protocol.selector_label(), "电量协议");
-        assert_eq!(PickerKind::Model.selector_label(), "设备型号");
+        assert_eq!(
+            AddMode::Add.subtitle_prefix(),
+            "如未识别设备，请查阅「设备列表」，再点击-"
+        );
+        assert_eq!(AddMode::Add.subtitle_highlight(), "测试反馈");
     }
 
     #[test]
-    fn protocol_and_model_choices_come_from_the_core_catalog() {
-        let profiles = vec![
-            ProfileChoice {
-                id: String::new(),
-                label: "不指定".to_owned(),
-                vendor: "自动".to_owned(),
-                keywords: String::new(),
+    fn model_choices_come_from_the_full_catalog() {
+        let catalog = vec![
+            ModelChoice {
+                id: "k98".to_owned(),
+                label: "凌豹 K98".to_owned(),
+                vendor: "凌豹".to_owned(),
+                keywords: "机械键盘".to_owned(),
+                profile: "k98-profile".to_owned(),
+                icon: "keyboard".to_owned(),
+                link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
-            ProfileChoice {
-                id: "vxe-v3".to_owned(),
-                label: "VXE V3".to_owned(),
-                vendor: "VXE".to_owned(),
-                keywords: String::new(),
+            ModelChoice {
+                id: "vxe-r1".to_owned(),
+                label: "威界 VXE R1 鼠标".to_owned(),
+                vendor: "威界 VXE".to_owned(),
+                keywords: "蜻蜓".to_owned(),
+                profile: "vxe-v3-nk".to_owned(),
+                icon: "mouse".to_owned(),
+                link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
         ];
-        let rows = protocol_choices(&profiles);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(choice_label(&rows, "vxe-v3", "?"), "VXE V3");
-        assert_eq!(choice_index(&rows, ""), Some(0));
-
-        let candidates = vec![ModelChoice {
-            id: "k98".to_owned(),
-            label: "凌豹 K98".to_owned(),
-            vendor: "凌豹".to_owned(),
-            keywords: String::new(),
-            profile: "k98-profile".to_owned(),
-            icon: "keyboard".to_owned(),
-            link: "2.4G".to_owned(),
-        }];
-        let models = model_choices(&candidates, "k98", "凌豹 K98");
-        assert_eq!(models.len(), 2);
-        assert_eq!(models[0].id, "");
-        assert_eq!(models[1].id, "k98");
+        let rows = model_choices(&catalog, "k98", "凌豹 K98");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "");
+        assert_eq!(rows[0].label, "请选择型号");
+        assert_eq!(rows[1].id, "k98");
+        assert_eq!(rows[2].id, "vxe-r1");
+        assert_eq!(choice_label(&rows, "vxe-r1", "?"), "威界 VXE R1 鼠标");
+        assert_eq!(choice_label(&rows, "", "?"), "请选择型号");
 
         // Unknown ids are still displayable as the current value.
-        let extra = model_choices(&candidates, "other", "自定义型号");
+        let extra = model_choices(&catalog, "other", "自定义型号");
+        assert_eq!(extra.len(), 4);
         assert_eq!(extra[1].id, "other");
         assert_eq!(extra[1].label, "自定义型号");
-        assert_eq!(protocol_choices(&[]).len(), 1);
-        assert_eq!(
-            model_profile_for(&candidates, &[], "k98"),
-            Some("k98-profile".to_owned())
-        );
-        assert_eq!(
-            model_profile_for(&[], &candidates, "k98").as_deref(),
-            Some("k98-profile")
-        );
-        assert_eq!(model_profile_for(&candidates, &candidates, ""), None);
-        assert_eq!(model_profile_for(&candidates, &candidates, "missing"), None);
+        assert_eq!(extra[1].detail, "当前设备");
+        assert_eq!(extra[2].id, "k98");
+        assert_eq!(extra[3].id, "vxe-r1");
     }
 
     #[test]
@@ -3428,7 +3343,6 @@ mod tests {
         assert_eq!(rows[0].state, "未添加");
         assert!(rows[1].added);
         assert_eq!(rows[1].state, "77%");
-        assert_eq!(rows[0].ident, "34D2:0010");
         assert_eq!(rows[0].icon, "keyboard");
 
         let configured = configured_rows(&config, &statuses);
@@ -3482,6 +3396,7 @@ mod tests {
             link: String::new(),
             color: "purple".to_owned(),
             icon: "keyboard".to_owned(),
+            ..AddForm::default()
         };
         assert!(validate_form(&candidate, &form).is_ok());
 
@@ -3494,6 +3409,12 @@ mod tests {
                 profile: "p1".to_owned(),
                 icon: "keyboard".to_owned(),
                 link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
             ModelChoice {
                 id: "b".to_owned(),
@@ -3503,6 +3424,12 @@ mod tests {
                 profile: "p2".to_owned(),
                 icon: "keyboard".to_owned(),
                 link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
         ];
         assert!(validate_form(&candidate, &form).is_err());
@@ -3549,6 +3476,51 @@ mod tests {
             "wraps by configured count"
         );
         assert_eq!(pick_hex(7), vxe_core::config::PALETTE[1]);
+    }
+
+    #[test]
+    fn shared_cross_brand_model_placeholder_names_the_shared_receiver() {
+        let choice = |id: &str, label: &str, vendor: &str| ModelChoice {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            vendor: vendor.to_owned(),
+            keywords: String::new(),
+            profile: "vxe-v3-nk".to_owned(),
+            icon: "mouse".to_owned(),
+            link: "2.4G".to_owned(),
+            wired_vid: String::new(),
+            wired_pid: String::new(),
+            wired_match: String::new(),
+            wireless_vid: String::new(),
+            wireless_pid: String::new(),
+            bt_match: String::new(),
+        };
+        let mut shared = device("shared", "373B", "10C9");
+        shared.model_candidates = vec![
+            choice("atk-u2", "ATK U2", "艾泰克 ATK"),
+            choice("vxe-r1", "VXE R1", "威界 VXE"),
+        ];
+        assert_eq!(
+            model_placeholder(Some(&shared)),
+            "该协议多设备共用，请自选设备"
+        );
+
+        // 同品牌共用（前行者 X87 / X87 Pro）自动取首个，不显示共用提示。
+        let mut same_brand = device("same", "0C45", "FEFE");
+        same_brand.model_candidates = vec![
+            choice("x87", "EWEADN X87", "前行者 EWEADN"),
+            choice("x87-pro", "EWEADN X87 Pro", "前行者 EWEADN"),
+        ];
+        assert_eq!(model_placeholder(Some(&same_brand)), "请选择型号");
+        assert_eq!(model_placeholder(None), "请选择型号");
+
+        // 协议冲突的共用接收器同样显示共用提示。
+        let mut conflict = same_brand.clone();
+        conflict.shared_conflict = true;
+        assert_eq!(
+            model_placeholder(Some(&conflict)),
+            "该协议多设备共用，请自选设备"
+        );
     }
 
     #[test]
@@ -3638,6 +3610,12 @@ mod tests {
                 profile: "p".to_owned(),
                 icon: "mouse".to_owned(),
                 link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
             ModelChoice {
                 id: "y".to_owned(),
@@ -3647,6 +3625,12 @@ mod tests {
                 profile: "p".to_owned(),
                 icon: "mouse".to_owned(),
                 link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
             },
         ];
         let scan2 = vec![ambiguous, device("plain", "5555", "0005")];
@@ -3728,6 +3712,100 @@ mod tests {
         let mut equivalent = device("equiv", "8888", "0008");
         equivalent.model_candidates = scan2[0].model_candidates.clone();
         assert_eq!(auto_model_choice(&equivalent).map(|c| c.id.as_str()), Some("x"));
+
+        // 跨品牌候选（如 373B:10C9 的 ATK 烈空 U2 与 VXE R1/V3）：不自动选第一个，
+        // 未高亮的批量勾选行没有型号记录也必须拦截。
+        let mut cross = device("cross", "9999", "0009");
+        cross.model_candidates = vec![
+            ModelChoice {
+                id: "atk-u2".to_owned(),
+                label: "ATK U2".to_owned(),
+                vendor: "艾泰克 ATK".to_owned(),
+                keywords: String::new(),
+                profile: "vxe-v3-nk".to_owned(),
+                icon: "mouse".to_owned(),
+                link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
+            },
+            ModelChoice {
+                id: "vxe-r1".to_owned(),
+                label: "VXE R1".to_owned(),
+                vendor: "威界 VXE".to_owned(),
+                keywords: String::new(),
+                profile: "vxe-v3-nk".to_owned(),
+                icon: "mouse".to_owned(),
+                link: "2.4G".to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
+            },
+        ];
+        assert_eq!(auto_model_choice(&cross), None);
+        let scan4 = vec![cross.clone(), device("plain3", "AAAA", "000A")];
+        let checked4 = vec!["cross".to_owned(), "plain3".to_owned()];
+        assert_eq!(
+            unresolved_checked(
+                &scan4,
+                &checked4,
+                &[],
+                Some("plain3"),
+                false,
+                &no_picks
+            )
+            .len(),
+            1
+        );
+        let cross_picks = HashMap::from([("cross".to_owned(), "vxe-r1".to_owned())]);
+        assert_eq!(
+            unresolved_checked(
+                &scan4,
+                &checked4,
+                &[],
+                Some("plain3"),
+                false,
+                &cross_picks
+            )
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn picker_center_keeps_active_row_centered() {
+        let row_h = 31.0;
+        let viewport_h = 175.0;
+        let base_pad = 5.0;
+        // 深行：滚动后当前行顶落到视口中心上方半行处。
+        let (pad, offset) = picker_center_offset(196, row_h, base_pad, viewport_h);
+        assert_eq!(pad, 0.0);
+        approx(
+            base_pad + 196.0 * row_h - offset,
+            (viewport_h - row_h) * 0.5,
+        );
+        // 靠前的行：滚动量不足时改用顶部留白，结果同样居中。
+        let (pad, offset) = picker_center_offset(2, row_h, base_pad, viewport_h);
+        assert_eq!(offset, 0.0);
+        approx(
+            base_pad + pad + 2.0 * row_h,
+            (viewport_h - row_h) * 0.5,
+        );
+    }
+
+    #[test]
+    fn device_px_snapping_matches_taffy_layout() {
+        approx(snap_device_px(30.6, 1.0), 31.0);
+        approx(snap_device_px(45.9, 1.0), 46.0);
+        approx(snap_device_px(5.1, 1.0), 5.0);
+        approx(snap_device_px(30.6, 1.25), 30.4);
+        approx(snap_device_px(5.1, 1.25), 4.8);
     }
 
     #[test]
@@ -3758,9 +3836,6 @@ mod tests {
     #[test]
     fn preferred_names_and_link_overrides_follow_the_vue_rules() {
         let device = device("vxe", "34D2", "0010");
-        assert_eq!(profile_model_name("示例键盘 (2.4G)"), "示例键盘");
-        assert_eq!(profile_model_name("示例键盘（有线）"), "示例键盘");
-        assert_eq!(profile_model_name("  VXE V3  "), "VXE V3");
 
         assert!(neutral_label("34D2:0010 2.4G 键盘", &device));
         assert!(neutral_label("34d2:0010", &device));
@@ -3783,6 +3858,7 @@ mod tests {
             link: String::new(),
             color: "blue".to_owned(),
             icon: "mouse".to_owned(),
+            ..AddForm::default()
         };
         let value = build_device_value(&device, &form);
         assert_eq!(value["link"], "2.4G");
@@ -3793,5 +3869,116 @@ mod tests {
         assert_eq!(build_device_value(&device, &form)["link"], "蓝牙");
         assert!(is_device_icon_key("headset"));
         assert!(!is_device_icon_key("unknown"));
+    }
+
+    #[test]
+    fn connection_fields_are_written_and_existing_values_win() {
+        let mut candidate = device("conn", "34D2", "0010");
+        candidate.wired_vid = "34D3".to_owned();
+        candidate.wired_pid = "00AA".to_owned();
+        candidate.wired_match = "Demo Wired".to_owned();
+        candidate.wireless_vid = "34D2".to_owned();
+        candidate.wireless_pid = "0010".to_owned();
+        candidate.bt_match = "Demo BT".to_owned();
+        let form = AddForm {
+            protocol: "p1".to_owned(),
+            icon: "mouse".to_owned(),
+            wired_vid: candidate.wired_vid.clone(),
+            wired_pid: candidate.wired_pid.clone(),
+            wired_match: candidate.wired_match.clone(),
+            wireless_vid: candidate.wireless_vid.clone(),
+            wireless_pid: candidate.wireless_pid.clone(),
+            bt_match: candidate.bt_match.clone(),
+            ..AddForm::default()
+        };
+        let built = build_device_value(&candidate, &form);
+        for key in [
+            "wired_vid",
+            "wired_pid",
+            "wired_match",
+            "wireless_vid",
+            "wireless_pid",
+            "bt_match",
+        ] {
+            assert_eq!(built[key], form_field(&form, key), "{key}");
+        }
+        let fields = update_fields(&candidate, &form);
+        for key in [
+            "wired_vid",
+            "wired_pid",
+            "wired_match",
+            "wireless_vid",
+            "wireless_pid",
+            "bt_match",
+        ] {
+            assert_eq!(fields[key], form_field(&form, key), "{key}");
+        }
+        // 写出的配置能被 DeviceSpec 完整读回（刷新/xinput/hid 消费方）。
+        let spec = DeviceSpec::from_json(&built);
+        assert_eq!(spec.wired_vid, "34D3");
+        assert_eq!(spec.wired_pid, "00AA");
+        assert_eq!(spec.wired_match, "Demo Wired");
+        assert_eq!(spec.wireless_vid, "34D2");
+        assert_eq!(spec.wireless_pid, "0010");
+        assert_eq!(spec.bt_match, "Demo BT");
+
+        // 编辑已有设备：配置的非空连接字段优先；扫描空串不清空。
+        let existing = json!({
+            "wired_vid": "20DD",
+            "wired_pid": "5127",
+            "wired_match": "KP40",
+            "wireless_vid": "20BC",
+            "wireless_pid": "5127",
+            "bt_match": "鲲鹏 40",
+        });
+        let mut empty = device("empty", "34D2", "0010");
+        empty.wired_vid = "  ".to_owned();
+        let merged =
+            ConnectionFields::from_device(&empty).with_existing_preferred(Some(&existing));
+        assert_eq!(merged.wired_vid, "20DD");
+        assert_eq!(merged.wired_pid, "5127");
+        assert_eq!(merged.wired_match, "KP40");
+        assert_eq!(merged.wireless_vid, "20BC");
+        assert_eq!(merged.wireless_pid, "5127");
+        assert_eq!(merged.bt_match, "鲲鹏 40");
+
+        // 扫描带值但配置为空时用扫描值补上。
+        let partial = json!({"wired_vid": "20DD", "wired_pid": ""});
+        let merged = ConnectionFields::from_device(&candidate).with_existing_preferred(Some(&partial));
+        assert_eq!(merged.wired_vid, "20DD", "已有非空值优先");
+        assert_eq!(merged.wired_pid, "00AA", "已有空值由扫描补齐");
+
+        // 选中型号的 ModelChoice 元数据用于更新连接字段。
+        let choice = ModelChoice {
+            id: "demo".to_owned(),
+            label: "Demo".to_owned(),
+            vendor: "V".to_owned(),
+            keywords: String::new(),
+            profile: "xinput".to_owned(),
+            icon: "gamepad".to_owned(),
+            link: "手柄".to_owned(),
+            wired_vid: "20DD".to_owned(),
+            wired_pid: "5127".to_owned(),
+            wired_match: "KP40".to_owned(),
+            wireless_vid: "20BC".to_owned(),
+            wireless_pid: "5127".to_owned(),
+            bt_match: "鲲鹏 40".to_owned(),
+        };
+        let applied = ConnectionFields::from_model_choice(&choice);
+        assert_eq!(applied.wired_vid, "20DD");
+        assert_eq!(applied.wired_pid, "5127");
+        assert_eq!(applied.bt_match, "鲲鹏 40");
+    }
+
+    fn form_field(form: &AddForm, key: &str) -> String {
+        match key {
+            "wired_vid" => form.wired_vid.clone(),
+            "wired_pid" => form.wired_pid.clone(),
+            "wired_match" => form.wired_match.clone(),
+            "wireless_vid" => form.wireless_vid.clone(),
+            "wireless_pid" => form.wireless_pid.clone(),
+            "bt_match" => form.bt_match.clone(),
+            _ => unreachable!("unknown form field {key}"),
+        }
     }
 }

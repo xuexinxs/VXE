@@ -61,6 +61,9 @@ pub const KNOWN: &[(&str, &str, &str)] = &[
     ("373B", "1203", "艾泰克 ATK N9 Ultra 耳机（有线）"),
     ("1532", "052C", "雷蛇 Razer Kraken V3 Pro 耳机"),
     ("054C", "0E53", "索尼 Sony INZONE H9 / H7 耳机"),
+    ("3206", "0861", "Havit Fuxi-H6 耳机"),
+    ("3206", "0871", "Havit Edge Wireless 耳机"),
+    ("3206", "0881", "Havit H898 Wireless 耳机"),
 ];
 
 /// 设备库用：把 [`KNOWN`] 导出为具名通用通道型号（USB 串口电量）。
@@ -90,6 +93,7 @@ pub fn named_models() -> Vec<vxe_core::library::NamedChannelModel> {
                     "Razer Kraken V3 Pro USB CDC HCI 串口 耳机".to_owned(),
                 ),
                 "054C" => ("索尼 Sony", "Sony INZONE H9 H7 USB 串口 耳机".to_owned()),
+                "3206" => ("Havit", "Havit Fuxi EH496W Edge H898 USB 串口 耳机".to_owned()),
                 _ => ("其他", label.to_string()),
             };
             let display = if let Some(stem) = label.strip_suffix("（有线）") {
@@ -122,6 +126,7 @@ impl SerialProtocol {
         match (vid, pid) {
             ("1532", "052C") => Some(Self::Kraken),
             ("373B", "11CB" | "11CA" | "1204" | "1203") => Some(Self::Atk),
+            ("3206", "0861" | "0871" | "0881") => Some(Self::Atk),
             ("054C", "0E53") => Some(Self::InzoneH9),
             _ => None,
         }
@@ -648,6 +653,7 @@ mod tests {
     #[test]
     fn serial_protocols_select_frame_length_and_dtr() {
         assert_eq!(SerialProtocol::for_ids("373B", "11CB"), Some(SerialProtocol::Atk));
+        assert_eq!(SerialProtocol::for_ids("3206", "0861"), Some(SerialProtocol::Atk));
         assert_eq!(SerialProtocol::for_ids("1532", "052C"), Some(SerialProtocol::Kraken));
         assert_eq!(SerialProtocol::for_ids("1532", "0000"), None);
         assert_eq!(SerialProtocol::Atk.frame_len(), 64);

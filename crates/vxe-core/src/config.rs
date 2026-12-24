@@ -53,8 +53,6 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "sidebar_collapsed": true,
         "display_summary": "all",
         "display_devices": "all",
-        "display_popup": "all",
-        "display_tip": "all",
         "ui_theme": "light",
         "theme_mode": "manual",
         "theme_light_at": "07:00",
@@ -67,6 +65,12 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "tray_level_mode": "average",
         "tray_level_device": "",
         "tray_icon_style": "bolt",
+        "tray_taskbar_mode": "both",
+        "taskbar_style": "value",
+        "taskbar_color": "color",
+        "taskbar_device_mode": "all",
+        "taskbar_selected": [],
+        "taskbar_offset": 0,
         "alert_base": 1.0,
         "alert_scale": 1.0,
         "alert_sound": true,
@@ -286,6 +290,7 @@ impl Store {
     }
 
     /// Atomic tmp+rename write of a pre-serialized snapshot; safe off the UI thread.
+    #[cfg(test)]
     pub fn write_snapshot(path: &Path, text: &str) -> Result<(), StoreError> {
         let _guard = lock_writes();
         write_atomic(path, text)
@@ -466,6 +471,74 @@ impl Store {
             Some("battery") => "battery",
             _ => "bolt",
         }
+    }
+
+    /// 托盘-任务栏生效组：`both` / `tray` / `taskbar`，脏值回落 `both`。
+    pub fn tray_taskbar_mode(&self) -> &'static str {
+        match self.get("tray_taskbar_mode").and_then(Value::as_str) {
+            Some("tray") => "tray",
+            Some("taskbar") => "taskbar",
+            _ => "both",
+        }
+    }
+
+    /// 任务栏外观：`value` / `fill` / `ring`，脏值回落 `value`。
+    pub fn taskbar_style(&self) -> &'static str {
+        match self.get("taskbar_style").and_then(Value::as_str) {
+            Some("fill") => "fill",
+            Some("ring") => "ring",
+            _ => "value",
+        }
+    }
+
+    /// 任务栏配色：`color` / `white` / `black`，脏值回落 `color`。
+    pub fn taskbar_color(&self) -> &'static str {
+        match self.get("taskbar_color").and_then(Value::as_str) {
+            Some("white") => "white",
+            Some("black") => "black",
+            _ => "color",
+        }
+    }
+
+    /// 全局三档电量配色（`band_colors`）；未配置的档位为 `None`（回落出厂色）。
+    pub fn band_colors(&self) -> crate::ui_logic::BandColors {
+        band_colors_from_value(self.get("band_colors").and_then(Value::as_object))
+    }
+
+    /// 任务栏显示设备：`all` / `selected`，脏值回落 `all`。
+    pub fn taskbar_device_mode(&self) -> &'static str {
+        match self.get("taskbar_device_mode").and_then(Value::as_str) {
+            Some("selected") => "selected",
+            _ => "all",
+        }
+    }
+
+    /// 任务栏自选设备 id（有序）：非数组→空；去空串、保持顺序去重、最多 32 个。
+    pub fn taskbar_selected(&self) -> Vec<String> {
+        const MAX_SELECTED: usize = 32;
+        let Some(Value::Array(items)) = self.get("taskbar_selected") else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = Vec::new();
+        for item in items {
+            let Some(raw) = item.as_str() else {
+                continue;
+            };
+            let id = raw.trim();
+            if id.is_empty() || out.iter().any(|seen| seen == id) {
+                continue;
+            }
+            out.push(id.to_owned());
+            if out.len() >= MAX_SELECTED {
+                break;
+            }
+        }
+        out
+    }
+
+    /// 任务栏效果相对默认贴托盘位置沿任务栏轴的偏移（逻辑 px，拖动产生）；-8000..=8000。
+    pub fn taskbar_offset(&self) -> i32 {
+        clamp_i(self.int_or("taskbar_offset", 0), -8000, 8000) as i32
     }
 
     /// 刷新间隔（秒），这里作为唯一入口统一夹取。
@@ -900,6 +973,29 @@ pub fn hardware_key_of(dev: &Value) -> String {
     format!("id:{}", text_or_empty(dev.get("id")))
 }
 
+/// 解析 `band_colors` / 设备 `colors` 形状的 JSON 对象（`good`/`mid`/`low` → 色名）。
+pub fn band_colors_from_value(map: Option<&Map<String, Value>>) -> crate::ui_logic::BandColors {
+    use crate::ui_logic::{BatteryBand, ColorKey};
+    let mut colors = crate::ui_logic::BandColors::default();
+    let Some(map) = map else {
+        return colors;
+    };
+    for (key, band) in [
+        ("good", BatteryBand::Good),
+        ("mid", BatteryBand::Mid),
+        ("low", BatteryBand::Low),
+    ] {
+        if let Some(color) = map
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(ColorKey::from_str)
+        {
+            colors = colors.with(band, color);
+        }
+    }
+    colors
+}
+
 /// 补齐 `id`/`key`/`label`/`vid`/`pid`/`wired_pid`/`profile`/`bt_addr`/`icon`/
 /// `color`/`link`/`colors`，兼容旧配置。非对象返回 `None`。
 pub fn normalize_device(dev: &Value, index: usize, used: &mut HashSet<String>) -> Option<Value> {
@@ -923,7 +1019,12 @@ pub fn normalize_device(dev: &Value, index: usize, used: &mut HashSet<String>) -
         ("label", id.clone()),
         ("vid", String::new()),
         ("pid", String::new()),
+        ("wired_vid", String::new()),
         ("wired_pid", String::new()),
+        ("wired_match", String::new()),
+        ("wireless_vid", String::new()),
+        ("wireless_pid", String::new()),
+        ("bt_match", String::new()),
         ("profile", String::new()),
         ("bt_addr", String::new()),
     ] {
@@ -1438,6 +1539,70 @@ mod tests {
 
         store.reset_keep_devices().unwrap();
         assert!(store.removed_devices().is_empty());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn taskbar_config_defaults_fallbacks_and_selected_normalization() {
+        let path = temp_config("taskbar-config");
+        let store = Store::load_at(&path);
+        assert_eq!(store.tray_taskbar_mode(), "both");
+        assert_eq!(store.taskbar_style(), "value");
+        assert_eq!(store.taskbar_color(), "color");
+        assert_eq!(store.taskbar_device_mode(), "all");
+        assert!(store.taskbar_selected().is_empty());
+        assert_eq!(store.taskbar_offset(), 0);
+
+        fs::write(
+            &path,
+            r#"{"tray_taskbar_mode":"taskbar","taskbar_style":"ring","taskbar_color":"white","taskbar_device_mode":"selected","taskbar_selected":[" b ","","a","b",7,"c"],"taskbar_offset":-135}"#,
+        )
+        .unwrap();
+        let store = Store::load_at(&path);
+        assert_eq!(store.tray_taskbar_mode(), "taskbar");
+        assert_eq!(store.taskbar_style(), "ring");
+        assert_eq!(store.taskbar_color(), "white");
+        assert_eq!(store.taskbar_device_mode(), "selected");
+        assert_eq!(store.taskbar_selected(), vec!["b", "a", "c"]);
+        assert_eq!(store.taskbar_offset(), -135);
+
+        let mut custom = store.data().clone();
+        custom.insert("tray_taskbar_mode".into(), json!("bogus"));
+        custom.insert("taskbar_style".into(), json!(7));
+        custom.insert("taskbar_color".into(), json!("weird"));
+        custom.insert("taskbar_device_mode".into(), json!("weird"));
+        custom.insert("taskbar_selected".into(), json!("not-an-array"));
+        custom.insert("taskbar_offset".into(), json!("far"));
+        fs::write(&path, serde_json::to_string(&custom).unwrap()).unwrap();
+        let store = Store::load_at(&path);
+        assert_eq!(store.tray_taskbar_mode(), "both");
+        assert_eq!(store.taskbar_style(), "value");
+        assert_eq!(store.taskbar_color(), "color");
+        assert_eq!(store.taskbar_device_mode(), "all");
+        assert!(store.taskbar_selected().is_empty());
+        assert_eq!(store.taskbar_offset(), 0);
+
+        let mut clamped = store.data().clone();
+        clamped.insert("taskbar_offset".into(), json!(999_999));
+        fs::write(&path, serde_json::to_string(&clamped).unwrap()).unwrap();
+        assert_eq!(Store::load_at(&path).taskbar_offset(), 8000);
+        clamped.insert("taskbar_offset".into(), json!(-999_999));
+        fs::write(&path, serde_json::to_string(&clamped).unwrap()).unwrap();
+        assert_eq!(Store::load_at(&path).taskbar_offset(), -8000);
+
+        let many: Vec<String> = (0..40).map(|i| format!("d{i}")).collect();
+        fs::write(&path, json!({"taskbar_selected": many}).to_string()).unwrap();
+        let store = Store::load_at(&path);
+        let selected = store.taskbar_selected();
+        assert_eq!(selected.len(), 32);
+        assert_eq!(selected[0], "d0");
+        assert_eq!(selected[31], "d31");
+
+        let mut store = Store::load_at(&path);
+        store.reset_keep_devices().unwrap();
+        assert!(store.taskbar_selected().is_empty());
+        assert_eq!(store.taskbar_offset(), 0);
+        assert_eq!(store.tray_taskbar_mode(), "both");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

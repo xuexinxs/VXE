@@ -46,6 +46,19 @@ impl ColorKey {
         }
     }
 
+    /// 调色板 RGB（与 tokens.css `--pal-*` 一致），供托盘 / 任务栏等无主题层使用。
+    #[must_use]
+    pub const fn rgb(self) -> [u8; 3] {
+        match self {
+            ColorKey::Blue => [0x4c, 0x8d, 0xff],
+            ColorKey::Red => [0xff, 0x6b, 0x6b],
+            ColorKey::Green => [0x4a, 0xde, 0x80],
+            ColorKey::Purple => [0x9d, 0x7c, 0xff],
+            ColorKey::Amber => [0xff, 0xb0, 0x20],
+            ColorKey::Cyan => [0x2d, 0xd4, 0xbf],
+        }
+    }
+
     /// 解析色名；未知值返回 `None`（TS `isColorKey` 的守卫作用）。
     #[allow(clippy::should_implement_trait)] // 返回 Option 的宽松解析，不是 FromStr
     pub fn from_str(value: &str) -> Option<Self> {

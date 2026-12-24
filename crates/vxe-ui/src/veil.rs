@@ -183,7 +183,8 @@ pub fn ripple_ring_rgba() -> RgbaImage {
     RgbaImage::from_fn(RIPPLE_RING_SIZE, RIPPLE_RING_SIZE, |x, y| {
         let dx = x as f32 + 0.5 - center;
         let dy = y as f32 + 0.5 - center;
-        let d = ((dx * dx + dy * dy).sqrt() / radius).clamp(0.0, 1.0);
+        let dist = (dx * dx + dy * dy).sqrt();
+        let d = (dist / radius).clamp(0.0, 1.0);
         let mut color = [0.0f32; 4];
         for pair in RIPPLE_STOPS.windows(2) {
             let (o0, c0) = pair[0];
@@ -196,11 +197,16 @@ pub fn ripple_ring_rgba() -> RgbaImage {
                 break;
             }
         }
+        // The preview's element clips its gradient to a circle (`border-radius:
+        // 50%`); the square texture must do the same or the ring's tail gets
+        // cut along the texture edges. Keep two empty texels at the border so
+        // the quad's outer pixel row never filters ring texels.
+        let circle = (center - 2.0 + 0.5 - dist).clamp(0.0, 1.0);
         image::Rgba([
             (color[0] * 255.0).round().clamp(0.0, 255.0) as u8,
             (color[1] * 255.0).round().clamp(0.0, 255.0) as u8,
             (color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-            (color[3] * 255.0).round().clamp(0.0, 255.0) as u8,
+            (color[3] * circle * 255.0).round().clamp(0.0, 255.0) as u8,
         ])
     })
 }
@@ -216,6 +222,7 @@ pub fn ripple_layer(
     zoom: f32,
     rings: [Option<RippleRing>; 2],
     image: Arc<RenderImage>,
+    corner_radius: f32,
 ) -> Div {
     let mut layer = div().absolute().inset_0();
     for ring in rings.into_iter().flatten() {
@@ -227,6 +234,12 @@ pub fn ripple_layer(
             continue;
         }
         let image = image.clone();
+        let mask = Corners {
+            top_left: px(corner_radius),
+            top_right: px(corner_radius),
+            bottom_right: px(corner_radius),
+            bottom_left: px(corner_radius),
+        };
         layer = layer.child(
             div()
                 .absolute()
@@ -244,10 +257,11 @@ pub fn ripple_layer(
                             {
                                 return;
                             }
-                            let _ = window.paint_image(
+                            let _ = window.paint_image_with_mask(
                                 bounds,
                                 bounds,
                                 Corners::default(),
+                                mask,
                                 image.clone(),
                                 0,
                                 false,
@@ -330,6 +344,17 @@ mod tests {
         assert_eq!(center.0[3], 0, "hollow centre");
         let corner = image.get_pixel(0, 0);
         assert_eq!(corner.0[3], 0, "transparent outside the band");
+        // Outside the CSS circle clip (`border-radius: 50%`) the texture is
+        // empty, even where the farthest-corner gradient would still be opaque.
+        let outside = image.get_pixel(228, 218);
+        assert_eq!(outside.0[3], 0, "transparent outside the inscribed circle");
+        for y in [RIPPLE_RING_SIZE - 1, RIPPLE_RING_SIZE - 2] {
+            assert_eq!(
+                image.get_pixel(RIPPLE_RING_SIZE / 2, y).0[3],
+                0,
+                "empty border row {y}"
+            );
+        }
         // Around 60% of the farthest-corner radius the ring is brightest.
         let r = (RIPPLE_RING_SIZE as f32 * 0.5 * std::f32::consts::SQRT_2 * 0.60) as u32;
         let band = image.get_pixel(RIPPLE_RING_SIZE / 2 + r, RIPPLE_RING_SIZE / 2);
