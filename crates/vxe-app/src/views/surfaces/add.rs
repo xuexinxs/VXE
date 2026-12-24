@@ -163,11 +163,18 @@ pub fn model_choices(catalog: &[ModelChoice], model_id: &str, label: &str) -> Ve
         keywords: String::new(),
     }];
     for choice in catalog {
+        let keywords = if choice.search.trim().is_empty() {
+            choice.keywords.clone()
+        } else if choice.keywords.trim().is_empty() {
+            choice.search.clone()
+        } else {
+            format!("{} {}", choice.keywords.trim(), choice.search.trim())
+        };
         rows.push(Choice {
             id: choice.id.clone(),
             label: choice.label.clone(),
             detail: choice.vendor.clone(),
-            keywords: choice.keywords.clone(),
+            keywords,
         });
     }
     if !model_id.is_empty() && !rows.iter().any(|row| row.id == model_id) {
@@ -208,13 +215,13 @@ pub struct ChoiceGroup {
 
 /// Split choices into vendor groups; a query filters label / vendor / keywords.
 pub fn choice_groups(choices: &[Choice], query: &str) -> Vec<ChoiceGroup> {
-    let query = query.trim().to_lowercase();
+    let tokens = vxe_core::library::parse_tokens(query);
     let mut groups: Vec<ChoiceGroup> = Vec::new();
     for choice in choices.iter().filter(|choice| !choice.id.is_empty()) {
-        if !query.is_empty() {
+        if !tokens.is_empty() {
             let haystack =
                 format!("{} {} {}", choice.label, choice.detail, choice.keywords).to_lowercase();
-            if !haystack.contains(&query) {
+            if !tokens.iter().all(|token| haystack.contains(token.as_str())) {
                 continue;
             }
         }
@@ -729,6 +736,7 @@ pub fn validate_form(device: &DiscoveredDevice, form: &AddForm) -> Result<(), St
     if device.vid.trim().is_empty()
         && device.pid.trim().is_empty()
         && device.bt_addr.trim().is_empty()
+        && device.instance.trim().is_empty()
     {
         return Err("设备没有可用的硬件标识".to_owned());
     }
@@ -3293,6 +3301,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: "CAFE:1234 k98-profile".to_owned(),
             },
             ModelChoice {
                 id: "vxe-r1".to_owned(),
@@ -3308,6 +3317,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
         ];
         let rows = model_choices(&catalog, "k98", "凌豹 K98");
@@ -3318,6 +3328,9 @@ mod tests {
         assert_eq!(rows[2].id, "vxe-r1");
         assert_eq!(choice_label(&rows, "vxe-r1", "?"), "威界 VXE R1 鼠标");
         assert_eq!(choice_label(&rows, "", "?"), "请选择型号");
+        // 搜索附加文本（VID:PID / 协议）也能命中，与设备库搜索对齐。
+        assert_eq!(choice_groups(&rows, "cafe:1234")[0].items[0].id, "k98");
+        assert_eq!(choice_groups(&rows, "k98-profile")[0].items[0].id, "k98");
 
         // Unknown ids are still displayable as the current value.
         let extra = model_choices(&catalog, "other", "自定义型号");
@@ -3415,6 +3428,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
             ModelChoice {
                 id: "b".to_owned(),
@@ -3430,6 +3444,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
         ];
         assert!(validate_form(&candidate, &form).is_err());
@@ -3455,6 +3470,12 @@ mod tests {
         assert!(validate_form(&blind, &form).is_err());
         blind.bt_addr = "AA:BB".to_owned();
         assert!(validate_form(&blind, &form).is_ok());
+
+        // 通道设备（HID++ / USB 串口等）没有 VID/PID，靠稳定实例路径识别。
+        let mut channel = device("path#1", "", "");
+        assert!(validate_form(&channel, &form).is_err());
+        channel.instance = "path#1".to_owned();
+        assert!(validate_form(&channel, &form).is_ok());
     }
 
     #[test]
@@ -3494,6 +3515,7 @@ mod tests {
             wireless_vid: String::new(),
             wireless_pid: String::new(),
             bt_match: String::new(),
+            search: String::new(),
         };
         let mut shared = device("shared", "373B", "10C9");
         shared.model_candidates = vec![
@@ -3572,6 +3594,12 @@ mod tests {
 
         let by_vendor = choice_groups(&choices, "凌豹");
         assert_eq!(by_vendor[0].items[0].id, "k98");
+
+        // 多词：与设备库搜索一致，按 AND 匹配标签 / 厂家 / 关键词。
+        let multi = choice_groups(&choices, "VXE 威界");
+        assert_eq!(multi.len(), 1);
+        assert_eq!(multi[0].items[0].id, "vxe-v3");
+        assert_eq!(choice_groups(&choices, "凌豹  K98").len(), 1);
         assert!(choice_groups(&choices, "没有这个").is_empty());
         assert!(
             choice_groups(&choices, "")
@@ -3616,6 +3644,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
             ModelChoice {
                 id: "y".to_owned(),
@@ -3631,6 +3660,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
         ];
         let scan2 = vec![ambiguous, device("plain", "5555", "0005")];
@@ -3731,6 +3761,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
             ModelChoice {
                 id: "vxe-r1".to_owned(),
@@ -3746,6 +3777,7 @@ mod tests {
                 wireless_vid: String::new(),
                 wireless_pid: String::new(),
                 bt_match: String::new(),
+                search: String::new(),
             },
         ];
         assert_eq!(auto_model_choice(&cross), None);
@@ -3963,6 +3995,7 @@ mod tests {
             wireless_vid: "20BC".to_owned(),
             wireless_pid: "5127".to_owned(),
             bt_match: "鲲鹏 40".to_owned(),
+            search: String::new(),
         };
         let applied = ConnectionFields::from_model_choice(&choice);
         assert_eq!(applied.wired_vid, "20DD");

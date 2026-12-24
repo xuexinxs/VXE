@@ -71,6 +71,25 @@ fn pick_profile<'a>(
     })
 }
 
+/// 已知不含电池的底座/灯控/伴生接口，扫描候选阶段直接忽略，
+/// 避免它们因 VID 通配协议被列进「添加设备」并误报多设备共用。
+const NON_BATTERY_ACCESSORY_IDS: &[(&str, &str)] = &[
+    ("3837", "6008"), // 迈从 MCHOSE V9 Turbo+ 2.4G 接收器伴生灯效口
+    ("3837", "1012"), // 迈从 MCHOSE MagDock 充电底座
+    ("1532", "00A4"), // 雷蛇 Razer Mouse Dock Pro
+    ("1532", "003F"), // 雷蛇 Razer Naga Epic Chroma 底座
+];
+
+fn is_non_battery_accessory(vid: &str, pid: &str) -> bool {
+    let vid = vid.trim();
+    let pid = pid.trim();
+    NON_BATTERY_ACCESSORY_IDS
+        .iter()
+        .any(|(ignored_vid, ignored_pid)| {
+            vid.eq_ignore_ascii_case(ignored_vid) && pid.eq_ignore_ascii_case(ignored_pid)
+        })
+}
+
 /// 共用 VID:PID 的候选型号是否落到不同的读写协议上。
 ///
 /// 协议等价（如 0C45:FEFE 的 eweadn-x87 与 sonix-keyboard）不算冲突，
@@ -416,7 +435,7 @@ pub fn scan_batch(dirs: &[PathBuf], known: &[DeviceSpec]) -> ScanBatch {
     let scan_start = Instant::now();
     let (table, model_table) = load_scan_tables(dirs);
     let devices = scan_with_tables(&table, &model_table, known, scan_start);
-    let models = model_choices_from_table(&model_table);
+    let models = model_catalog_choices(&model_table);
     ScanBatch { devices, models }
 }
 
@@ -620,6 +639,9 @@ fn scan_with_tables(
             continue;
         }
         if device.is_bluetooth && wgi_matches(&wgi_devices, &device.vid, &device.pid) {
+            continue;
+        }
+        if is_non_battery_accessory(&device.vid, &device.pid) {
             continue;
         }
         if !is_hid_candidate(&device, table) {
@@ -937,9 +959,120 @@ fn scan_with_tables(
 }
 
 fn model_choices_from_table(table: &HashMap<String, models::Model>) -> Vec<models::ModelChoice> {
-    let mut items: Vec<models::ModelChoice> = table.values().map(models::choice).collect();
-    items.sort_by(|a, b| a.vendor.cmp(&b.vendor).then_with(|| a.label.cmp(&b.label)));
+    let mut items: Vec<models::ModelChoice> = table
+        .values()
+        .map(models::choice)
+        .map(display_choice)
+        .collect();
+    items.sort_by(|a, b| {
+        a.vendor
+            .cmp(&b.vendor)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     items
+}
+
+/// 下拉型号名与设备库显示名一致；映射后的原名留在关键词里保证可搜。
+fn display_choice(mut choice: models::ModelChoice) -> models::ModelChoice {
+    choice.vendor = vxe_core::library::normalize_brand(&choice.vendor);
+    let raw = choice.label.trim().to_owned();
+    let label = vxe_core::ui_logic::display_label(&raw);
+    let keywords = choice.keywords.trim().to_owned();
+    choice.keywords = if label != raw {
+        if keywords.is_empty() {
+            raw
+        } else {
+            format!("{keywords} {raw}")
+        }
+    } else {
+        keywords
+    };
+    choice.label = label;
+    choice
+}
+
+/// 添加窗型号目录：VID/PID 型号表 + 设备库里的具名通用通道型号，两边对齐。
+fn model_catalog_choices(table: &HashMap<String, models::Model>) -> Vec<models::ModelChoice> {
+    let mut items = model_choices_from_table(table);
+    let reserved: HashSet<String> = items.iter().map(|choice| choice.id.clone()).collect();
+    items.extend(named_model_choices(&reserved));
+    items.sort_by(|a, b| {
+        a.vendor
+            .cmp(&b.vendor)
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items
+}
+
+fn named_model_choices(reserved: &HashSet<String>) -> Vec<models::ModelChoice> {
+    let mut used = reserved.clone();
+    crate::named_library_models()
+        .into_iter()
+        .map(|named| {
+            let raw_label = named.label.trim();
+            let label = vxe_core::ui_logic::display_label(raw_label);
+            let keywords = named.keywords.trim().to_owned();
+            let icon = match named.kind {
+                vxe_core::library::DeviceKind::Mouse => "mouse",
+                vxe_core::library::DeviceKind::Keyboard => "keyboard",
+                vxe_core::library::DeviceKind::Headset => "headset",
+                vxe_core::library::DeviceKind::Gamepad => "gamepad",
+            };
+            let base = format!("{}-{}", named.protocol.trim(), label_slug(&label));
+            let mut id = base.clone();
+            let mut suffix = 2;
+            while !used.insert(id.clone()) {
+                id = format!("{base}-{suffix}");
+                suffix += 1;
+            }
+            let mut search: Vec<String> = named
+                .ids
+                .iter()
+                .map(|item| item.trim().to_owned())
+                .filter(|item| !item.is_empty())
+                .collect();
+            for value in [named.link.trim(), named.protocol.trim()] {
+                if !value.is_empty() && !search.iter().any(|item| item == value) {
+                    search.push(value.to_owned());
+                }
+            }
+            display_choice(models::ModelChoice {
+                id,
+                label: raw_label.to_owned(),
+                vendor: named.vendor.trim().to_owned(),
+                keywords,
+                profile: named.protocol.trim().to_owned(),
+                icon: icon.to_owned(),
+                link: named.link.trim().to_owned(),
+                wired_vid: String::new(),
+                wired_pid: String::new(),
+                wired_match: String::new(),
+                wireless_vid: String::new(),
+                wireless_pid: String::new(),
+                bt_match: String::new(),
+                search: search.join(" "),
+            })
+        })
+        .collect()
+}
+
+fn label_slug(label: &str) -> String {
+    let mut slug = String::new();
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "model".to_owned()
+    } else {
+        slug.to_owned()
+    }
 }
 
 // ---------- 内置模板筛选（全量测试反馈的只读试读） ----------
@@ -1170,6 +1303,9 @@ fn model_label(label: &str) -> String {
 /// 判据与读取层共用 [`hid::device_matches_rule`]，避免两边不一致。
 fn is_hid_candidate(device: &hid::HidDevice, table: &HashMap<String, profiles::Profile>) -> bool {
     if device.vid.is_empty() || device.pid.is_empty() {
+        return false;
+    }
+    if is_non_battery_accessory(&device.vid, &device.pid) {
         return false;
     }
     table.values().any(|profile| {
@@ -1893,6 +2029,97 @@ mod tests {
     }
 
     #[test]
+    fn add_catalog_matches_named_channel_models_in_device_library() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let model_table = models::load(&table);
+        let base = model_choices_from_table(&model_table);
+        let named = crate::named_library_models();
+        let choices = model_catalog_choices(&model_table);
+        assert_eq!(choices.len(), base.len() + named.len());
+        let gpw5 = choices
+            .iter()
+            .find(|choice| choice.label == "罗技 Logitech GPW5 雪豹 鼠标")
+            .expect("GPW5 雪豹 鼠标");
+        assert_eq!(gpw5.vendor, "罗技 Logitech");
+        assert_eq!(gpw5.profile, "hidpp");
+        assert_eq!(gpw5.icon, "mouse");
+        assert_eq!(gpw5.link, "2.4G");
+        assert!(gpw5.keywords.to_lowercase().contains("gpw5"));
+        assert_eq!(gpw5.id, "hidpp-logitech-gpw5");
+        let g735 = choices
+            .iter()
+            .find(|choice| choice.id == "logitech-g735")
+            .expect("G735");
+        assert_eq!(g735.label, "罗技 Logitech G735 无线耳机");
+        assert!(g735.keywords.contains("罗技 Logitech G735 耳机"));
+        let ids: HashSet<&str> = choices.iter().map(|choice| choice.id.as_str()).collect();
+        assert_eq!(ids.len(), choices.len(), "catalog ids stay unique");
+        assert!(choices.windows(2).all(|pair| {
+            (&pair[0].vendor, &pair[0].label, &pair[0].id)
+                <= (&pair[1].vendor, &pair[1].label, &pair[1].id)
+        }));
+    }
+
+    #[test]
+    fn add_catalog_entries_match_device_library_entries() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let model_table = models::load(&table);
+        let named = crate::named_library_models();
+        let catalog = vxe_core::library::collect(&table, &named);
+        let choices = model_catalog_choices(&model_table);
+        let mut library_rows: Vec<_> = catalog
+            .entries
+            .iter()
+            .map(|entry| {
+                let mut extra: Vec<String> = entry
+                    .ids
+                    .iter()
+                    .chain([&entry.link, &entry.protocol])
+                    .map(|item| item.to_lowercase())
+                    .collect();
+                extra.sort();
+                (
+                    entry.label.clone(),
+                    entry.brand.clone(),
+                    entry.keywords.clone(),
+                    entry.link.clone(),
+                    entry.protocol.clone(),
+                    format!("{:?}", entry.kind),
+                    extra.join(" "),
+                )
+            })
+            .collect();
+        let mut add_rows: Vec<_> = choices
+            .iter()
+            .map(|choice| {
+                let mut extra: Vec<String> = choice
+                    .search
+                    .split_whitespace()
+                    .map(str::to_lowercase)
+                    .collect();
+                extra.sort();
+                (
+                    choice.label.clone(),
+                    vxe_core::library::normalize_brand(&choice.vendor),
+                    choice.keywords.clone(),
+                    choice.link.clone(),
+                    choice.profile.clone(),
+                    format!(
+                        "{:?}",
+                        vxe_core::library::DeviceKind::from_icon(&choice.icon)
+                    ),
+                    extra.join(" "),
+                )
+            })
+            .collect();
+        library_rows.sort();
+        add_rows.sort();
+        assert_eq!(add_rows, library_rows);
+    }
+
+    #[test]
     fn low_usage_page_device_is_candidate_when_a_profile_claims_it() {
         // 攻击鲨 / 多彩 Beken 接收器 1D57:FA60 走 usage page 0x000A，
         // 旧的 `>= 0xFF00` 阈值会把它挡在添加页之外，尽管 delux-inphic-passive 早就认领了它。
@@ -1925,6 +2152,68 @@ mod tests {
         assert!(is_hid_candidate(&t9, &table));
         t9.collection_no = Some(5);
         assert!(!is_hid_candidate(&t9, &table));
+    }
+
+    #[test]
+    fn non_battery_accessories_are_ignored_case_insensitively() {
+        for (vid, pid) in [
+            ("3837", "6008"),
+            ("3837", "1012"),
+            ("1532", "00A4"),
+            ("1532", "003F"),
+        ] {
+            assert!(is_non_battery_accessory(vid, pid), "{vid}:{pid}");
+            assert!(
+                is_non_battery_accessory(&vid.to_lowercase(), &pid.to_lowercase()),
+                "lowercase {vid}:{pid}"
+            );
+        }
+        for (vid, pid) in [
+            ("3837", "600A"),
+            ("3837", "600D"),
+            ("3837", "6009"),
+            ("3837", "6045"),
+            ("291D", "385D"),
+            ("1532", "00B6"),
+            ("1532", "00B7"),
+            ("1532", "00C2"),
+            ("1532", "00C3"),
+            ("1532", "00A5"),
+        ] {
+            assert!(!is_non_battery_accessory(vid, pid), "{vid}:{pid}");
+        }
+    }
+
+    #[test]
+    fn ignored_accessories_never_become_hid_candidates() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // 这些接口在忽略前会被 VID 通配协议（mchose-hub-*、razer-90b-feature）认领。
+        assert!(!is_hid_candidate(
+            &basic_device("3837", "6008", 0xFF02, 0x0002),
+            &table
+        ));
+        assert!(!is_hid_candidate(
+            &basic_device("3837", "1012", 0xFF00, 0x0001),
+            &table
+        ));
+        assert!(!is_hid_candidate(
+            &basic_device("1532", "00a4", 0xFF00, 0x0001),
+            &table
+        ));
+        assert!(!is_hid_candidate(
+            &basic_device("1532", "003f", 0xFF00, 0x0001),
+            &table
+        ));
+        // 相邻正常型号不受影响。
+        assert!(is_hid_candidate(
+            &basic_device("3837", "600A", 0xFF90, 0x0001),
+            &table
+        ));
+        assert!(is_hid_candidate(
+            &basic_device("1532", "00B6", 0xFF00, 0x0001),
+            &table
+        ));
     }
 
     #[test]

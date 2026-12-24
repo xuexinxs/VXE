@@ -74,6 +74,9 @@ pub struct ModelChoice {
     pub wireless_pid: String,
     #[serde(default)]
     pub bt_match: String,
+    /// 下拉搜索附加命中文本（VID:PID、连接方式、协议 id）。
+    #[serde(default)]
+    pub search: String,
 }
 
 /// 一次型号识别的结果。`selected` 为空且候选非空 = 需要用户选择。
@@ -91,6 +94,22 @@ impl ModelPick<'_> {
 }
 
 pub fn choice(model: &Model) -> ModelChoice {
+    let mut search = Vec::new();
+    for known in &model.known_ids {
+        for pid in [known.pid.trim(), known.wired_pid.trim()] {
+            if !known.vid.trim().is_empty() && !pid.is_empty() {
+                let pair = format!("{}:{}", known.vid.trim(), pid);
+                if !search.contains(&pair) {
+                    search.push(pair);
+                }
+            }
+        }
+    }
+    for value in [model.link.trim(), model.profile.trim()] {
+        if !value.is_empty() && !search.iter().any(|item| item == value) {
+            search.push(value.to_owned());
+        }
+    }
     ModelChoice {
         id: model.id.clone(),
         label: model.label.clone(),
@@ -110,6 +129,7 @@ pub fn choice(model: &Model) -> ModelChoice {
         wireless_vid: model.wireless_vid.clone(),
         wireless_pid: model.wireless_pid.clone(),
         bt_match: model.bt_match.clone(),
+        search: search.join(" "),
     }
 }
 
