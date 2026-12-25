@@ -22,10 +22,12 @@ use vxe_win::hotkey::{self, HotkeyCombo, HotkeyEvent, HotkeyHandle};
 use vxe_win::hwnd::Surface;
 use vxe_win::sound;
 use vxe_win::taskbar::{BrandIcon, TaskbarHandle, TaskbarUpdate};
-use vxe_win::tray::{TrayHandle, rect_looks_like_chevron};
+use vxe_win::tray::{TrayHandle, TrayIconPayload, rect_looks_like_chevron};
 use vxe_win::winutil;
 
-use crate::services::refresh::{TrayKey, tray_key};
+use crate::services::refresh::{
+    TrayKey, device_tray_entries, render_tray_device_icons, taskbar_is_light, tray_key,
+};
 use crate::state::{AppAction, AppState};
 use crate::views::MainView;
 use crate::views::surfaces::add::AddView;
@@ -299,6 +301,8 @@ pub struct Shell {
     last_window_gone: Option<Instant>,
     /// Last tray icon key + tooltip applied, so unchanged refreshes skip GDI.
     tray_key: RefCell<Option<(TrayKey, String)>>,
+    /// Last per-device tray payloads applied (device mode cache).
+    tray_device_icons: RefCell<Option<Vec<TrayIconPayload>>>,
     /// Notification-area icon visibility currently applied to the tray thread.
     tray_visible: Cell<bool>,
     /// Last taskbar effect key + visibility pushed to the overlay.
@@ -323,6 +327,7 @@ impl Shell {
             gpu_attached,
             last_window_gone: None,
             tray_key: RefCell::new(None),
+            tray_device_icons: RefCell::new(None),
             tray_visible: Cell::new(true),
             taskbar_key: RefCell::new(None),
             diag_fit_restore: None,
@@ -415,8 +420,42 @@ impl Shell {
         }
         if !visible {
             // 隐藏时清缓存，恢复显示后强制重推当前 icon/tip。
-            let had_cache = self.tray_key.borrow_mut().take().is_some();
-            return acted || had_cache;
+            let had_key = self.tray_key.borrow_mut().take().is_some();
+            let had_devices = self.tray_device_icons.borrow_mut().take().is_some();
+            return acted || had_key || had_devices;
+        }
+        if state.store.tray_icon_style() == "device" {
+            // The single-icon cache must not short-circuit after returning
+            // from device mode.
+            *self.tray_key.borrow_mut() = None;
+            let entries = device_tray_entries(
+                &state.devices,
+                &state.statuses,
+                state.store.tray_device_count(),
+            );
+            let warn = state.store.warn_level().clamp(0, 100) as u8;
+            let payloads = render_tray_device_icons(&entries, taskbar_is_light(), warn);
+            if self.tray_device_icons.borrow().as_ref() == Some(&payloads) {
+                return acted;
+            }
+            let ok = self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| tray.set_icons(&payloads));
+            if ok {
+                println!(
+                    "[shell] tray device icons={} visible={}",
+                    payloads.len(),
+                    payloads.iter().filter(|icon| icon.visible).count()
+                );
+                *self.tray_device_icons.borrow_mut() = Some(payloads);
+                acted = true;
+            }
+            return ok || acted;
+        }
+        if self.tray_device_icons.borrow().is_some() {
+            *self.tray_device_icons.borrow_mut() = None;
+            *self.tray_key.borrow_mut() = None;
         }
         let (key, tooltip) = tray_key(&state.store, &state.statuses);
         let (icon_changed, tip_changed) = match self.tray_key.borrow().as_ref() {

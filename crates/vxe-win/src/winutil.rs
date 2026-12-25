@@ -129,6 +129,21 @@ pub fn system_apps_light() -> Option<bool> {
         .map(|value| value != 0)
 }
 
+/// Windows 任务栏主题（`SystemUsesLightTheme`）；读不到时 None。
+pub fn system_taskbar_light() -> Option<bool> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE};
+
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            KEY_QUERY_VALUE,
+        )
+        .and_then(|key| key.get_value::<u32, _>("SystemUsesLightTheme"))
+        .ok()
+        .map(|value| value != 0)
+}
+
 /// 用系统默认浏览器直接打开固定链接（只允许 http/https，不拼接任何参数）。
 ///
 /// 不走 ShellExecuteW：在界面线程回调里它可能因 DDE / 关联对话框阻塞整个

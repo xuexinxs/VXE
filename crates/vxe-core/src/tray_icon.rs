@@ -5,6 +5,8 @@
 //! 低电量闪烁只预渲染当前样式的两帧（约 32 KB），由 `tray.rs` 交替切换。
 
 pub const ICON_SIZE: u32 = 64;
+/// 分设备托盘图标最多显示的数量，与设置页「显示数量」上限一致。
+pub const MAX_DEVICE_ICONS: usize = 5;
 
 /// 闪电顶点（24×24 设计坐标，与 HTML 的 path 一致）。
 const BOLT: [(f32, f32); 6] = [
@@ -354,6 +356,99 @@ fn rounded_rect_contains(x: f32, y: f32, rect: (f32, f32, f32, f32, f32)) -> boo
     dx * dx + dy * dy <= r * r + f32::EPSILON
 }
 
+/// 分设备图标使用的设备轮廓，对应设备配置里的 `icon` 字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DeviceGlyph {
+    Mouse,
+    Keyboard,
+    Headset,
+    Earbuds,
+    Gamepad,
+}
+
+impl DeviceGlyph {
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "keyboard" => Self::Keyboard,
+            "headset" => Self::Headset,
+            "earbuds" => Self::Earbuds,
+            "gamepad" => Self::Gamepad,
+            _ => Self::Mouse,
+        }
+    }
+}
+
+const GLYPH_H: usize = 28;
+const PERCENT_H: usize = 36;
+const PERCENT_Y: usize = 27;
+const GLYPH_COUNT: usize = 5;
+const PERCENT_COUNT: usize = 102;
+const TRAY_WIDTH: usize = ICON_SIZE as usize;
+/// IconPark 线性图标（鼠标 / 键盘 / 耳机 / 耳机仓 / 手柄）预渲染的 64×28 alpha 掩码。
+/// 每个图标 64×28 字节，顺序与 [`DeviceGlyph::index`] 一致。
+const GLYPH_MASKS: &[u8] = include_bytes!("../assets/tray_glyphs.bin");
+/// 0–100% 与 `--` 预渲染的 64×36 alpha 掩码（Arial Narrow Bold），共 102 张。
+const PERCENT_MASKS: &[u8] = include_bytes!("../assets/tray_percents.bin");
+
+const _: () = assert!(GLYPH_MASKS.len() == GLYPH_COUNT * TRAY_WIDTH * GLYPH_H);
+const _: () = assert!(PERCENT_MASKS.len() == PERCENT_COUNT * TRAY_WIDTH * PERCENT_H);
+
+impl DeviceGlyph {
+    #[must_use]
+    pub fn index(self) -> usize {
+        match self {
+            Self::Mouse => 0,
+            Self::Keyboard => 1,
+            Self::Headset => 2,
+            Self::Earbuds => 3,
+            Self::Gamepad => 4,
+        }
+    }
+}
+
+/// 分设备托盘图标：上方 IconPark 设备轮廓、下方尽可能大的电量百分比。
+///
+/// `level` 为 `None` 时显示 `--`。颜色由调用方按任务栏深浅传入（深色任务栏用
+/// 白色、浅色任务栏用深色）。图形占满 64×64 画布，避免在系统缩放到托盘尺寸时
+/// 损失可读性。
+#[must_use]
+pub fn render_device_icon(glyph: DeviceGlyph, level: Option<u8>, color: [u8; 3]) -> Vec<u8> {
+    let glyph_index = glyph.index().min(GLYPH_COUNT - 1);
+    let level_index = match level {
+        Some(level) => usize::from(level.min(100)),
+        None => 101,
+    };
+    let glyph_mask = &GLYPH_MASKS[glyph_index * TRAY_WIDTH * GLYPH_H..][..TRAY_WIDTH * GLYPH_H];
+    let percent_mask =
+        &PERCENT_MASKS[level_index * TRAY_WIDTH * PERCENT_H..][..TRAY_WIDTH * PERCENT_H];
+    let mut rgba = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
+    for py in 0..TRAY_WIDTH {
+        for px in 0..TRAY_WIDTH {
+            let glyph_alpha = if py < GLYPH_H {
+                glyph_mask[py * TRAY_WIDTH + px]
+            } else {
+                0
+            };
+            let text_alpha = if py >= PERCENT_Y && py < PERCENT_Y + PERCENT_H {
+                percent_mask[(py - PERCENT_Y) * TRAY_WIDTH + px]
+            } else {
+                0
+            };
+            let alpha = glyph_alpha.max(text_alpha);
+            if alpha == 0 {
+                continue;
+            }
+            let index = (py * TRAY_WIDTH + px) * 4;
+            rgba[index] = color[0];
+            rgba[index + 1] = color[1];
+            rgba[index + 2] = color[2];
+            rgba[index + 3] = alpha;
+        }
+    }
+    rgba
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,5 +581,25 @@ mod tests {
             assert!(colored_pixels(&on) > colored_pixels(&off), "{style:?}");
             assert!(colored_pixels(&off) > 0, "{style:?} off frame is invisible");
         }
+    }
+
+    #[test]
+    fn device_icons_are_distinct_and_fill_lower_text_band() {
+        let keyboard = render_device_icon(DeviceGlyph::Keyboard, Some(94), [255, 255, 255]);
+        let mouse = render_device_icon(DeviceGlyph::Mouse, Some(94), [255, 255, 255]);
+        assert_eq!(keyboard.len(), 16_384);
+        assert_ne!(keyboard, mouse);
+        assert!(colored_pixels(&keyboard) > 100);
+        // 百分比区域（y >= 27）必须有像素，且 100% 与 94% 不同。
+        let lower = keyboard
+            .chunks_exact(ICON_SIZE as usize * 4)
+            .skip(PERCENT_Y)
+            .map(|row| row.chunks_exact(4).filter(|pixel| pixel[3] > 8).count())
+            .sum::<usize>();
+        assert!(lower > 100);
+        let hundred = render_device_icon(DeviceGlyph::Keyboard, Some(100), [255, 255, 255]);
+        assert_ne!(keyboard, hundred);
+        let idle = render_device_icon(DeviceGlyph::Keyboard, None, [255, 255, 255]);
+        assert_ne!(idle, keyboard);
     }
 }
