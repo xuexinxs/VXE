@@ -30,8 +30,12 @@ use vxe_core::battery::{
 };
 use vxe_core::config::{self, Store, band_colors_from_value};
 use vxe_core::refresh_policy::{TrayLevelSource, average_level, display_level};
-use vxe_core::tray_icon::{IconStyle, Tier, quantize, render_neutral, render_style};
+use vxe_core::tray_icon::{
+    DeviceGlyph, IconStyle, MAX_DEVICE_ICONS, Tier, quantize, render_device_icon, render_neutral,
+    render_style,
+};
 use vxe_core::ui_logic::{BandColors, band_color, band_of};
+use vxe_win::tray::TrayIconPayload;
 use vxe_win::{
     bleadv, bt, gatt, hid, hidbatt, hidpp, passive, rfcomm, serial, stdhid, wgi, xinput,
 };
@@ -641,6 +645,137 @@ pub fn tray_key(store: &Store, statuses: &[DeviceStatus]) -> (TrayKey, String) {
     (key, String::new())
 }
 
+/// 分设备托盘图标的一条数据（一台设备一个托盘图标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceTrayEntry {
+    pub id: String,
+    pub label: String,
+    pub level: Option<u8>,
+    pub glyph: DeviceGlyph,
+    pub charging: bool,
+    /// 在线（正常读取或充电中）才显示托盘图标；休眠/未连接时隐藏但保留槽位。
+    pub visible: bool,
+}
+
+/// 从当前设备状态生成分设备托盘条目，最多 `limit` 台；无可用设备时回退一个 `--` 图标。
+pub fn device_tray_entries(
+    devices: &[Value],
+    statuses: &[DeviceStatus],
+    limit: usize,
+) -> Vec<DeviceTrayEntry> {
+    let specs: Vec<DeviceSpec> = devices.iter().map(DeviceSpec::from_json).collect();
+    let glyph_for = |id: &str| {
+        specs
+            .iter()
+            .find(|spec| spec.id == id)
+            .map(|spec| DeviceGlyph::parse(&spec.icon))
+            .unwrap_or(DeviceGlyph::Mouse)
+    };
+    let limit = limit.clamp(1, MAX_DEVICE_ICONS);
+    let mut entries = Vec::new();
+    for status in statuses {
+        if entries.len() >= limit {
+            break;
+        }
+        let level = status.level.or(status.last);
+        let label = if status.label.trim().is_empty() {
+            status.id.clone()
+        } else {
+            status.label.clone()
+        };
+        // 只有真实在线（Ok）或充电中（有线时接收器可能静默为 Sleep）才显示；
+        // 普通休眠/未连接条目也留在列表里，托盘层只隐藏图标而不删除槽位。
+        let visible = matches!(status.state, BatteryState::Ok)
+            || (status.state == BatteryState::Sleep && status.charging);
+        entries.push(DeviceTrayEntry {
+            id: status.id.clone(),
+            label,
+            level,
+            glyph: glyph_for(&status.id),
+            charging: status.charging,
+            visible,
+        });
+    }
+    if entries.is_empty() {
+        let first = specs.first();
+        let label = first
+            .map(|spec| {
+                if spec.label.trim().is_empty() {
+                    spec.id.clone()
+                } else {
+                    spec.label.clone()
+                }
+            })
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| "VXE".to_owned());
+        entries.push(DeviceTrayEntry {
+            id: first.map(|spec| spec.id.clone()).unwrap_or_default(),
+            label,
+            level: None,
+            glyph: first
+                .map(|spec| DeviceGlyph::parse(&spec.icon))
+                .unwrap_or(DeviceGlyph::Mouse),
+            charging: false,
+            visible: true,
+        });
+    }
+    entries
+}
+
+/// 把分设备条目渲染为 64×64 图标 + 每图标提示文字；颜色随任务栏深浅自适应。
+/// `warn_level` 及以下的设备标记为低电量，闪烁时只让这些图标变红。
+pub fn render_tray_device_icons(
+    entries: &[DeviceTrayEntry],
+    light_taskbar: bool,
+    warn_level: u8,
+) -> Vec<TrayIconPayload> {
+    let color = if light_taskbar {
+        [0x1f, 0x1f, 0x1f]
+    } else {
+        [0xff, 0xff, 0xff]
+    };
+    entries
+        .iter()
+        .take(MAX_DEVICE_ICONS)
+        .map(|entry| {
+            let level = entry
+                .level
+                .map(|level| format!("{level}%"))
+                .unwrap_or_else(|| "--".to_owned());
+            let mut tooltip = format!("{} · {level}", entry.label);
+            if entry.charging {
+                tooltip.push_str("（充电中）");
+            }
+            TrayIconPayload {
+                key: entry.id.clone(),
+                rgba: render_device_icon(entry.glyph, entry.level, color),
+                tooltip,
+                visible: entry.visible,
+                alert: entry
+                    .level
+                    .is_some_and(|level| level <= warn_level.min(100)),
+            }
+        })
+        .collect()
+}
+
+/// 任务栏是否为浅色主题（缓存 3 秒，避免刷新循环里频繁读注册表）。
+pub fn taskbar_is_light() -> bool {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    static CACHE: LazyLock<Mutex<Option<(Instant, bool)>>> = LazyLock::new(|| Mutex::new(None));
+    let mut guard = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, value)) = *guard
+        && at.elapsed() < Duration::from_secs(3)
+    {
+        return value;
+    }
+    let value = vxe_win::winutil::system_taskbar_light().unwrap_or(false);
+    *guard = Some((Instant::now(), value));
+    value
+}
+
 /// Build the pseudo status vector from configured devices and cached levels.
 ///
 /// `last_levels` is the raw `config.json` map (`id → level`). Unknown/mistyped
@@ -954,6 +1089,40 @@ mod tests {
         assert_eq!(tray_key(&min, &statuses).0.level, 30);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
         std::fs::remove_dir_all(min_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn device_tray_entries_keep_hidden_slots_and_mark_low_battery() {
+        let devices = vec![
+            json!({"id": "m", "label": "Mouse", "icon": "mouse"}),
+            json!({"id": "k", "label": "Keyboard", "icon": "keyboard"}),
+        ];
+        let statuses = [
+            status("m", BatteryState::Ok, Some(15), None),
+            status("k", BatteryState::Sleep, None, Some(80)),
+        ];
+
+        let entries = device_tray_entries(&devices, &statuses, 5);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].glyph, DeviceGlyph::Mouse);
+        assert!(entries[0].visible);
+        assert_eq!(entries[1].glyph, DeviceGlyph::Keyboard);
+        assert_eq!(entries[1].level, Some(80));
+        assert!(!entries[1].visible, "sleeping device keeps slot but hides");
+
+        let icons = render_tray_device_icons(&entries, false, 20);
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0].key, "m");
+        assert!(icons[0].visible);
+        assert!(icons[0].alert, "15% is at or below warn level 20");
+        assert!(icons[0].tooltip.contains("15%"));
+        assert_eq!(icons[0].rgba.len(), (64 * 64 * 4) as usize);
+        assert!(!icons[1].visible);
+        assert!(!icons[1].alert);
+
+        let limited = device_tray_entries(&devices, &statuses, 1);
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].id, "m");
     }
 
     #[test]

@@ -2622,6 +2622,7 @@ struct SnapshotData {
     taskbar_device_mode: String,
     taskbar_selected: Vec<String>,
     tray_icon_style: String,
+    tray_device_count: usize,
     tray_level_mode: String,
     tray_blink_seconds: u64,
     autostart: bool,
@@ -2696,6 +2697,7 @@ fn snapshot(state: &AppState) -> Snapshot {
         taskbar_device_mode: state.store.taskbar_device_mode().to_owned(),
         taskbar_selected: state.store.taskbar_selected(),
         tray_icon_style: state.store.tray_icon_style().to_owned(),
+        tray_device_count: state.store.tray_device_count(),
         tray_level_mode: state.store.tray_level_mode().to_owned(),
         tray_blink_seconds: state.store.tray_blink_seconds(),
         autostart: state
@@ -9330,6 +9332,7 @@ fn settings_page(
         SegmentedOption::new("bolt", "闪电"),
         SegmentedOption::new("ring", "圆环"),
         SegmentedOption::new("battery", "电池"),
+        SegmentedOption::new("device", "设备"),
     ];
     for (option, kind) in style_options.iter_mut().zip([
         vxe_ui::icons::TrayStyleIcon::Bolt,
@@ -9359,7 +9362,7 @@ fn settings_page(
         settings_row(
             "settings-row-tray-style",
             "托盘图标样式",
-            Some("托盘图标外观：闪电 / 圆环 / 电池"),
+            Some("托盘图标外观：闪电 / 圆环 / 电池 / 设备（每台设备独立图标）"),
             HintTone::Muted,
             RowSize::Sub,
             tray_style,
@@ -9368,6 +9371,39 @@ fn settings_page(
         )
         .into_any_element(),
     );
+    if snap.tray_icon_style == "device" {
+        let count_state = state.clone();
+        let count_step = stepper(
+            "settings-tray-count",
+            snap.tray_device_count as f32,
+            1.0,
+            5.0,
+            1.0,
+            |value| format!("{} 台", value.round() as i64),
+            move |value: f32, _, cx| {
+                persist_store(
+                    &count_state,
+                    "tray_device_count",
+                    serde_json::json!(value.round() as i64),
+                    cx,
+                )
+            },
+            style,
+        );
+        tray_children.push(
+            settings_row(
+                "settings-row-tray-count",
+                "显示数量",
+                Some("分设备托盘模式下最多显示的设备数（1–5 台）"),
+                HintTone::Muted,
+                RowSize::Sub,
+                count_step,
+                metrics,
+                style,
+            )
+            .into_any_element(),
+        );
+    }
 
     // ---- 托盘-任务栏 -------------------------------------------------------
     let tray_taskbar_state = state.clone();
