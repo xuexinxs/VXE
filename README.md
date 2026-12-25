@@ -5,6 +5,10 @@
 </p>
 
 <p align="center">
+  <a href="https://qm.qq.com/q/IizqHLKTuY"><img src="VXES/qq.svg" width="20" alt="QQ 群" align="absmiddle" /> QQ 交流群：1139048031</a>
+</p>
+
+<p align="center">
   <img src="VXES/1.png" width="778" alt="主面板总览（焦点画廊）" />
 </p>
 
