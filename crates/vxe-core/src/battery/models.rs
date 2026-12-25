@@ -31,6 +31,10 @@ pub struct Model {
     pub known_ids: Vec<KnownId>,
     #[serde(default)]
     pub model_code: Option<u16>,
+    /// 协议自报身份码集合：CompX 0x10 的 CID/MID、MCHOSE 0x0900 的配对本体 PID 等。
+    /// 仅当读取到的身份码精确命中集合中的值时才自动选中本型号。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity_codes: Vec<u16>,
     /// HID 产品串匹配片段（不区分大小写）；空 = 不参与产品名匹配。
     #[serde(default)]
     pub products: Vec<String>,
@@ -50,6 +54,13 @@ pub struct Model {
     /// 蓝牙连接时匹配的 PnP 设备名称关键词，多个关键词用逗号分隔。
     #[serde(default)]
     pub bt_match: String,
+}
+
+impl Model {
+    #[must_use]
+    pub fn matches_identity(&self, code: u16) -> bool {
+        self.model_code == Some(code) || self.identity_codes.contains(&code)
+    }
 }
 
 /// 添加窗下拉用的轻量选项。
@@ -137,7 +148,7 @@ pub fn choice(model: &Model) -> ModelChoice {
 const MODELS_JSON: &str = r#"{
   "rainy75-keyboard": {
     "label": "WOB Rainy 75 键盘",
-    "vendor": "WOB",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "rainy75-keyboard",
@@ -153,7 +164,7 @@ const MODELS_JSON: &str = r#"{
       "RAINY75",
       "WIRELESS GAMING KEYBOARD"
     ],
-    "keywords": "Rainy 75 WOB"
+    "keywords": "WOB Rainy 75 键盘 WOB / PMO 320F 5088"
   },
   "vxe-r1": {
     "label": "威界 VXE R1 鼠标",
@@ -167,6 +178,13 @@ const MODELS_JSON: &str = r#"{
         "pid": "10C9",
         "wired_pid": "10C7"
       }
+    ],
+    "identity_codes": [
+      523,
+      524,
+      569,
+      579,
+      639
     ],
     "products": [
       "R1"
@@ -185,6 +203,9 @@ const MODELS_JSON: &str = r#"{
         "pid": "10C9",
         "wired_pid": "10C7"
       }
+    ],
+    "identity_codes": [
+      584
     ],
     "products": [
       "V3"
@@ -1295,7 +1316,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "mchose-v9-turbo-plus"
   },
   "mchose-v9-turbo": {
-    "label": "迈从 MCHOSE V9 Turbo 耳机",
+    "label": "迈从 MCHOSE V9 Turbo 耳机（3837:600D）",
     "vendor": "迈从 MCHOSE",
     "icon": "headset",
     "link": "2.4G",
@@ -1310,7 +1331,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v9 turbo"
     ],
-    "keywords": "V9 Turbo 迈从",
+    "keywords": "迈从 MCHOSE V9 Turbo 耳机（3837:600D） 3837 600D",
     "id": "mchose-v9-turbo"
   },
   "mchose-x9": {
@@ -1528,11 +1549,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": []
   },
   "mchose-g98-v3": {
-    "label": "迈从 MCHOSE G98 V3 鼠标",
+    "label": "迈从 MCHOSE G98 V3 键盘",
     "vendor": "迈从 MCHOSE",
-    "icon": "mouse",
+    "icon": "keyboard",
     "link": "2.4G",
-    "profile": "mchose-a7-v3",
+    "profile": "mchose-qhw-0900-keyboard",
     "known_ids": [
       {
         "vid": "3837",
@@ -1540,9 +1561,40 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "wired_pid": ""
       }
     ],
-    "keywords": "MCHOSE G98 V3 迈从 鼠标",
-    "id": "mchose-g98-v3",
-    "products": []
+    "identity_codes": [
+      8229,
+      8230
+    ],
+    "products": [
+      "g98 v3",
+      "g98v3"
+    ],
+    "keywords": "迈从 MCHOSE G98 V3 键盘 G98V3 3837 1015 0x2025 2025",
+    "id": "mchose-g98-v3"
+  },
+  "mchose-k87-v3": {
+    "label": "迈从 MCHOSE K87 V3 键盘",
+    "vendor": "迈从 MCHOSE",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "mchose-qhw-0900-keyboard",
+    "known_ids": [
+      {
+        "vid": "3837",
+        "pid": "1015",
+        "wired_pid": ""
+      }
+    ],
+    "identity_codes": [
+      8227,
+      8228
+    ],
+    "products": [
+      "k87 v3",
+      "k87v3"
+    ],
+    "keywords": "迈从 MCHOSE K87 V3 键盘 K87V3 3837 1015 0x2023 2023",
+    "id": "mchose-k87-v3"
   },
   "mchose-a5-ultra": {
     "label": "迈从 MCHOSE A5 Ultra 鼠标",
@@ -1692,7 +1744,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lofree-hypace": {
     "label": "洛斐 Lofree Hypace 鼠标",
-    "vendor": "Lofree",
+    "vendor": "洛斐 Lofree",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -1711,7 +1763,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "hypace"
     ],
-    "keywords": "Lofree 洛斐 Hypace 鼠标",
+    "keywords": "洛斐 Lofree Hypace 鼠标 3554 FB16 FB14",
     "id": "lofree-hypace"
   },
   "attack-shark-r11-ultra": {
@@ -1908,7 +1960,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "g7 pro"
     ],
-    "keywords": "GameSir 盖世小鸡 G7 Pro 手柄",
+    "keywords": "盖世小鸡 GameSir G7 Pro 手柄（0B 查询） 3537 10B7 10C7 10C8 10C9 10CA 10CB 10CC 10CD 10CE 10FD 10FE",
     "id": "gamesir-g7-pro-editions"
   },
   "gamesir-nova-vision": {
@@ -2067,7 +2119,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lenovo-voip-headset": {
     "label": "联想 Lenovo 无线 VoIP 耳机",
-    "vendor": "联想",
+    "vendor": "联想 Lenovo",
     "icon": "headset",
     "link": "2.4G",
     "profile": "lenovo-voip-headset",
@@ -2081,7 +2133,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "voip"
     ],
-    "keywords": "Lenovo 联想 VoIP 耳机",
+    "keywords": "联想 Lenovo 无线 VoIP 耳机 17EF A07D",
     "id": "lenovo-voip-headset"
   },
   "msi-versa-300-elite": {
@@ -2143,7 +2195,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "jabra-link-390": {
     "label": "捷波朗 Jabra Link 390 无线耳机",
-    "vendor": "Jabra",
+    "vendor": "捷波朗 Jabra",
     "icon": "headset",
     "link": "2.4G",
     "profile": "jabra-link-390",
@@ -2172,7 +2224,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "jabra"
     ],
-    "keywords": "Jabra 捷波朗 Link 390 Evolve 耳机",
+    "keywords": "捷波朗 Jabra Link 390 无线耳机 0B0E 2E50 2E51 2E56 2E57",
     "id": "jabra-link-390"
   },
   "steam-controller-2015": {
@@ -2368,7 +2420,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "wob-wave75": {
     "label": "WOB Wave75 键盘",
-    "vendor": "WOB",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "rainy75-keyboard",
@@ -2383,7 +2435,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "wave 75",
       "wave75"
     ],
-    "keywords": "Wave75 WOB 键盘",
+    "keywords": "WOB Wave75 键盘 WOB / PMO 320F 5088",
     "id": "wob-wave75"
   },
   "mchose-g87-v2-1k": {
@@ -2541,7 +2593,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "wob-zen65": {
     "label": "WOB Zen65 RGB 键盘",
-    "vendor": "WOB",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "zen65-wobhub",
@@ -2555,7 +2607,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "zen65"
     ],
-    "keywords": "Zen65 RGB WOB WOBHub 键盘",
+    "keywords": "WOB Zen65 RGB 键盘 WOB / PMO 36B0 3025",
     "id": "wob-zen65"
   },
   "leobog-k98-pro": {
@@ -2578,7 +2630,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "leobog-k98-pro"
   },
   "mchose-v9-pro": {
-    "label": "迈从 MCHOSE V9 PRO 耳机",
+    "label": "迈从 MCHOSE V9 PRO 耳机（291D:385D）",
     "vendor": "迈从 MCHOSE",
     "icon": "headset",
     "link": "2.4G",
@@ -2594,7 +2646,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "mchose v9 pro",
       "v9 pro"
     ],
-    "keywords": "V9 PRO 耳机 迈从",
+    "keywords": "迈从 MCHOSE V9 PRO 耳机（291D:385D） 291D 385D",
     "id": "mchose-v9-pro"
   },
   "mchose-s9-pro": {
@@ -2657,7 +2709,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "mchose-v9"
   },
   "razer-viper-v2-pro": {
-    "label": "雷蛇 Razer 毒蝰 Viper V2 Pro 鼠标",
+    "label": "雷蛇 Razer Viper V2 Pro 鼠标",
     "vendor": "雷蛇 Razer",
     "icon": "mouse",
     "link": "2.4G",
@@ -2673,7 +2725,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "viper v2 pro",
       "viper v2"
     ],
-    "keywords": "Viper V2 Pro 毒蝰 雷蛇 鼠标 90B",
+    "keywords": "雷蛇 Razer Viper V2 Pro 鼠标 毒蝰 Viper V2 Pro 无线鼠标 1532 00A5 00A6",
     "id": "razer-viper-v2-pro"
   },
   "audeze-maxwell-xbox": {
@@ -2696,7 +2748,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "maxwell xbox"
     ],
-    "keywords": "Maxwell Xbox USB-C Audeze",
+    "keywords": "奥帝兹 Audeze Maxwell Xbox 耳机 3329 4B18 4B1E",
     "icon": "headset"
   },
   "skullcandy-plyr": {
@@ -2764,7 +2816,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "audeze-maxwell": {
     "id": "audeze-maxwell",
     "label": "奥帝兹 Audeze Maxwell 耳机",
-    "vendor": "Audeze",
+    "vendor": "奥帝兹 Audeze",
     "icon": "headset",
     "link": "2.4G",
     "profile": "audeze-maxwell",
@@ -2783,12 +2835,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "maxwell wireless"
     ],
-    "keywords": "奥帝兹 Audeze Maxwell 耳机 Audeze"
+    "keywords": "奥帝兹 Audeze Maxwell 耳机 3329 4B19 4B1A"
   },
   "audeze-maxwell-2": {
     "id": "audeze-maxwell-2",
     "label": "奥帝兹 Audeze Maxwell 2 耳机",
-    "vendor": "Audeze",
+    "vendor": "奥帝兹 Audeze",
     "icon": "headset",
     "link": "2.4G",
     "profile": "audeze-maxwell",
@@ -2817,7 +2869,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "maxwell 2"
     ],
-    "keywords": "奥帝兹 Audeze Maxwell 2 耳机 Audeze"
+    "keywords": "奥帝兹 Audeze Maxwell 2 耳机 3329 4B28 4B29 4BA8 4BA9"
   },
   "corsair-hs80-max": {
     "id": "corsair-hs80-max",
@@ -3409,7 +3461,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "rog-cetra-open": {
     "id": "rog-cetra-open",
-    "label": "华硕 ROG Cetra Open Wireless 耳机",
+    "label": "华硕 ROG Cetra 降临 Open Wireless 耳机",
     "vendor": "华硕 ROG",
     "profile": "asus-rog-cetra",
     "known_ids": [
@@ -3422,11 +3474,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "cetra open"
     ],
-    "keywords": "ROG Cetra Open Wireless"
+    "keywords": "华硕 ROG Cetra 降临 Open Wireless 耳机 降临 OWS Open Wireless 开放式 0B05 1CAC"
   },
   "asus-rog-cetra": {
     "id": "asus-rog-cetra",
-    "label": "华硕 ROG Cetra SpeedNova 耳机",
+    "label": "华硕 ROG Cetra 降临 SpeedNova 耳机",
     "vendor": "华硕 ROG",
     "profile": "asus-rog-cetra",
     "known_ids": [
@@ -3437,7 +3489,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ROG Cetra SpeedNova 耳机 华硕"
+    "keywords": "华硕 ROG Cetra 降临 SpeedNova 耳机 降临 TWS SpeedNova 真无线 0B05 1AD3"
   },
   "hyperx-instant-pair": {
     "id": "hyperx-instant-pair",
@@ -3612,7 +3664,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "blackshark"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V2 Pro 2020 0528 耳机"
+    "keywords": "雷蛇 Razer BlackShark V2 Pro (2020) 耳机 黑鲨 1532 0528"
   },
   "razer-barracuda-pro": {
     "id": "razer-barracuda-pro",
@@ -3629,11 +3681,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda pro"
     ],
-    "keywords": "Razer 雷蛇 Barracuda Pro 053A 耳机"
+    "keywords": "雷蛇 Razer Barracuda Pro 耳机 梭鱼 1532 053A"
   },
   "razer-barracuda-x-2022": {
     "id": "razer-barracuda-x-2022",
-    "label": "雷蛇 Razer Barracuda X (2022) 耳机",
+    "label": "雷蛇 Razer Barracuda X (2022) 耳机（0552）",
     "vendor": "雷蛇 Razer",
     "profile": "razer-barracuda-x-2022-ys",
     "known_ids": [
@@ -3646,7 +3698,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda x"
     ],
-    "keywords": "Razer 雷蛇 Barracuda X 2022 0552 耳机"
+    "keywords": "雷蛇 Razer Barracuda X (2022) 耳机（0552） 梭鱼 1532 0552"
   },
   "razer-headset-64b": {
     "id": "razer-headset-64b",
@@ -3671,7 +3723,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Razer 雷蛇 BlackShark V2 Pro 2023 0555 0556 0557 耳机"
+    "keywords": "雷蛇 Razer BlackShark V2 Pro 2023 耳机 黑鲨 1532 0555 0556 0557"
   },
   "razer-diamondback-chroma": {
     "id": "razer-diamondback-chroma",
@@ -3688,7 +3740,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "diamondback"
     ],
-    "keywords": "Razer Diamondback Chroma"
+    "keywords": "雷蛇 Razer Diamondback Chroma 鼠标 响尾蛇 1532 004C"
   },
   "razer-atheris": {
     "id": "razer-atheris",
@@ -3749,7 +3801,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "deathadder v2 x"
     ],
-    "keywords": "Razer DeathAdder V2 X HyperSpeed"
+    "keywords": "雷蛇 Razer DeathAdder V2 X HyperSpeed 鼠标 炼狱蝰蛇 1532 009C"
   },
   "razer-cobra-pro": {
     "id": "razer-cobra-pro",
@@ -3771,7 +3823,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "cobra pro"
     ],
-    "keywords": "Razer Cobra Pro"
+    "keywords": "雷蛇 Razer Cobra Pro 鼠标 眼镜蛇 1532 00AF 00B0"
   },
   "razer-deathadder-v3-hyperspeed": {
     "id": "razer-deathadder-v3-hyperspeed",
@@ -3793,7 +3845,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "deathadder v3"
     ],
-    "keywords": "Razer DeathAdder V3 HyperSpeed"
+    "keywords": "雷蛇 Razer DeathAdder V3 HyperSpeed 鼠标 炼狱蝰蛇 1532 00C4 00C5"
   },
   "razer-barracuda-x-chroma": {
     "id": "razer-barracuda-x-chroma",
@@ -3810,7 +3862,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda x chroma"
     ],
-    "keywords": "Razer Barracuda X Chroma 90B"
+    "keywords": "雷蛇 Razer Barracuda X Chroma 耳机 梭鱼 1532 0574"
   },
   "mchose-g3-v2": {
     "id": "mchose-g3-v2",
@@ -3936,7 +3988,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "mchose-v9-turbo-2": {
     "id": "mchose-v9-turbo-2",
-    "label": "迈从 MCHOSE V9 Turbo 耳机",
+    "label": "迈从 MCHOSE V9 Turbo 耳机（3837:6009）",
     "vendor": "迈从 MCHOSE",
     "profile": "mchose-v9-headset",
     "known_ids": [
@@ -3949,7 +4001,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v9 turbo"
     ],
-    "keywords": "MCHOSE V9 Turbo Headset"
+    "keywords": "迈从 MCHOSE V9 Turbo 耳机（3837:6009） 3837 6009"
   },
   "hecate-g3-max": {
     "id": "hecate-g3-max",
@@ -4821,7 +4873,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Flydigi Vader 4 Pro 手柄"
+    "keywords": "飞智 Flydigi Vader 4 Pro 手柄 Vader 4 Pro 黑武士 4 Pro 04B4 2412"
   },
   "gamesir-cyclone-2": {
     "id": "gamesir-cyclone-2",
@@ -4876,7 +4928,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "g7 pro"
     ],
-    "keywords": "GameSir G7 Pro 旋风2 手柄",
+    "keywords": "盖世小鸡 GameSir G7 Pro 手柄 3537 10B9",
     "icon": "gamepad"
   },
   "gamesir-g7-pro-6701": {
@@ -4894,11 +4946,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "g7 pro"
     ],
-    "keywords": "GameSir G7 Pro 6701 0F 0B"
+    "keywords": "盖世小鸡 GameSir G7 Pro 手柄（6701 / 0F 0B 查询） 3537 6701"
   },
   "hecate-g3m-pro": {
     "id": "hecate-g3m-pro",
-    "label": "漫步者 HECATE G3M Pro 鼠标",
+    "label": "漫步者 HECATE G3M PRO 鼠标（706B）",
     "vendor": "漫步者 HECATE",
     "profile": "hecate-g3m",
     "known_ids": [
@@ -4911,11 +4963,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "g3m"
     ],
-    "keywords": "HECATE G3M Pro 706B"
+    "keywords": "漫步者 HECATE G3M PRO 鼠标（706B） 320F 706B"
   },
   "hecate-g3m": {
     "id": "hecate-g3m",
-    "label": "漫步者 HECATE G3M Pro 鼠标",
+    "label": "漫步者 HECATE G3M PRO 鼠标（706E）",
     "vendor": "漫步者 HECATE",
     "profile": "hecate-g3m",
     "known_ids": [
@@ -4926,7 +4978,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE 漫步者 G3M Pro 鼠标"
+    "keywords": "漫步者 HECATE G3M PRO 鼠标（706E） 320F 706E"
   },
   "nintendo-joycon-l": {
     "id": "nintendo-joycon-l",
@@ -5243,7 +5295,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lamzu-maya-x": {
     "id": "lamzu-maya-x",
-    "label": "兰族 LAMZU Maya X 鼠标",
+    "label": "兰族 LAMZU Maya X 鼠标（37B0 / 373E）",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -5283,7 +5335,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "maya x"
     ],
-    "keywords": "兰族 LAMZU Maya X 鼠标 兰族 LAMZU"
+    "keywords": "兰族 LAMZU Maya X 鼠标（37B0 / 373E） 373E 001C 001D 001E 37B0 003A 003B 0044"
   },
   "lamzu-maya-x-v2": {
     "id": "lamzu-maya-x-v2",
@@ -5349,7 +5401,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "thunderobot-ml903": {
     "id": "thunderobot-ml903",
-    "label": "雷神 THUNDEROBOT ML903 NearLink Se 鼠标",
+    "label": "雷神 THUNDEROBOT ML903 星闪 NearLink 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "profile": "thunderobot-ml903",
     "known_ids": [
@@ -5365,7 +5417,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Thunderobot 雷神 ML903 NearLink 鼠标"
+    "keywords": "雷神 THUNDEROBOT ML903 星闪 NearLink 鼠标 NearLink Se 星闪 369B 0234 0024"
   },
   "g-wolves-warg-8k": {
     "id": "g-wolves-warg-8k",
@@ -5680,7 +5732,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "deathadder v4"
     ],
-    "keywords": "Razer DeathAdder V4 Pro 00BE 00BF"
+    "keywords": "雷蛇 Razer DeathAdder V4 Pro 鼠标 炼狱蝰蛇 1532 00BE 00BF"
   },
   "razer-basilisk-v3-35k": {
     "id": "razer-basilisk-v3-35k",
@@ -5697,7 +5749,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "basilisk v3 35k"
     ],
-    "keywords": "Razer Basilisk V3 35K 00CB"
+    "keywords": "雷蛇 Razer Basilisk V3 35K 鼠标 巴塞利斯蛇 1532 00CB"
   },
   "razer-basilisk-v3-pro-35k": {
     "id": "razer-basilisk-v3-pro-35k",
@@ -5729,7 +5781,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "basilisk v3 pro 35k"
     ],
-    "keywords": "Razer Basilisk V3 Pro 35K 00CC 00CD 00D6 00D7 幻影绿"
+    "keywords": "雷蛇 Razer Basilisk V3 Pro 35K 鼠标 巴塞利斯蛇 1532 00CC 00CD 00D6 00D7"
   },
   "razer-basilisk-x-hyperspeed": {
     "id": "razer-basilisk-x-hyperspeed",
@@ -5746,7 +5798,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "basilisk x"
     ],
-    "keywords": "Razer Basilisk X HyperSpeed 0083"
+    "keywords": "雷蛇 Razer Basilisk X HyperSpeed 鼠标 巴塞利斯蛇 1532 0083"
   },
   "razer-naga-pro": {
     "id": "razer-naga-pro",
@@ -5768,7 +5820,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "naga pro"
     ],
-    "keywords": "Razer Naga Pro 008F 0090"
+    "keywords": "雷蛇 Razer Naga Pro 鼠标 那伽梵蛇 1532 008F 0090"
   },
   "razer-orochi-v2": {
     "id": "razer-orochi-v2",
@@ -5790,7 +5842,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "orochi v2"
     ],
-    "keywords": "Razer Orochi V2 0094 0095 蓝牙 Bluetooth"
+    "keywords": "雷蛇 Razer Orochi V2 鼠标 八岐大蛇 1532 0094 0095"
   },
   "razer-naga-v2-pro": {
     "id": "razer-naga-v2-pro",
@@ -5812,7 +5864,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "naga v2 pro"
     ],
-    "keywords": "Razer Naga V2 Pro 00A7 00A8"
+    "keywords": "雷蛇 Razer Naga V2 Pro 鼠标 那伽梵蛇 1532 00A7 00A8"
   },
   "razer-naga-v2-hyperspeed": {
     "id": "razer-naga-v2-hyperspeed",
@@ -5829,7 +5881,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "naga v2 hyperspeed"
     ],
-    "keywords": "Razer Naga V2 HyperSpeed 00B4"
+    "keywords": "雷蛇 Razer Naga V2 HyperSpeed 鼠标 那伽梵蛇 1532 00B4"
   },
   "razer-basilisk-v3-x-hyperspeed": {
     "id": "razer-basilisk-v3-x-hyperspeed",
@@ -5846,7 +5898,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "basilisk v3 x"
     ],
-    "keywords": "Razer Basilisk V3 X HyperSpeed 00B9"
+    "keywords": "雷蛇 Razer Basilisk V3 X HyperSpeed 鼠标 巴塞利斯蛇 1532 00B9"
   },
   "wlmouse-huan": {
     "id": "wlmouse-huan",
@@ -5975,7 +6027,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "rog-strix-impact-ii-wireless": {
     "id": "rog-strix-impact-ii-wireless",
-    "label": "华硕 ROG Strix Impact II Wireless 无线鼠标",
+    "label": "华硕 ROG Strix Impact II Wireless 影刃 2 无线鼠标",
     "vendor": "华硕 ROG",
     "profile": "asus-rog-mouse-quarter",
     "known_ids": [
@@ -5993,12 +6045,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "impact ii"
     ],
-    "keywords": "华硕 ROG Strix Impact II Wireless 无线鼠标 0B05 1949 1947"
+    "keywords": "华硕 ROG Strix Impact II Wireless 影刃 2 无线鼠标 Impact II 影刃 2 无线 0B05 1949 1947"
   },
   "redragon-k1ng-m999": {
     "id": "redragon-k1ng-m999",
-    "label": "红龙 Redragon K1NG M999 键盘",
-    "vendor": "Areson / Redragon",
+    "label": "红龙 Redragon K1NG M999 鼠标",
+    "vendor": "红龙 Redragon",
     "profile": "evision-keyboard",
     "known_ids": [
       {
@@ -6011,7 +6063,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "k1ng",
       "m999"
     ],
-    "keywords": "Redragon K1NG M999 226F"
+    "keywords": "红龙 Redragon K1NG M999 鼠标 King Ultra M999 无线鼠标 320F 226F",
+    "icon": "mouse"
   },
   "kzzi-evision": {
     "id": "kzzi-evision",
@@ -6872,7 +6925,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "lingbao-lb-m1pro": {
     "id": "lingbao-lb-m1pro",
     "label": "凌豹 LEOBOG LB-M1Pro 鼠标",
-    "vendor": "凌豹 Lingbao",
+    "vendor": "凌豹 LEOBOG",
     "profile": "lingbao-m1pro",
     "known_ids": [
       {
@@ -6884,12 +6937,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "m1pro"
     ],
-    "keywords": "LEOBOG LB-M1Pro 088D:052E"
+    "keywords": "凌豹 LEOBOG LB-M1Pro 鼠标 088D 052E"
   },
   "lingbao-m1pro": {
     "id": "lingbao-m1pro",
     "label": "凌豹 LEOBOG M1 Pro 鼠标",
-    "vendor": "凌豹 Lingbao",
+    "vendor": "凌豹 LEOBOG",
     "profile": "lingbao-m1pro",
     "known_ids": [
       {
@@ -6899,7 +6952,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "凌豹 M1 Pro"
+    "keywords": "凌豹 LEOBOG M1 Pro 鼠标 088D 052F"
   },
   "incott-g23-pro": {
     "id": "incott-g23-pro",
@@ -7531,7 +7584,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "attack-shark-x98": {
     "id": "attack-shark-x98",
-    "label": "Attack Shark X98 键盘",
+    "label": "攻击鲨 Attack Shark X98 键盘",
     "vendor": "攻击鲨 Attack Shark",
     "icon": "keyboard",
     "link": "2.4G",
@@ -7551,7 +7604,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "x98"
     ],
-    "keywords": "Attack Shark X98 键盘 黑爵 AJAZZ"
+    "keywords": "攻击鲨 Attack Shark X98 键盘 1A2C 8FFF A034"
   },
   "ajazz-ak820-max-plus": {
     "id": "ajazz-ak820-max-plus",
@@ -7597,7 +7650,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "wob-rainy-s1": {
     "id": "wob-rainy-s1",
     "label": "WOB WOBKEY Rainy S1 无线鼠标",
-    "vendor": "WOB",
+    "vendor": "WOB / PMO",
     "profile": "rongyuan-keyboard",
     "known_ids": [
       {
@@ -7609,7 +7662,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "rainy s1"
     ],
-    "keywords": "WOB Rainy S1 5043"
+    "keywords": "WOB WOBKEY Rainy S1 无线鼠标 WOB / PMO 3151 5043"
   },
   "rongyuan-keyboard": {
     "id": "rongyuan-keyboard",
@@ -9613,7 +9666,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "eweadn-x23-pro": {
     "id": "eweadn-x23-pro",
     "label": "前行者 EWEADN X23 Pro 鼠标",
-    "vendor": "EWEADN",
+    "vendor": "前行者 EWEADN",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "elan-000a-passive",
@@ -9632,7 +9685,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "x23"
     ],
-    "keywords": "EWEADN X23 Pro 04F3 026F 026E 鼠标"
+    "keywords": "前行者 EWEADN X23 Pro 鼠标 04F3 026F 026E"
   },
   "solakaka-sm809-pro": {
     "id": "solakaka-sm809-pro",
@@ -9873,7 +9926,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "ajazz-aj159p": {
     "id": "ajazz-aj159p",
     "label": "黑爵 AJAZZ AJ159P 鼠标",
-    "vendor": "AJAZZ",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "ajazz-5c2f",
@@ -9888,7 +9941,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "aj159",
       "ajazz"
     ],
-    "keywords": "AJAZZ AJ159P AJ179 Meetion 249A 5C2F 鼠标"
+    "keywords": "黑爵 AJAZZ AJ159P 鼠标 249A 5C2F"
   },
   "red-square-airox-se": {
     "id": "red-square-airox-se",
@@ -10009,7 +10062,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda x"
     ],
-    "keywords": "Razer 雷蛇 Barracuda X 2021 1532 0536 耳机"
+    "keywords": "雷蛇 Razer Barracuda X (2021) 耳机 梭鱼 1532 0536"
   },
   "razer-barracuda-2-4": {
     "id": "razer-barracuda-2-4",
@@ -10028,7 +10081,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda"
     ],
-    "keywords": "Razer 雷蛇 Barracuda 2.4 1532 053C 耳机"
+    "keywords": "雷蛇 Razer Barracuda 2.4 耳机 梭鱼 1532 053C"
   },
   "razer-kraken-v4": {
     "id": "razer-kraken-v4",
@@ -10052,11 +10105,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "kraken v4"
     ],
-    "keywords": "Razer 雷蛇 Kraken V4 056B 056C 耳机"
+    "keywords": "雷蛇 Razer Kraken V4 耳机 北海巨妖 1532 056B 056C"
   },
   "rog-strix-go-wired": {
     "id": "rog-strix-go-wired",
-    "label": "华硕 ASUS ROG Strix Go 2.4 (USB) 耳机",
+    "label": "华硕 ASUS ROG Strix Go 2.4 (USB) 风行 GO 耳机",
     "vendor": "华硕 ASUS",
     "icon": "headset",
     "link": "USB",
@@ -10071,7 +10124,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "strix go"
     ],
-    "keywords": "ASUS 华硕 ROG Strix Go 2.4 USB 0B05 18D7 耳机"
+    "keywords": "华硕 ASUS ROG Strix Go 2.4 (USB) 风行 GO 耳机 风行GO USB 有线 0B05 18D7"
   },
   "razer-lancehead-wireless": {
     "id": "razer-lancehead-wireless",
@@ -10095,7 +10148,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "lancehead"
     ],
-    "keywords": "Razer 雷蛇 Lancehead Wireless 006F 0070 鼠标"
+    "keywords": "雷蛇 Razer Lancehead Wireless 鼠标 锐蝮蛇 1532 006F 0070"
   },
   "razer-mamba-wireless": {
     "id": "razer-mamba-wireless",
@@ -10119,7 +10172,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "mamba"
     ],
-    "keywords": "Razer 雷蛇 Mamba Wireless 0072 0073 鼠标"
+    "keywords": "雷蛇 Razer Mamba Wireless 鼠标 曼巴 1532 0072 0073"
   },
   "roccat-kone-pro-air": {
     "id": "roccat-kone-pro-air",
@@ -10190,7 +10243,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "razer-barracuda-x-2022-ys": {
     "id": "razer-barracuda-x-2022-ys",
-    "label": "雷蛇 Razer Barracuda X (2022) 耳机",
+    "label": "雷蛇 Razer Barracuda X (2022) 耳机（054E / 0550）",
     "vendor": "雷蛇 Razer",
     "icon": "headset",
     "link": "2.4G",
@@ -10210,7 +10263,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "barracuda x"
     ],
-    "keywords": "Razer 雷蛇 Barracuda X 2022 1532 054E 0550 耳机"
+    "keywords": "雷蛇 Razer Barracuda X (2022) 耳机（054E / 0550） 梭鱼 1532 054E 0550"
   },
   "jbl-quantum-650": {
     "id": "jbl-quantum-650",
@@ -10620,7 +10673,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "eweadn-a5pro": {
     "id": "eweadn-a5pro",
     "label": "前行者 EWEADN A5 Pro 鼠标",
-    "vendor": "EWEADN",
+    "vendor": "前行者 EWEADN",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "eweadn-a5pro",
@@ -10640,7 +10693,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "a5 pro",
       "a5pro"
     ],
-    "keywords": "EWEADN A5 Pro 258A 0136 0138 鼠标"
+    "keywords": "前行者 EWEADN A5 Pro 鼠标 258A 0138 0136"
   },
   "asus-tuf-h3": {
     "id": "asus-tuf-h3",
@@ -10809,7 +10862,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "valkyrie-vk-m3-lite-wired": {
     "id": "valkyrie-vk-m3-lite-wired",
     "label": "瓦尔基里 Valkyrie VK M3 Lite 鼠标（有线）",
-    "vendor": "Valkyrie",
+    "vendor": "瓦尔基里 Valkyrie",
     "icon": "mouse",
     "link": "USB",
     "profile": "valkyrie-vk-m3-lite-wired",
@@ -10824,7 +10877,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "vk m3",
       "valkyrie"
     ],
-    "keywords": "Valkyrie VK M3 Lite 249A 5C2E 鼠标"
+    "keywords": "瓦尔基里 Valkyrie VK M3 Lite 鼠标（有线） 249A 5C2E"
   },
   "keychron-q6-ultra-8k": {
     "id": "keychron-q6-ultra-8k",
@@ -10942,7 +10995,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "turtle-beach-stealth-pro": {
     "id": "turtle-beach-stealth-pro",
     "label": "乌龟海岸 Turtle Beach Stealth Pro 耳机",
-    "vendor": "Turtle Beach",
+    "vendor": "乌龟海岸 Turtle Beach",
     "icon": "headset",
     "link": "2.4G",
     "profile": "turtle-beach-stealth-pro",
@@ -10961,7 +11014,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "stealth pro"
     ],
-    "keywords": "Turtle Beach Stealth Pro 10F5 229B 229E 耳机"
+    "keywords": "乌龟海岸 Turtle Beach Stealth Pro 耳机 10F5 229B 229E"
   },
   "monka-k75": {
     "label": "魔咖 MONKA K75 键盘",
@@ -11057,7 +11110,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Razer Basilisk V3 Pro 巴塞利斯蛇 00AA 00AB 鼠标",
+    "keywords": "雷蛇 Razer Basilisk V3 Pro 鼠标 巴塞利斯蛇 1532 00AA 00AB",
     "id": "razer-basilisk-v3-pro"
   },
   "razer-deathadder-v3-pro": {
@@ -11089,7 +11142,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Razer DeathAdder V3 Pro 炼狱蝰蛇 00B6 00B7 00C2 00C3 鼠标",
+    "keywords": "雷蛇 Razer DeathAdder V3 Pro 鼠标 炼狱蝰蛇 1532 00B6 00B7 00C2 00C3",
     "id": "razer-deathadder-v3-pro"
   },
   "razer-viper-v3-pro": {
@@ -11326,7 +11379,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "io-aurora-pro": {
     "label": "IO by Red Square Aurora Pro 鼠标",
-    "vendor": "Red Square",
+    "vendor": "IO by Red Square",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -11338,7 +11391,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IO by Red Square Aurora Pro FB3F 鼠标",
+    "keywords": "IO by Red Square Aurora Pro 鼠标 3554 FB3F",
     "id": "io-aurora-pro"
   },
   "kreo-anzu": {
@@ -11581,8 +11634,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "mpanda-4k": {
     "id": "mpanda-4k",
-    "label": "MpandaMouse 4K 鼠标",
-    "vendor": "MpandaMouse",
+    "label": "玄熊猫 MpandaMouse 4K 鼠标",
+    "vendor": "玄熊猫 MpandaMouse",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -11596,12 +11649,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "mpanda 4k"
     ],
-    "keywords": "MpandaMouse 4K 鼠标 MpandaMouse"
+    "keywords": "玄熊猫 MpandaMouse 4K 鼠标 MpandaMouse 4K 3554 F5AC"
   },
   "mpanda-ultra-4k": {
     "id": "mpanda-ultra-4k",
-    "label": "MpandaMouse Ultra 4K 鼠标",
-    "vendor": "MpandaMouse",
+    "label": "玄熊猫 MpandaMouse Ultra 4K 鼠标",
+    "vendor": "玄熊猫 MpandaMouse",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -11615,7 +11668,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "ultra 4k"
     ],
-    "keywords": "MpandaMouse Ultra 4K 鼠标 MpandaMouse"
+    "keywords": "玄熊猫 MpandaMouse Ultra 4K 鼠标 MpandaMouse Ultra 4K 3554 F5AC"
   },
   "compx-f53c": {
     "label": "CompX 公版 2.4G 通用鼠标（F53C 接收器）",
@@ -12417,7 +12470,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "v2 hyperspeed",
       "blackshark v2 hyperspeed"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V2 HyperSpeed 0565 056E 耳机",
+    "keywords": "雷蛇 Razer BlackShark V2 HyperSpeed 耳机 黑鲨 1532 0565 056E",
     "id": "razer-blackshark-v2-hyperspeed"
   },
   "razer-nari-ultimate": {
@@ -12479,7 +12532,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 pro for xbox"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V3 Pro Xbox 0A4E 0A55 耳机",
+    "keywords": "雷蛇 Razer BlackShark V3 Pro for Xbox 耳机 黑鲨 1532 0A4E 0A55",
     "id": "razer-blackshark-v3-pro-xbox"
   },
   "razer-blackshark-v3-pro-ps": {
@@ -12503,7 +12556,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 pro for playstation"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V3 Pro PlayStation 101B 101C 耳机",
+    "keywords": "雷蛇 Razer BlackShark V3 Pro for PlayStation 耳机 黑鲨 1532 101B 101C",
     "id": "razer-blackshark-v3-pro-ps"
   },
   "razer-blackshark-v3-xbox": {
@@ -12527,7 +12580,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 for xbox"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V3 Xbox 0A51 0A58 耳机",
+    "keywords": "雷蛇 Razer BlackShark V3 for Xbox 耳机 黑鲨 1532 0A51 0A58",
     "id": "razer-blackshark-v3-xbox"
   },
   "razer-blackshark-v3-ps": {
@@ -12546,7 +12599,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 for playstation"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V3 PlayStation 101E 耳机",
+    "keywords": "雷蛇 Razer BlackShark V3 for PlayStation 耳机 黑鲨 1532 101E",
     "id": "razer-blackshark-v3-ps"
   },
   "razer-blackshark-v3x": {
@@ -12580,7 +12633,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 x"
     ],
-    "keywords": "Razer 雷蛇 BlackShark V3 X 057C 057D 0A5B 1021 耳机",
+    "keywords": "雷蛇 Razer BlackShark V3 X 耳机 黑鲨 1532 057D 057C 0A5B 1021",
     "id": "razer-blackshark-v3x"
   },
   "razer-kraken-v4-pro": {
@@ -12599,7 +12652,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "kraken v4 pro"
     ],
-    "keywords": "Razer 雷蛇 Kraken V4 Pro 0568 耳机",
+    "keywords": "雷蛇 Razer Kraken V4 Pro 耳机 北海巨妖 1532 0568",
     "id": "razer-kraken-v4-pro"
   },
   "razer-kraken-kitty-v3-pro": {
@@ -12618,7 +12671,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "kitty v3 pro"
     ],
-    "keywords": "Razer 雷蛇 Kraken Kitty V3 Pro 0588 耳机",
+    "keywords": "雷蛇 Razer Kraken Kitty V3 Pro 耳机 北海巨妖 1532 0588",
     "id": "razer-kraken-kitty-v3-pro"
   },
   "razer-viper-v4-pro": {
@@ -13178,7 +13231,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   "dailing-g3": {
     "id": "dailing-g3",
     "label": "戴灵 DaiLing G3 耳机",
-    "vendor": "竹林鸟 ZhuAudio",
+    "vendor": "戴灵 DaiLing",
     "icon": "headset",
     "link": "2.4G",
     "profile": "zhuaudio-dailing",
@@ -13193,7 +13246,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "dailing",
       "g3"
     ],
-    "keywords": "戴灵 DaiLing G3 耳机 竹林鸟 ZhuAudio"
+    "keywords": "戴灵 DaiLing G3 耳机 竹林鸟 ZhuAudio 3654 5055"
   },
   "durgod-k330w": {
     "label": "杜伽 DURGOD K330W 键盘",
@@ -13215,7 +13268,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "durgod-k330w"
   },
   "rog-raikiri-2": {
-    "label": "华硕 ROG Raikiri II 手柄",
+    "label": "华硕 ROG Raikiri II 雷切 2 手柄",
     "vendor": "华硕 ROG",
     "icon": "gamepad",
     "link": "2.4G",
@@ -13230,7 +13283,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "raikiri ii"
     ],
-    "keywords": "ASUS ROG 华硕 Raikiri II 1C92 手柄",
+    "keywords": "华硕 ROG Raikiri II 雷切 2 手柄 Raikiri II 雷切 II 雷切 2 Xbox 无线手柄 0B05 1C92",
     "id": "rog-raikiri-2"
   },
   "turtle-beach-stealth600": {
@@ -13375,7 +13428,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "pmo-moon75": {
     "label": "PMO Moon75 键盘",
-    "vendor": "PMO",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "pmo-rdr-keyboard",
@@ -13394,7 +13447,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "moon75"
     ],
-    "keywords": "PMO Moon75 MR HUB 键盘 36B0 2003 2018",
+    "keywords": "PMO Moon75 键盘 WOB / PMO 36B0 2003 2018",
     "id": "pmo-moon75"
   },
   "mchose-k99-v3": {
@@ -13458,7 +13511,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "v3 pro"
     ],
-    "keywords": "雷蛇 Razer BlackShark V3 Pro 耳机 雷蛇 Razer"
+    "keywords": "雷蛇 Razer BlackShark V3 Pro 耳机 黑鲨 1532 0576 0577"
   },
   "razer-blackshark-v3": {
     "id": "razer-blackshark-v3",
@@ -13482,12 +13535,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "blackshark v3"
     ],
-    "keywords": "雷蛇 Razer BlackShark V3 耳机 雷蛇 Razer"
+    "keywords": "雷蛇 Razer BlackShark V3 耳机 黑鲨 1532 0579 057A"
   },
   "pmo-aurora-80": {
     "id": "pmo-aurora-80",
     "label": "PMO / WOBKEY Aurora 80 键盘",
-    "vendor": "PMO",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "pmo-rdr-keyboard",
@@ -13506,12 +13559,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "aurora 80"
     ],
-    "keywords": "PMO / WOBKEY Aurora 80 键盘 WOB"
+    "keywords": "PMO / WOBKEY Aurora 80 键盘 WOB / PMO 36B0 3002 3004"
   },
   "pmo-p75": {
     "id": "pmo-p75",
     "label": "PMO P75 键盘",
-    "vendor": "PMO",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "pmo-rdr-keyboard",
@@ -13530,12 +13583,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "pmo p75"
     ],
-    "keywords": "PMO P75 键盘 WOB"
+    "keywords": "PMO P75 键盘 WOB / PMO 36B0 3002 302B"
   },
   "pmo-wave-75": {
     "id": "pmo-wave-75",
     "label": "PMO Wave 75 键盘",
-    "vendor": "PMO",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "pmo-rdr-keyboard",
@@ -13554,12 +13607,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "wave 75"
     ],
-    "keywords": "PMO Wave 75 键盘 WOB"
+    "keywords": "PMO Wave 75 键盘 WOB / PMO 36B0 3002 3009"
   },
   "pmo-80": {
     "id": "pmo-80",
     "label": "PMO 80 键盘",
-    "vendor": "PMO",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "pmo-rdr-keyboard",
@@ -13578,7 +13631,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "pmo 80"
     ],
-    "keywords": "PMO 80 键盘 WOB"
+    "keywords": "PMO 80 键盘 WOB / PMO 36B0 3002 3012"
   },
   "powercolor-alphyn-am10": {
     "label": "撼讯 PowerColor ALPHYN AM10 鼠标",
@@ -13702,7 +13755,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "corsair-nightsword-v2-wireless",
     "label": "海盗船 Corsair NIGHTSWORD V2 Wireless 鼠标",
     "vendor": "海盗船 Corsair",
-    "icon": "keyboard",
+    "icon": "mouse",
     "link": "2.4G",
     "profile": "corsair-slipstream-v2",
     "known_ids": [
@@ -13720,7 +13773,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "nightsword v2"
     ],
-    "keywords": "海盗船 Corsair NIGHTSWORD V2 Wireless 鼠标 海盗船 Corsair"
+    "keywords": "海盗船 Corsair NIGHTSWORD V2 Wireless 鼠标 1B1C 2B1B 2B1C"
   },
   "ajazz-ak820-pro-qmk": {
     "label": "黑爵 AJAZZ AK820 Pro 键盘（Jackrabbit QMK 固件）",
@@ -13743,7 +13796,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "ajazz-ak820-pro-qmk"
   },
   "p12-3554-f512": {
-    "label": "Chimera V2",
+    "label": "Chimera V2 无线鼠标",
     "vendor": "CompX 公版",
     "icon": "mouse",
     "link": "2.4G",
@@ -13756,11 +13809,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Chimera V2 3554:F512",
+    "keywords": "Chimera V2 无线鼠标 CompX 公版 Chimera V2 3554 F512",
     "id": "p12-3554-f512"
   },
   "p12-36a7-a868": {
-    "label": "Beast X Mini Pro on its 8K receiver",
+    "label": "万灵竞记 WLmouse Beast X Mini Pro 鼠标（36A7:A869）",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -13773,11 +13826,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Beast X Mini Pro on its 8K receiver 36A7:A869",
+    "keywords": "万灵竞记 WLmouse Beast X Mini Pro 鼠标（36A7:A869） Beast X Mini Pro 8K receiver 36A7 A869",
     "id": "p12-36a7-a868"
   },
   "p12-36a7-a856": {
-    "label": "Beast X V2",
+    "label": "万灵竞记 WLmouse Beast X V2 鼠标（无线）",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -13790,11 +13843,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Beast X V2 36A7:A856",
+    "keywords": "万灵竞记 WLmouse Beast X V2 鼠标（无线） Beast X V2 36A7 A856",
     "id": "p12-36a7-a856"
   },
   "p12-36a7-a860": {
-    "label": "Beast G",
+    "label": "万灵竞记 WLmouse Beast G 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -13812,12 +13865,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Beast G 36A7:A860 36A7:A861",
+    "keywords": "万灵竞记 WLmouse Beast G 鼠标 Beast G 36A7 A860 A861",
     "id": "p12-36a7-a860"
   },
   "p12-260d-1074": {
-    "label": "EM901X on the `260D:1074` 2.4 GHz receiver or `260D:1090` USB ca",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU EM901X 鼠标（1074 / 1090 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -13829,12 +13882,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EM901X on the `260D:1074` 2.4 GHz receiver or `260D:1090` USB ca 260D:0022",
+    "keywords": "达尔优 DAREU EM901X 鼠标（1074 / 1090 接收器） EM901X 1074 1090 260D 0022",
     "id": "p12-260d-1074"
   },
   "p12-047d-80d6": {
-    "label": "untested: Kensington SlimBlade Pro",
-    "vendor": "CompX 公版",
+    "label": "Kensington SlimBlade Pro 鼠标（未实机验证）",
+    "vendor": "Kensington",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -13846,12 +13899,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "untested: Kensington SlimBlade Pro 047D:80D6",
+    "keywords": "Kensington SlimBlade Pro 鼠标（未实机验证） untested SlimBlade Pro 047D 80D6",
     "id": "p12-047d-80d6"
   },
   "p12-3299-006a": {
-    "label": "Endorfy Lix Plus",
-    "vendor": "CompX 公版",
+    "label": "ENDORFY LIX Plus Wireless 鼠标",
+    "vendor": "ENDORFY",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -13863,12 +13916,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Endorfy Lix Plus 3299:006A",
+    "keywords": "ENDORFY LIX Plus Wireless 鼠标 Endorfy Lix Plus 3299 006A",
     "id": "p12-3299-006a"
   },
   "p12-260d-1062": {
-    "label": "DAREU receivers",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU 无线鼠标（1062 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -13880,12 +13933,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "DAREU receivers 260D:1062",
+    "keywords": "达尔优 DAREU 无线鼠标（1062 接收器） 260D 1062",
     "id": "p12-260d-1062"
   },
   "p12-342d-e479": {
-    "label": "EPOMAKER P75 on `342D:E479`",
-    "vendor": "SONiX 方案",
+    "label": "EPOMAKER P75 键盘",
+    "vendor": "EPOMAKER",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -13897,12 +13950,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EPOMAKER P75 on `342D:E479` 342D:E479",
+    "keywords": "EPOMAKER P75 键盘 342D E479",
     "id": "p12-342d-e479"
   },
   "p12-342d-e489": {
-    "label": "EPOMAKER Galaxy100",
-    "vendor": "SONiX 方案",
+    "label": "EPOMAKER Galaxy100 键盘",
+    "vendor": "EPOMAKER",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -13914,11 +13967,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EPOMAKER Galaxy100 342D:E489",
+    "keywords": "EPOMAKER Galaxy100 键盘 342D E489",
     "id": "p12-342d-e489"
   },
   "p12-342d-e411": {
-    "label": "RSQ_20055_2.4G",
+    "label": "RSQ 20055 2.4G 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -13931,12 +13984,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "RSQ_20055_2.4G 342D:E411",
+    "keywords": "RSQ 20055 2.4G 键盘 SONiX 方案 342D E411",
     "id": "p12-342d-e411"
   },
   "p12-342d-e485": {
-    "label": "RK Royal Kludge R75",
-    "vendor": "SONiX 方案",
+    "label": "Royal Kludge RK R75 键盘",
+    "vendor": "Royal Kludge",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -13948,12 +14001,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "RK Royal Kludge R75 342D:E485",
+    "keywords": "Royal Kludge RK R75 键盘 342D E485",
     "id": "p12-342d-e485"
   },
   "p12-342d-e4bc": {
-    "label": "Redragon Arlokks K742B",
-    "vendor": "SONiX 方案",
+    "label": "红龙 Redragon Arlokks K742B 键盘",
+    "vendor": "红龙 Redragon",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -13965,12 +14018,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Redragon Arlokks K742B 342D:E4BC",
+    "keywords": "红龙 Redragon Arlokks K742B 键盘 342D E4BC",
     "id": "p12-342d-e4bc"
   },
   "p12-342d-e4c2": {
-    "label": "M1 V5 VIA",
-    "vendor": "SONiX 方案",
+    "label": "MonsGeek M1 V5 VIA 键盘（342D:E4C2）",
+    "vendor": "MonsGeek",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -13982,11 +14035,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "M1 V5 VIA 342D:E4C2",
+    "keywords": "MonsGeek M1 V5 VIA 键盘（342D:E4C2） 342D E4C2",
     "id": "p12-342d-e4c2"
   },
   "p12-342d-e407": {
-    "label": "Lucky65V2",
+    "label": "Lucky65 V2 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -13999,12 +14052,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lucky65V2 342D:E407",
+    "keywords": "Lucky65 V2 键盘 SONiX 方案 342D E407",
     "id": "p12-342d-e407"
   },
   "p12-388d-0003": {
-    "label": "Lofree Flow2",
-    "vendor": "SONiX 方案",
+    "label": "洛斐 Lofree Flow2 键盘",
+    "vendor": "洛斐 Lofree",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14016,11 +14069,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lofree Flow2 388D:0003",
+    "keywords": "洛斐 Lofree Flow2 键盘 388D 0003",
     "id": "p12-388d-0003"
   },
   "p12-36b0-30bd": {
-    "label": "Essential75",
+    "label": "Essential75 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14033,12 +14086,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Essential75 36B0:30BD",
+    "keywords": "Essential75 键盘 SONiX 方案 36B0 30BD",
     "id": "p12-36b0-30bd"
   },
   "p12-342d-e51a": {
-    "label": "NUT65",
-    "vendor": "SONiX 方案",
+    "label": "WEIKAV NUT65 键盘",
+    "vendor": "WEIKAV",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14050,12 +14103,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NUT65 342D:E51A",
+    "keywords": "WEIKAV NUT65 键盘 342D E51A",
     "id": "p12-342d-e51a"
   },
   "p12-342d-e487": {
-    "label": "RK 2.4G Dongle",
-    "vendor": "SONiX 方案",
+    "label": "Royal Kludge 2.4G 键盘接收器（E487）",
+    "vendor": "Royal Kludge",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14067,12 +14120,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "RK 2.4G Dongle 342D:E487",
+    "keywords": "Royal Kludge 2.4G 键盘接收器（E487） 342D E487",
     "id": "p12-342d-e487"
   },
   "p12-342d-e537": {
-    "label": "WEIKAV MAX102",
-    "vendor": "SONiX 方案",
+    "label": "WEIKAV MAX102 键盘",
+    "vendor": "WEIKAV",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14084,12 +14137,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WEIKAV MAX102 342D:E537",
+    "keywords": "WEIKAV MAX102 键盘 342D E537",
     "id": "p12-342d-e537"
   },
   "p12-19f5-3245": {
-    "label": "NuPhy Air75V2",
-    "vendor": "SONiX 方案",
+    "label": "NuPhy Air75 V2 键盘",
+    "vendor": "NuPhy",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14101,11 +14154,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NuPhy Air75V2 19F5:3245",
+    "keywords": "NuPhy Air75 V2 键盘 19F5 3245",
     "id": "p12-19f5-3245"
   },
   "p12-362d-d101": {
-    "label": "Wireless Link",
+    "label": "SONiX 方案 2.4G 键盘（Wireless Link，362D:D101）",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14118,11 +14171,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Wireless Link 362D:D101",
+    "keywords": "SONiX 方案 2.4G 键盘（Wireless Link，362D:D101） 362D D101",
     "id": "p12-362d-d101"
   },
   "p12-342d-e49f": {
-    "label": "Spade65-QMK-2.4GHz",
+    "label": "Spade65 QMK 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14135,12 +14188,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Spade65-QMK-2.4GHz 342D:E49F",
+    "keywords": "Spade65 QMK 键盘 SONiX 方案 342D E49F",
     "id": "p12-342d-e49f"
   },
   "p12-0db0-8a8f": {
-    "label": "MSI FORGE GK600 TKL WIRELESS",
-    "vendor": "SONiX 方案",
+    "label": "微星 MSI FORGE GK600 TKL Wireless 键盘",
+    "vendor": "微星 MSI",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14152,11 +14205,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MSI FORGE GK600 TKL WIRELESS 0DB0:8A8F",
+    "keywords": "微星 MSI FORGE GK600 TKL Wireless 键盘 0DB0 8A8F",
     "id": "p12-0db0-8a8f"
   },
   "p12-55d4-0664": {
-    "label": "W-SOFLE keyboard",
+    "label": "W-SOFLE 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14169,11 +14222,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "W-SOFLE keyboard 55D4:0664",
+    "keywords": "W-SOFLE 键盘 SONiX 方案 55D4 0664",
     "id": "p12-55d4-0664"
   },
   "p12-fffe-003d": {
-    "label": "CM81 Zeno",
+    "label": "CM81 Zeno 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14186,11 +14239,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CM81 Zeno FFFE:003D",
+    "keywords": "CM81 Zeno 键盘 SONiX 方案 FFFE 003D",
     "id": "p12-fffe-003d"
   },
   "p12-fffe-0047": {
-    "label": "Vortex NS75",
+    "label": "Vortex NS75 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14203,12 +14256,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Vortex NS75 FFFE:0047",
+    "keywords": "Vortex NS75 键盘 SONiX 方案 FFFE 0047",
     "id": "p12-fffe-0047"
   },
   "p12-373b-1053": {
-    "label": "MAD60",
-    "vendor": "SONiX 方案",
+    "label": "MADLIONS MAD60 键盘",
+    "vendor": "MADLIONS",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14220,12 +14273,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MAD60 373B:1053",
+    "keywords": "MADLIONS MAD60 键盘 373B 1053",
     "id": "p12-373b-1053"
   },
   "p12-6d66-8888": {
-    "label": "Zoom 75",
-    "vendor": "SONiX 方案",
+    "label": "Meletrix Zoom75 键盘（6D66:8888）",
+    "vendor": "Meletrix",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14237,12 +14290,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Zoom 75 6D66:8888",
+    "keywords": "Meletrix Zoom75 键盘（6D66:8888） 6D66 8888",
     "id": "p12-6d66-8888"
   },
   "p12-373b-1151": {
-    "label": "ATK A98 Pro",
-    "vendor": "SONiX 方案",
+    "label": "艾泰克 ATK A98 Pro 键盘",
+    "vendor": "艾泰克 ATK",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14254,12 +14307,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK A98 Pro 373B:1151",
+    "keywords": "艾泰克 ATK A98 Pro 键盘 373B 1151",
     "id": "p12-373b-1151"
   },
   "p12-373b-1193": {
-    "label": "REKT Hiro 60",
-    "vendor": "SONiX 方案",
+    "label": "REKT Hiro 60 键盘",
+    "vendor": "REKT",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14271,12 +14324,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "REKT Hiro 60 373B:1193",
+    "keywords": "REKT Hiro 60 键盘 373B 1193",
     "id": "p12-373b-1193"
   },
   "p12-373b-11ff": {
-    "label": "ATK YOGO 75 PRO",
-    "vendor": "SONiX 方案",
+    "label": "艾泰克 ATK YOGO 75 PRO 键盘",
+    "vendor": "艾泰克 ATK",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14288,12 +14341,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK YOGO 75 PRO 373B:11FF",
+    "keywords": "艾泰克 ATK YOGO 75 PRO 键盘 373B 11FF",
     "id": "p12-373b-11ff"
   },
   "p12-6d66-8572": {
-    "label": "Meletrix Zoom64",
-    "vendor": "SONiX 方案",
+    "label": "Meletrix Zoom64 键盘",
+    "vendor": "Meletrix",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14305,12 +14358,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Meletrix Zoom64 6D66:8572",
+    "keywords": "Meletrix Zoom64 键盘 6D66 8572",
     "id": "p12-6d66-8572"
   },
   "p12-36b0-3122": {
-    "label": "CIDOO QK104PRO",
-    "vendor": "SONiX 方案",
+    "label": "CIDOO QK104 Pro 键盘",
+    "vendor": "CIDOO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14322,12 +14375,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CIDOO QK104PRO 36B0:3122",
+    "keywords": "CIDOO QK104 Pro 键盘 36B0 3122",
     "id": "p12-36b0-3122"
   },
   "p12-342d-e4c5": {
-    "label": "M1 V5 VIA 2.4G KB",
-    "vendor": "SONiX 方案",
+    "label": "MonsGeek M1 V5 VIA 键盘（342D:E4C5）",
+    "vendor": "MonsGeek",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14339,12 +14392,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "M1 V5 VIA 2.4G KB 342D:E4C5",
+    "keywords": "MonsGeek M1 V5 VIA 键盘（342D:E4C5） 342D E4C5",
     "id": "p12-342d-e4c5"
   },
   "p12-342d-e471": {
-    "label": "EPOMAKER TIDE 75",
-    "vendor": "SONiX 方案",
+    "label": "EPOMAKER TIDE 75 键盘",
+    "vendor": "EPOMAKER",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14356,12 +14409,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EPOMAKER TIDE 75 342D:E471",
+    "keywords": "EPOMAKER TIDE 75 键盘 342D E471",
     "id": "p12-342d-e471"
   },
   "p12-19f5-32f5": {
-    "label": "NuPhy Halo75 V2",
-    "vendor": "SONiX 方案",
+    "label": "NuPhy Halo75 V2 键盘",
+    "vendor": "NuPhy",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14373,12 +14426,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NuPhy Halo75 V2 19F5:32F5",
+    "keywords": "NuPhy Halo75 V2 键盘 19F5 32F5",
     "id": "p12-19f5-32f5"
   },
   "p12-36b0-3035": {
-    "label": "CIDOO QK61",
-    "vendor": "SONiX 方案",
+    "label": "CIDOO QK61 键盘",
+    "vendor": "CIDOO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14390,11 +14443,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CIDOO QK61 36B0:3035",
+    "keywords": "CIDOO QK61 键盘 36B0 3035",
     "id": "p12-36b0-3035"
   },
   "p12-36b0-3005": {
-    "label": "Linky87",
+    "label": "Linky87 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14407,12 +14460,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Linky87 36B0:3005",
+    "keywords": "Linky87 键盘 SONiX 方案 36B0 3005",
     "id": "p12-36b0-3005"
   },
   "p12-342d-ea80": {
-    "label": "IO Custom 68 2.4G",
-    "vendor": "SONiX 方案",
+    "label": "IO by Red Square Custom 68 键盘",
+    "vendor": "IO by Red Square",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -14424,7 +14477,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IO Custom 68 2.4G 342D:EA80",
+    "keywords": "IO by Red Square Custom 68 键盘 342D EA80",
     "id": "p12-342d-ea80"
   },
   "aula-sc580": {
@@ -14466,7 +14519,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "狼蛛 AULA SC580X 鼠标 狼蛛 AULA"
   },
   "p12-38a6-0001": {
-    "label": "A7Pro headset on its 2.4 GHz receiver",
+    "label": "狼蛛 AULA A7 Pro 耳机（2.4G 接收器）",
     "vendor": "狼蛛 AULA",
     "icon": "headset",
     "link": "2.4G",
@@ -14479,11 +14532,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "A7Pro headset on its 2.4 GHz receiver 38A6:0001",
+    "keywords": "狼蛛 AULA A7 Pro 耳机（2.4G 接收器） A7Pro headset A7Pro headset 38A6 0001",
     "id": "p12-38a6-0001"
   },
   "p12-38b1-3411": {
-    "label": "V11 Pro",
+    "label": "iKF V11 Pro 耳机",
     "vendor": "iKF",
     "icon": "headset",
     "link": "2.4G",
@@ -14496,11 +14549,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "V11 Pro 38B1:3411",
+    "keywords": "iKF V11 Pro 耳机 38B1 3411",
     "id": "p12-38b1-3411"
   },
   "p12-38b1-3412": {
-    "label": "King G",
+    "label": "iKF King G 耳机",
     "vendor": "iKF",
     "icon": "headset",
     "link": "2.4G",
@@ -14513,11 +14566,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "King G 38B1:3412",
+    "keywords": "iKF King G 耳机 38B1 3412",
     "id": "p12-38b1-3412"
   },
   "p12-38b1-3418": {
-    "label": "影刺 Pro",
+    "label": "iKF 影刺 Pro 耳机",
     "vendor": "iKF",
     "icon": "headset",
     "link": "2.4G",
@@ -14530,11 +14583,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "影刺 Pro 38B1:3418",
+    "keywords": "iKF 影刺 Pro 耳机 38B1 3418",
     "id": "p12-38b1-3418"
   },
   "p12-38b1-3419": {
-    "label": "V11 Pro 2.0",
+    "label": "iKF V11 Pro 2.0 耳机",
     "vendor": "iKF",
     "icon": "headset",
     "link": "2.4G",
@@ -14547,11 +14600,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "V11 Pro 2.0 38B1:3419",
+    "keywords": "iKF V11 Pro 2.0 耳机 38B1 3419",
     "id": "p12-38b1-3419"
   },
   "p12-38b1-341a": {
-    "label": "V11 Turbo",
+    "label": "iKF V11 Turbo 耳机",
     "vendor": "iKF",
     "icon": "headset",
     "link": "2.4G",
@@ -14564,11 +14617,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "V11 Turbo 38B1:341A",
+    "keywords": "iKF V11 Turbo 耳机 38B1 341A",
     "id": "p12-38b1-341a"
   },
   "p12-248d-5b5f": {
-    "label": "SC580 SE receiver `248D:5B5F` and cable `248D:5B5E`",
+    "label": "狼蛛 AULA SC580 SE 鼠标（5B5F 接收器 / 5B5E 有线）",
     "vendor": "狼蛛 AULA",
     "icon": "mouse",
     "link": "2.4G",
@@ -14586,11 +14639,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "SC580 SE receiver `248D:5B5F` and cable `248D:5B5E` 248D:5B5F 248D:5B5E",
+    "keywords": "狼蛛 AULA SC580 SE 鼠标（5B5F 接收器 / 5B5E 有线） SC580 SE receiver cable 248D 5B5F 5B5E",
     "id": "p12-248d-5b5f"
   },
   "p12-046a-01f9": {
-    "label": "PIXIU 75 Pokemon `046A:01F9`",
+    "label": "樱桃 CHERRY PIXIU 75 Pokemon 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14603,11 +14656,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "PIXIU 75 Pokemon `046A:01F9` 046A:01F9",
+    "keywords": "樱桃 CHERRY PIXIU 75 Pokemon 键盘 Pokemon 宝可梦 联名 046A 01F9",
     "id": "p12-046a-01f9"
   },
   "p12-046a-01e8": {
-    "label": "PIXIU 98 `046A:01E8`",
+    "label": "樱桃 CHERRY PIXIU 98 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14620,11 +14673,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "PIXIU 98 `046A:01E8` 046A:01E8",
+    "keywords": "樱桃 CHERRY PIXIU 98 键盘 PIXIU 98 046A 01E8",
     "id": "p12-046a-01e8"
   },
   "p12-046a-01db": {
-    "label": "MX 8.3 `046A:01DB` / cable `046A:01DA`",
+    "label": "樱桃 CHERRY MX 8.3 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14642,11 +14695,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 8.3 `046A:01DB` / cable `046A:01DA` 046A:01DB 046A:01DA",
+    "keywords": "樱桃 CHERRY MX 8.3 键盘 MX 8.3 046A 01DB 01DA",
     "id": "p12-046a-01db"
   },
   "p12-046a-00ec": {
-    "label": "MX 8.2 TKL `046A:00EC` / cable `046A:00E5`",
+    "label": "樱桃 CHERRY MX 8.2 TKL 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14664,11 +14717,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 8.2 TKL `046A:00EC` / cable `046A:00E5` 046A:00EC 046A:00E5",
+    "keywords": "樱桃 CHERRY MX 8.2 TKL 键盘 MX 8.2 TKL 046A 00EC 00E5",
     "id": "p12-046a-00ec"
   },
   "p12-046a-01c3": {
-    "label": "MX 8.2 Xaga `046A:01C3` / cable `046A:01C2`",
+    "label": "樱桃 CHERRY MX 8.2 Xaga 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14686,11 +14739,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 8.2 Xaga `046A:01C3` / cable `046A:01C2` 046A:01C3 046A:01C2",
+    "keywords": "樱桃 CHERRY MX 8.2 Xaga 键盘 MX 8.2 Xaga 046A 01C3 01C2",
     "id": "p12-046a-01c3"
   },
   "p12-046a-01ac": {
-    "label": "MX 2.0S `046A:01AC`",
+    "label": "樱桃 CHERRY MX 2.0S 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14703,11 +14756,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 2.0S `046A:01AC` 046A:01AC",
+    "keywords": "樱桃 CHERRY MX 2.0S 键盘 MX 2.0S 046A 01AC",
     "id": "p12-046a-01ac"
   },
   "p12-046a-01cf": {
-    "label": "MX 3.0S Pokemon `046A:01CF` / cable `046A:01CE`",
+    "label": "樱桃 CHERRY MX 3.0S Pokemon 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14725,11 +14778,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 3.0S Pokemon `046A:01CF` / cable `046A:01CE` 046A:01CF 046A:01CE",
+    "keywords": "樱桃 CHERRY MX 3.0S Pokemon 键盘 Pokemon 宝可梦 联名 046A 01CF 01CE",
     "id": "p12-046a-01cf"
   },
   "p12-046a-0305": {
-    "label": "MX 3.0S Pro RGB `046A:0305`",
+    "label": "樱桃 CHERRY MX 3.0S Pro RGB 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14742,11 +14795,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 3.0S Pro RGB `046A:0305` 046A:0305",
+    "keywords": "樱桃 CHERRY MX 3.0S Pro RGB 键盘 MX 3.0S Pro RGB 046A 0305",
     "id": "p12-046a-0305"
   },
   "p12-046a-01f1": {
-    "label": "MX 10.1 `046A:01F1`",
+    "label": "樱桃 CHERRY MX 10.1 键盘",
     "vendor": "樱桃 CHERRY",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14759,12 +14812,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MX 10.1 `046A:01F1` 046A:01F1",
+    "keywords": "樱桃 CHERRY MX 10.1 键盘 MX 10.1 046A 01F1",
     "id": "p12-046a-01f1"
   },
   "p12-1b1c-2b28": {
-    "label": "Sabre v2 Pro Ultralight `1B1C:2B28`",
-    "vendor": "CompX 公版",
+    "label": "海盗船 Corsair Sabre V2 Pro Ultralight 鼠标",
+    "vendor": "海盗船 Corsair",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14776,12 +14829,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Sabre v2 Pro Ultralight `1B1C:2B28` 1B1C:2B28",
+    "keywords": "海盗船 Corsair Sabre V2 Pro Ultralight 鼠标 1B1C 2B28",
     "id": "p12-1b1c-2b28"
   },
   "p12-1b1c-2b35": {
-    "label": "Sabre v2 PRO WIRELESS CF `1B1C:2B35`",
-    "vendor": "CompX 公版",
+    "label": "海盗船 Corsair Sabre V2 Pro Wireless CF 鼠标",
+    "vendor": "海盗船 Corsair",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14793,12 +14846,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Sabre v2 PRO WIRELESS CF `1B1C:2B35` 1B1C:2B35",
+    "keywords": "海盗船 Corsair Sabre V2 Pro Wireless CF 鼠标 Sabre v2 PRO WIRELESS CF 1B1C 2B35",
     "id": "p12-1b1c-2b35"
   },
   "p12-260d-1257": {
-    "label": "AE7 `260D:1257`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU AE7 鼠标",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14810,12 +14863,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AE7 `260D:1257` 260D:1257",
+    "keywords": "达尔优 DAREU AE7 鼠标 260D 1257",
     "id": "p12-260d-1257"
   },
   "p12-260d-1118": {
-    "label": "A950G `260D:1118`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU A950G 鼠标",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14827,12 +14880,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "A950G `260D:1118` 260D:1118",
+    "keywords": "达尔优 DAREU A950G 鼠标 260D 1118",
     "id": "p12-260d-1118"
   },
   "p12-260d-1112": {
-    "label": "A950 Pro `260D:1112`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU A950 Pro 鼠标（260D:1112）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14844,12 +14897,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "A950 Pro `260D:1112` 260D:1112",
+    "keywords": "达尔优 DAREU A950 Pro 鼠标（260D:1112） A950 Pro 无线鼠标 260D 1112",
     "id": "p12-260d-1112"
   },
   "p12-260d-1334": {
-    "label": "A950 WING `260D:1334`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU A950 Wing 鼠标（260D:1334）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14861,12 +14914,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "A950 WING `260D:1334` 260D:1334",
+    "keywords": "达尔优 DAREU A950 Wing 鼠标（260D:1334） 260D 1334",
     "id": "p12-260d-1334"
   },
   "p12-260d-1108": {
-    "label": "receivers `260D:1108`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU 无线鼠标（1108 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14878,12 +14931,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "receivers `260D:1108` 260D:1108",
+    "keywords": "达尔优 DAREU 无线鼠标（1108 接收器） 260D 1108",
     "id": "p12-260d-1108"
   },
   "p12-260d-1219": {
-    "label": "`260D:1219`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU 无线鼠标（1219 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14895,12 +14948,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`260D:1219` 260D:1219",
+    "keywords": "达尔优 DAREU 无线鼠标（1219 接收器） 260D 1219",
     "id": "p12-260d-1219"
   },
   "p12-260d-1227": {
-    "label": "`260D:1227`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU 无线鼠标（1227 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14912,12 +14965,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`260D:1227` 260D:1227",
+    "keywords": "达尔优 DAREU 无线鼠标（1227 接收器） 260D 1227",
     "id": "p12-260d-1227"
   },
   "p12-260d-1288": {
-    "label": "`260D:1288`",
-    "vendor": "CompX 公版",
+    "label": "达尔优 DAREU 无线鼠标（1288 接收器）",
+    "vendor": "达尔优 DAREU",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -14929,11 +14982,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`260D:1288` 260D:1288",
+    "keywords": "达尔优 DAREU 无线鼠标（1288 接收器） 260D 1288",
     "id": "p12-260d-1288"
   },
   "p12-3233-0018": {
-    "label": "One X `3233:0018`",
+    "label": "Ducky One X 键盘",
     "vendor": "Ducky / Varmilo",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14946,11 +14999,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "One X `3233:0018` 3233:0018",
+    "keywords": "Ducky One X 键盘 Ducky / Varmilo One X 3233 0018",
     "id": "p12-3233-0018"
   },
   "p12-3233-001a": {
-    "label": "`3233:001A`",
+    "label": "Ducky 无线键盘（3233:001A）",
     "vendor": "Ducky / Varmilo",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14963,11 +15016,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`3233:001A` 3233:001A",
+    "keywords": "Ducky 无线键盘（3233:001A） Ducky / Varmilo 3233 001A",
     "id": "p12-3233-001a"
   },
   "p12-3233-001c": {
-    "label": "One X Mini `3233:001C`",
+    "label": "Ducky One X Mini 键盘",
     "vendor": "Ducky / Varmilo",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14980,11 +15033,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "One X Mini `3233:001C` 3233:001C",
+    "keywords": "Ducky One X Mini 键盘 Ducky / Varmilo One X Mini 3233 001C",
     "id": "p12-3233-001c"
   },
   "p12-3783-9001": {
-    "label": "Varmilo receiver `3783:9001`",
+    "label": "Varmilo 无线键盘接收器（3783:9001）",
     "vendor": "Ducky / Varmilo",
     "icon": "keyboard",
     "link": "2.4G",
@@ -14997,12 +15050,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Varmilo receiver `3783:9001` 3783:9001",
+    "keywords": "Varmilo 无线键盘接收器（3783:9001） Ducky / Varmilo 3783 9001",
     "id": "p12-3783-9001"
   },
   "p12-320f-5048": {
-    "label": "IQUNIX receiver `320F:5048`",
-    "vendor": "Evision 方案",
+    "label": "IQUNIX 无线键盘接收器（320F:5048）",
+    "vendor": "IQUNIX",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15014,12 +15067,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IQUNIX receiver `320F:5048` 320F:5048",
+    "keywords": "IQUNIX 无线键盘接收器（320F:5048） 320F 5048",
     "id": "p12-320f-5048"
   },
   "p12-320f-511c": {
-    "label": "Redragon K719 PRO `320F:511C`",
-    "vendor": "Evision 方案",
+    "label": "红龙 Redragon K719 PRO 键盘",
+    "vendor": "红龙 Redragon",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15031,12 +15084,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Redragon K719 PRO `320F:511C` 320F:511C",
+    "keywords": "红龙 Redragon K719 PRO 键盘 320F 511C",
     "id": "p12-320f-511c"
   },
   "p12-320f-22aa": {
-    "label": "K552 Wireless `320F:22AA`",
-    "vendor": "Evision 方案",
+    "label": "红龙 Redragon K552 无线键盘",
+    "vendor": "红龙 Redragon",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15048,12 +15101,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "K552 Wireless `320F:22AA` 320F:22AA",
+    "keywords": "红龙 Redragon K552 无线键盘 320F 22AA",
     "id": "p12-320f-22aa"
   },
   "p12-320f-5152": {
-    "label": "Akko `320F:5152`",
-    "vendor": "Evision 方案",
+    "label": "艾酷 Akko 无线键盘（320F:5152）",
+    "vendor": "艾酷 Akko",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15065,11 +15118,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Akko `320F:5152` 320F:5152",
+    "keywords": "艾酷 Akko 无线键盘（320F:5152） Akko 320F 5152",
     "id": "p12-320f-5152"
   },
   "p12-320f-50bd": {
-    "label": "CMK NX108 `320F:50BD`",
+    "label": "CMK NX108 键盘",
     "vendor": "Evision 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15082,11 +15135,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CMK NX108 `320F:50BD` 320F:50BD",
+    "keywords": "CMK NX108 键盘 Evision 方案 320F 50BD",
     "id": "p12-320f-50bd"
   },
   "p12-320f-50a0": {
-    "label": "receivers `320F:50A0`",
+    "label": "Evision 方案 无线键盘（50A0 接收器）",
     "vendor": "Evision 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15099,11 +15152,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "receivers `320F:50A0` 320F:50A0",
+    "keywords": "Evision 方案 无线键盘（50A0 接收器） 320F 50A0",
     "id": "p12-320f-50a0"
   },
   "p12-320f-50c1": {
-    "label": "`320F:50C1`",
+    "label": "Evision 方案 无线键盘（50C1 接收器）",
     "vendor": "Evision 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15116,11 +15169,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`320F:50C1` 320F:50C1",
+    "keywords": "Evision 方案 无线键盘（50C1 接收器） 320F 50C1",
     "id": "p12-320f-50c1"
   },
   "p12-320f-50e5": {
-    "label": "`320F:50E5`",
+    "label": "Evision 方案 无线键盘（50E5 接收器）",
     "vendor": "Evision 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15133,11 +15186,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`320F:50E5` 320F:50E5",
+    "keywords": "Evision 方案 无线键盘（50E5 接收器） 320F 50E5",
     "id": "p12-320f-50e5"
   },
   "p12-320f-5125": {
-    "label": "`320F:5125`",
+    "label": "Evision 方案 无线键盘（5125 接收器）",
     "vendor": "Evision 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15150,12 +15203,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`320F:5125` 320F:5125",
+    "keywords": "Evision 方案 无线键盘（5125 接收器） 320F 5125",
     "id": "p12-320f-5125"
   },
   "p12-17ef-614b": {
-    "label": "Legion K7 `17EF:614B`",
-    "vendor": "Evision 方案",
+    "label": "联想拯救者 Legion K7 键盘",
+    "vendor": "联想 拯救者",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15167,12 +15220,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Legion K7 `17EF:614B` 17EF:614B",
+    "keywords": "联想拯救者 Legion K7 键盘 联想 拯救者 17EF 614B",
     "id": "p12-17ef-614b"
   },
   "p12-17ef-61a2": {
-    "label": "XiaoXin K5 Pro `17EF:61A2`",
-    "vendor": "Evision 方案",
+    "label": "联想 Lenovo 小新 K5 Pro 键盘",
+    "vendor": "联想 Lenovo",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15184,12 +15237,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "XiaoXin K5 Pro `17EF:61A2` 17EF:61A2",
+    "keywords": "联想 Lenovo 小新 K5 Pro 键盘 XiaoXin K5 Pro 17EF 61A2",
     "id": "p12-17ef-61a2"
   },
   "p12-2717-50a9": {
-    "label": "Xiaomi MK71 Pro `2717:50A9`",
-    "vendor": "Evision 方案",
+    "label": "小米 Xiaomi MK71 Pro 键盘",
+    "vendor": "小米 Xiaomi",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15201,12 +15254,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Xiaomi MK71 Pro `2717:50A9` 2717:50A9",
+    "keywords": "小米 Xiaomi MK71 Pro 键盘 2717 50A9",
     "id": "p12-2717-50a9"
   },
   "p12-24ae-407b": {
-    "label": "Rapoo V500PRO `24AE:407B`",
-    "vendor": "Evision 方案",
+    "label": "雷柏 Rapoo V500PRO 键盘",
+    "vendor": "雷柏 Rapoo",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15218,12 +15271,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Rapoo V500PRO `24AE:407B` 24AE:407B",
+    "keywords": "雷柏 Rapoo V500PRO 键盘 24AE 407B",
     "id": "p12-24ae-407b"
   },
   "p12-35bb-d011": {
-    "label": "G2M PRO `35BB:D011`",
-    "vendor": "CompX 公版",
+    "label": "漫步者 HECATE G2M PRO 鼠标",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -15235,12 +15288,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G2M PRO `35BB:D011` 35BB:D011",
+    "keywords": "漫步者 HECATE G2M PRO 鼠标 35BB D011",
     "id": "p12-35bb-d011"
   },
   "p12-35bb-d013": {
-    "label": "G5M Pro `35BB:D013`",
-    "vendor": "CompX 公版",
+    "label": "漫步者 HECATE G5M Pro 鼠标（35BB:D013）",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -15252,12 +15305,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G5M Pro `35BB:D013` 35BB:D013",
+    "keywords": "漫步者 HECATE G5M Pro 鼠标（35BB:D013） 35BB D013",
     "id": "p12-35bb-d013"
   },
   "p12-35bb-d017": {
-    "label": "G5M Ultra `35BB:D017`",
-    "vendor": "CompX 公版",
+    "label": "漫步者 HECATE G5M Ultra 鼠标",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "compx-report8",
@@ -15269,11 +15322,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G5M Ultra `35BB:D017` 35BB:D017",
+    "keywords": "漫步者 HECATE G5M Ultra 鼠标 35BB D017",
     "id": "p12-35bb-d017"
   },
   "p12-17ef-61af": {
-    "label": "M6X `17EF:61AF`",
+    "label": "联想拯救者 Legion M6X 鼠标（17EF:61AF）",
     "vendor": "联想 拯救者",
     "icon": "mouse",
     "link": "2.4G",
@@ -15286,11 +15339,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "M6X `17EF:61AF` 17EF:61AF",
+    "keywords": "联想拯救者 Legion M6X 鼠标（17EF:61AF） 联想 拯救者 17EF 61AF",
     "id": "p12-17ef-61af"
   },
   "p12-24ae-1205": {
-    "label": "VT9 PRO `24AE:1205`",
+    "label": "雷柏 Rapoo VT9 PRO 鼠标",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15303,11 +15356,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "VT9 PRO `24AE:1205` 24AE:1205",
+    "keywords": "雷柏 Rapoo VT9 PRO 鼠标 VT9 PRO 24AE 1205",
     "id": "p12-24ae-1205"
   },
   "p12-24ae-1211": {
-    "label": "`24AE:1211`",
+    "label": "雷柏 Rapoo 无线鼠标（1211 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15320,11 +15373,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1211` 24AE:1211",
+    "keywords": "雷柏 Rapoo 无线鼠标（1211 接收器） 24AE 1211",
     "id": "p12-24ae-1211"
   },
   "p12-24ae-1227": {
-    "label": "`24AE:1227`",
+    "label": "雷柏 Rapoo 无线鼠标（1227 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15337,11 +15390,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1227` 24AE:1227",
+    "keywords": "雷柏 Rapoo 无线鼠标（1227 接收器） 24AE 1227",
     "id": "p12-24ae-1227"
   },
   "p12-24ae-1230": {
-    "label": "`24AE:1230`",
+    "label": "雷柏 Rapoo 无线鼠标（1230 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15354,11 +15407,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1230` 24AE:1230",
+    "keywords": "雷柏 Rapoo 无线鼠标（1230 接收器） 24AE 1230",
     "id": "p12-24ae-1230"
   },
   "p12-24ae-1231": {
-    "label": "`24AE:1231`",
+    "label": "雷柏 Rapoo 无线鼠标（1231 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15371,11 +15424,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1231` 24AE:1231",
+    "keywords": "雷柏 Rapoo 无线鼠标（1231 接收器） 24AE 1231",
     "id": "p12-24ae-1231"
   },
   "p12-24ae-1235": {
-    "label": "`24AE:1235`",
+    "label": "雷柏 Rapoo 无线鼠标（1235 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -15388,12 +15441,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1235` 24AE:1235",
+    "keywords": "雷柏 Rapoo 无线鼠标（1235 接收器） 24AE 1235",
     "id": "p12-24ae-1235"
   },
   "p12-342d-e554": {
-    "label": "NUT108 `342D:E554`",
-    "vendor": "SONiX 方案",
+    "label": "WEIKAV NUT108 键盘",
+    "vendor": "WEIKAV",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15405,12 +15458,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NUT108 `342D:E554` 342D:E554",
+    "keywords": "WEIKAV NUT108 键盘 342D E554",
     "id": "p12-342d-e554"
   },
   "p12-342d-e4d2": {
-    "label": "MonsGeek M1 V5 VIA `342D:E4D2`",
-    "vendor": "SONiX 方案",
+    "label": "MonsGeek M1 V5 VIA 键盘（342D:E4D2）",
+    "vendor": "MonsGeek",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15422,12 +15475,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MonsGeek M1 V5 VIA `342D:E4D2` 342D:E4D2",
+    "keywords": "MonsGeek M1 V5 VIA 键盘（342D:E4D2） 342D E4D2",
     "id": "p12-342d-e4d2"
   },
   "p12-342d-e4d3": {
-    "label": "M2 V5 VIA `342D:E4D3`",
-    "vendor": "SONiX 方案",
+    "label": "MonsGeek M2 V5 VIA 键盘",
+    "vendor": "MonsGeek",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15439,12 +15492,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "M2 V5 VIA `342D:E4D3` 342D:E4D3",
+    "keywords": "MonsGeek M2 V5 VIA 键盘 342D E4D3",
     "id": "p12-342d-e4d3"
   },
   "p12-342d-e4e3": {
-    "label": "Akko Gem 01 `342D:E4E3`",
-    "vendor": "SONiX 方案",
+    "label": "艾酷 Akko Gem 01 键盘",
+    "vendor": "艾酷 Akko",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15456,12 +15509,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Akko Gem 01 `342D:E4E3` 342D:E4E3",
+    "keywords": "艾酷 Akko Gem 01 键盘 342D E4E3",
     "id": "p12-342d-e4e3"
   },
   "p12-342d-e494": {
-    "label": "iLovbee B98 `342D:E494`",
-    "vendor": "SONiX 方案",
+    "label": "iLovbee B98 键盘",
+    "vendor": "iLovbee",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15473,11 +15526,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "iLovbee B98 `342D:E494` 342D:E494",
+    "keywords": "iLovbee B98 键盘 342D E494",
     "id": "p12-342d-e494"
   },
   "p12-342d-e538": {
-    "label": "Lucky65 V3 `342D:E538`",
+    "label": "Lucky65 V3 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15490,12 +15543,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lucky65 V3 `342D:E538` 342D:E538",
+    "keywords": "Lucky65 V3 键盘 SONiX 方案 342D E538",
     "id": "p12-342d-e538"
   },
   "p12-342d-e453": {
-    "label": "RK dongle `342D:E453`",
-    "vendor": "SONiX 方案",
+    "label": "Royal Kludge 2.4G 键盘接收器（E453）",
+    "vendor": "Royal Kludge",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15507,11 +15560,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "RK dongle `342D:E453` 342D:E453",
+    "keywords": "Royal Kludge 2.4G 键盘接收器（E453） 342D E453",
     "id": "p12-342d-e453"
   },
   "p12-342d-e406": {
-    "label": "receivers `342D:E406`",
+    "label": "SONiX 方案 无线键盘（E406 接收器）",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15524,11 +15577,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "receivers `342D:E406` 342D:E406",
+    "keywords": "SONiX 方案 无线键盘（E406 接收器） 342D E406",
     "id": "p12-342d-e406"
   },
   "p12-342d-e421": {
-    "label": "`342D:E421`",
+    "label": "SONiX 方案 无线键盘（E421 接收器）",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15541,11 +15594,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`342D:E421` 342D:E421",
+    "keywords": "SONiX 方案 无线键盘（E421 接收器） 342D E421",
     "id": "p12-342d-e421"
   },
   "p12-342d-e50a": {
-    "label": "`342D:E50A`",
+    "label": "SONiX 方案 无线键盘（E50A 接收器）",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15558,11 +15611,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`342D:E50A` 342D:E50A",
+    "keywords": "SONiX 方案 无线键盘（E50A 接收器） 342D E50A",
     "id": "p12-342d-e50a"
   },
   "p12-342d-e543": {
-    "label": "`342D:E543`",
+    "label": "SONiX 方案 无线键盘（E543 接收器）",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -15575,11 +15628,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`342D:E543` 342D:E543",
+    "keywords": "SONiX 方案 无线键盘（E543 接收器） 342D E543",
     "id": "p12-342d-e543"
   },
   "p12-36a7-a859": {
-    "label": "HUAN M `36A7:A859`",
+    "label": "万灵竞记 WLmouse Huan M 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -15592,11 +15645,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAN M `36A7:A859` 36A7:A859",
+    "keywords": "万灵竞记 WLmouse Huan M 鼠标 HUAN M HUAN M 36A7 A859",
     "id": "p12-36a7-a859"
   },
   "p12-36a7-a881": {
-    "label": "Beast MAX cable `36A7:A881`",
+    "label": "万灵竞记 WLmouse Beast X Max 鼠标（有线）",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -15609,12 +15662,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Beast MAX cable `36A7:A881` 36A7:A881",
+    "keywords": "万灵竞记 WLmouse Beast X Max 鼠标（有线） Beast MAX cable 36A7 A881",
     "id": "p12-36a7-a881"
   },
   "p12-320f-7065": {
-    "label": "HECATE G3M PRO `320F:7065`",
-    "vendor": "Evision 方案",
+    "label": "漫步者 HECATE G3M PRO 鼠标（7065）",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15626,12 +15679,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G3M PRO `320F:7065` 320F:7065",
+    "keywords": "漫步者 HECATE G3M PRO 鼠标（7065） 320F 7065",
     "id": "p12-320f-7065"
   },
   "p12-320f-7063": {
-    "label": "HECATE G4M PRO `320F:7063`",
-    "vendor": "Evision 方案",
+    "label": "漫步者 HECATE G4M PRO 鼠标",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15643,12 +15696,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G4M PRO `320F:7063` 320F:7063",
+    "keywords": "漫步者 HECATE G4M PRO 鼠标 320F 7063",
     "id": "p12-320f-7063"
   },
   "p12-320f-7067": {
-    "label": "HECATE G4K `320F:7067`",
-    "vendor": "Evision 方案",
+    "label": "漫步者 HECATE G4K 鼠标",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15660,12 +15713,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G4K `320F:7067` 320F:7067",
+    "keywords": "漫步者 HECATE G4K 鼠标 320F 7067",
     "id": "p12-320f-7067"
   },
   "p12-35bb-d00f": {
-    "label": "HECATE RX01 `35BB:D00F`",
-    "vendor": "Evision 方案",
+    "label": "漫步者 HECATE RX01 鼠标",
+    "vendor": "漫步者 HECATE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15677,12 +15730,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE RX01 `35BB:D00F` 35BB:D00F",
+    "keywords": "漫步者 HECATE RX01 鼠标 35BB D00F",
     "id": "p12-35bb-d00f"
   },
   "p12-320f-225b": {
-    "label": "Delux wireless mouse `320F:225B`",
-    "vendor": "Evision 方案",
+    "label": "多彩 DELUX 无线鼠标（225B 接收器）",
+    "vendor": "多彩 DELUX",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15694,12 +15747,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Delux wireless mouse `320F:225B` 320F:225B",
+    "keywords": "多彩 DELUX 无线鼠标（225B 接收器） 320F 225B",
     "id": "p12-320f-225b"
   },
   "p12-320f-228a": {
-    "label": "Delux M700 PRO+ `320F:228A`",
-    "vendor": "Evision 方案",
+    "label": "多彩 DELUX M700 PRO+ 鼠标",
+    "vendor": "多彩 DELUX",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15711,12 +15764,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Delux M700 PRO+ `320F:228A` 320F:228A",
+    "keywords": "多彩 DELUX M700 PRO+ 鼠标 320F 228A",
     "id": "p12-320f-228a"
   },
   "p12-320f-2260": {
-    "label": "Delux wireless mouse `320F:2260`",
-    "vendor": "Evision 方案",
+    "label": "多彩 DELUX 无线鼠标（2260 接收器）",
+    "vendor": "多彩 DELUX",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15728,12 +15781,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Delux wireless mouse `320F:2260` 320F:2260",
+    "keywords": "多彩 DELUX 无线鼠标（2260 接收器） 320F 2260",
     "id": "p12-320f-2260"
   },
   "p12-320f-2284": {
-    "label": "L8 Max `320F:2284`",
-    "vendor": "Evision 方案",
+    "label": "机械师 MACHENIKE L8 Max 鼠标（2284 接收器）",
+    "vendor": "机械师 MACHENIKE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15745,12 +15798,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "L8 Max `320F:2284` 320F:2284",
+    "keywords": "机械师 MACHENIKE L8 Max 鼠标（2284 接收器） 320F 2284",
     "id": "p12-320f-2284"
   },
   "p12-320f-225f": {
-    "label": "L8 Max `320F:225F`",
-    "vendor": "Evision 方案",
+    "label": "机械师 MACHENIKE L8 Max 鼠标（225F 接收器）",
+    "vendor": "机械师 MACHENIKE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15762,11 +15815,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "L8 Max `320F:225F` 320F:225F",
+    "keywords": "机械师 MACHENIKE L8 Max 鼠标（225F 接收器） 320F 225F",
     "id": "p12-320f-225f"
   },
   "p12-320f-2261": {
-    "label": "Wireless Gaming Mouse `320F:2261`",
+    "label": "Evision 方案 无线鼠标（2261 接收器）",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15779,11 +15832,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Wireless Gaming Mouse `320F:2261` 320F:2261",
+    "keywords": "Evision 方案 无线鼠标（2261 接收器） 320F 2261",
     "id": "p12-320f-2261"
   },
   "p12-320f-227c": {
-    "label": "Wireless Gaming Mouse `320F:227C`",
+    "label": "Evision 方案 无线鼠标（227C 接收器）",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15796,11 +15849,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Wireless Gaming Mouse `320F:227C` 320F:227C",
+    "keywords": "Evision 方案 无线鼠标（227C 接收器） 320F 227C",
     "id": "p12-320f-227c"
   },
   "p12-320f-222f": {
-    "label": "Wireless Gaming Mouse `320F:222F`",
+    "label": "Evision 方案 无线鼠标（222F 接收器）",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15813,11 +15866,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Wireless Gaming Mouse `320F:222F` 320F:222F",
+    "keywords": "Evision 方案 无线鼠标（222F 接收器） 320F 222F",
     "id": "p12-320f-222f"
   },
   "p12-320f-2298": {
-    "label": "Kondor SG7 `320F:2298`",
+    "label": "Kondor SG7 鼠标",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15830,11 +15883,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Kondor SG7 `320F:2298` 320F:2298",
+    "keywords": "Kondor SG7 鼠标 Evision 方案 320F 2298",
     "id": "p12-320f-2298"
   },
   "p12-320f-22b5": {
-    "label": "CB Umbra `320F:22B5`",
+    "label": "CB Umbra 鼠标",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15847,11 +15900,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CB Umbra `320F:22B5` 320F:22B5",
+    "keywords": "CB Umbra 鼠标 Evision 方案 320F 22B5",
     "id": "p12-320f-22b5"
   },
   "p12-320f-22af": {
-    "label": "F18 wireless mouse `320F:22AF`",
+    "label": "F18 无线鼠标",
     "vendor": "Evision 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -15864,12 +15917,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "F18 wireless mouse `320F:22AF` 320F:22AF",
+    "keywords": "F18 无线鼠标 Evision 方案 320F 22AF",
     "id": "p12-320f-22af"
   },
   "p12-320f-2275": {
-    "label": "AJAZZ AJ199 PRO `320F:2275`",
-    "vendor": "Evision 方案",
+    "label": "黑爵 AJAZZ AJ199 PRO 鼠标",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15881,12 +15934,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJAZZ AJ199 PRO `320F:2275` 320F:2275",
+    "keywords": "黑爵 AJAZZ AJ199 PRO 鼠标 320F 2275",
     "id": "p12-320f-2275"
   },
   "p12-17ef-6197": {
-    "label": "Lenovo Legion M410 `17EF:6197`",
-    "vendor": "Evision 方案",
+    "label": "联想拯救者 Legion M410 鼠标（6197）",
+    "vendor": "联想 拯救者",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15898,12 +15951,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lenovo Legion M410 `17EF:6197` 17EF:6197",
+    "keywords": "联想拯救者 Legion M410 鼠标（6197） 联想 拯救者 17EF 6197",
     "id": "p12-17ef-6197"
   },
   "p12-17ef-6198": {
-    "label": "Lenovo Legion M410 `17EF:6198`",
-    "vendor": "Evision 方案",
+    "label": "联想拯救者 Legion M410 鼠标（6198）",
+    "vendor": "联想 拯救者",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15915,12 +15968,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lenovo Legion M410 `17EF:6198` 17EF:6198",
+    "keywords": "联想拯救者 Legion M410 鼠标（6198） 联想 拯救者 17EF 6198",
     "id": "p12-17ef-6198"
   },
   "p12-17ef-627f": {
-    "label": "Lenovo Legion M220 `17EF:627F`",
-    "vendor": "Evision 方案",
+    "label": "联想拯救者 Legion M220 鼠标",
+    "vendor": "联想 拯救者",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15932,12 +15985,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lenovo Legion M220 `17EF:627F` 17EF:627F",
+    "keywords": "联想拯救者 Legion M220 鼠标 联想 拯救者 17EF 627F",
     "id": "p12-17ef-627f"
   },
   "p12-3879-1110": {
-    "label": "WALLHACK M-001 `3879:1110`",
-    "vendor": "Evision 方案",
+    "label": "WALLHACK M-001 鼠标",
+    "vendor": "WALLHACK",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "evision-keyboard",
@@ -15949,12 +16002,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WALLHACK M-001 `3879:1110` 3879:1110",
+    "keywords": "WALLHACK M-001 鼠标 3879 1110",
     "id": "p12-3879-1110"
   },
   "p12-362d-1310": {
-    "label": "QingNiao 75 `362D:1310`",
-    "vendor": "SONiX 方案",
+    "label": "SKN 青鸟 75 键盘",
+    "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15966,12 +16019,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "QingNiao 75 `362D:1310` 362D:1310",
+    "keywords": "SKN 青鸟 75 键盘 362D 1310",
     "id": "p12-362d-1310"
   },
   "p12-362d-1313": {
-    "label": "QingLong 4.0 `362D:1313`",
-    "vendor": "SONiX 方案",
+    "label": "SKN 青龙 4.0 键盘（362D:1313）",
+    "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -15983,12 +16036,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "QingLong 4.0 `362D:1313` 362D:1313",
+    "keywords": "SKN 青龙 4.0 键盘（362D:1313） 362D 1313",
     "id": "p12-362d-1313"
   },
   "p12-362d-1316": {
-    "label": "Qingniao 75 HE `362D:1316`",
-    "vendor": "SONiX 方案",
+    "label": "SKN 青鸟 75 HE 键盘",
+    "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16000,12 +16053,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Qingniao 75 HE `362D:1316` 362D:1316",
+    "keywords": "SKN 青鸟 75 HE 键盘 362D 1316",
     "id": "p12-362d-1316"
   },
   "p12-362d-1329": {
-    "label": "QingLong JT Ultra 8K `362D:1329`",
-    "vendor": "SONiX 方案",
+    "label": "SKN 青龙 JT Ultra 8K 键盘",
+    "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16017,12 +16070,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "QingLong JT Ultra 8K `362D:1329` 362D:1329",
+    "keywords": "SKN 青龙 JT Ultra 8K 键盘 362D 1329",
     "id": "p12-362d-1329"
   },
   "p12-362d-132b": {
-    "label": "QingLong 4.0 Ultra 8K `362D:132B`",
-    "vendor": "SONiX 方案",
+    "label": "SKN 青龙 4.0 Ultra 8K 键盘",
+    "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16034,12 +16087,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "QingLong 4.0 Ultra 8K `362D:132B` 362D:132B",
+    "keywords": "SKN 青龙 4.0 Ultra 8K 键盘 362D 132B",
     "id": "p12-362d-132b"
   },
   "p12-362d-150c": {
-    "label": "JamesDonkey A3 HE `362D:150C`",
-    "vendor": "SONiX 方案",
+    "label": "贱驴 JamesDonkey A3 HE 键盘",
+    "vendor": "贱驴 JamesDonkey",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16051,11 +16104,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "JamesDonkey A3 HE `362D:150C` 362D:150C",
+    "keywords": "贱驴 JamesDonkey A3 HE 键盘 362D 150C",
     "id": "p12-362d-150c"
   },
   "p12-36b0-300e": {
-    "label": "EVO80 `36B0:300E`",
+    "label": "EVO80 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16068,11 +16121,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EVO80 `36B0:300E` 36B0:300E",
+    "keywords": "EVO80 键盘 SONiX 方案 36B0 300E",
     "id": "p12-36b0-300e"
   },
   "p12-36b0-30a9": {
-    "label": "EVO75 `36B0:30A9`",
+    "label": "EVO75 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16085,11 +16138,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EVO75 `36B0:30A9` 36B0:30A9",
+    "keywords": "EVO75 键盘 SONiX 方案 36B0 30A9",
     "id": "p12-36b0-30a9"
   },
   "p12-36b0-30c3": {
-    "label": "ESSENTIAL75W `36B0:30C3`",
+    "label": "Essential75W 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16102,12 +16155,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ESSENTIAL75W `36B0:30C3` 36B0:30C3",
+    "keywords": "Essential75W 键盘 SONiX 方案 36B0 30C3",
     "id": "p12-36b0-30c3"
   },
   "p12-36b0-30cc": {
-    "label": "CIDOO QK75 `36B0:30CC`",
-    "vendor": "SONiX 方案",
+    "label": "CIDOO QK75 键盘",
+    "vendor": "CIDOO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16119,11 +16172,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CIDOO QK75 `36B0:30CC` 36B0:30CC",
+    "keywords": "CIDOO QK75 键盘 36B0 30CC",
     "id": "p12-36b0-30cc"
   },
   "p12-36b0-30db": {
-    "label": "Impact 80 JIS `36B0:30DB`",
+    "label": "Impact 80 JIS 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16136,12 +16189,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Impact 80 JIS `36B0:30DB` 36B0:30DB",
+    "keywords": "Impact 80 JIS 键盘 SONiX 方案 36B0 30DB",
     "id": "p12-36b0-30db"
   },
   "p12-19f5-3265": {
-    "label": "NuPhy Air96 V2 `19F5:3265`",
-    "vendor": "SONiX 方案",
+    "label": "NuPhy Air96 V2 键盘",
+    "vendor": "NuPhy",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16153,11 +16206,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NuPhy Air96 V2 `19F5:3265` 19F5:3265",
+    "keywords": "NuPhy Air96 V2 键盘 19F5 3265",
     "id": "p12-19f5-3265"
   },
   "p12-342d-e40b": {
-    "label": "Terra Nova 2.4G `342D:E40B`",
+    "label": "Terra Nova 2.4G 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16170,12 +16223,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Terra Nova 2.4G `342D:E40B` 342D:E40B",
+    "keywords": "Terra Nova 2.4G 键盘 SONiX 方案 342D E40B",
     "id": "p12-342d-e40b"
   },
   "p12-1ea7-ced3": {
-    "label": "Zoom75 ireless `1EA7:CED3`",
-    "vendor": "SONiX 方案",
+    "label": "Meletrix Zoom75 键盘（1EA7:CED3）",
+    "vendor": "Meletrix",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16187,11 +16240,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Zoom75 ireless `1EA7:CED3` 1EA7:CED3",
+    "keywords": "Meletrix Zoom75 键盘（1EA7:CED3） 1EA7 CED3",
     "id": "p12-1ea7-ced3"
   },
   "p12-222c-111c": {
-    "label": "Jiffy 75 LP `222C:111C`",
+    "label": "Jiffy 75 LP 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16204,11 +16257,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Jiffy 75 LP `222C:111C` 222C:111C",
+    "keywords": "Jiffy 75 LP 键盘 SONiX 方案 222C 111C",
     "id": "p12-222c-111c"
   },
   "p12-28e9-3199": {
-    "label": "MMD KM40 `28E9:3199`",
+    "label": "MMD KM40 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16221,11 +16274,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MMD KM40 `28E9:3199` 28E9:3199",
+    "keywords": "MMD KM40 键盘 SONiX 方案 28E9 3199",
     "id": "p12-28e9-3199"
   },
   "p12-28e9-cb0c": {
-    "label": "Bread65V2 `28E9:CB0C`",
+    "label": "Bread65 V2 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16238,11 +16291,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Bread65V2 `28E9:CB0C` 28E9:CB0C",
+    "keywords": "Bread65 V2 键盘 SONiX 方案 28E9 CB0C",
     "id": "p12-28e9-cb0c"
   },
   "p12-28e9-cb66": {
-    "label": "HY64_V2_2.4G `28E9:CB66`",
+    "label": "HY64 V2 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16255,12 +16308,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HY64_V2_2.4G `28E9:CB66` 28E9:CB66",
+    "keywords": "HY64 V2 键盘 SONiX 方案 28E9 CB66",
     "id": "p12-28e9-cb66"
   },
   "p12-3869-63e1": {
-    "label": "IQUNIX EV63 `3869:63E1`",
-    "vendor": "SONiX 方案",
+    "label": "IQUNIX EV63 键盘（3869:63E1）",
+    "vendor": "IQUNIX",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16272,12 +16325,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IQUNIX EV63 `3869:63E1` 3869:63E1",
+    "keywords": "IQUNIX EV63 键盘（3869:63E1） 3869 63E1",
     "id": "p12-3869-63e1"
   },
   "p12-3869-7c18": {
-    "label": "IQUNIX EV63 `3869:7C18`",
-    "vendor": "SONiX 方案",
+    "label": "IQUNIX EV63 键盘（3869:7C18）",
+    "vendor": "IQUNIX",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16289,11 +16342,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IQUNIX EV63 `3869:7C18` 3869:7C18",
+    "keywords": "IQUNIX EV63 键盘（3869:7C18） 3869 7C18",
     "id": "p12-3869-7c18"
   },
   "p12-379a-0303": {
-    "label": "Rockfall 3 Wireless `379A:0303`",
+    "label": "Rockfall 3 Wireless 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16306,12 +16359,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Rockfall 3 Wireless `379A:0303` 379A:0303",
+    "keywords": "Rockfall 3 Wireless 键盘 SONiX 方案 379A 0303",
     "id": "p12-379a-0303"
   },
   "p12-514b-4d02": {
-    "label": "QK80 MK2 `514B:4D02`",
-    "vendor": "SONiX 方案",
+    "label": "Qwertykeys QK80 MK2 键盘",
+    "vendor": "Qwertykeys",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -16323,11 +16376,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "QK80 MK2 `514B:4D02` 514B:4D02",
+    "keywords": "Qwertykeys QK80 MK2 键盘 514B 4D02",
     "id": "p12-514b-4d02"
   },
   "p12-a1c3-b0bb": {
-    "label": "ONIONITE87_2.4G `A1C3:B0BB`",
+    "label": "ONIONITE87 键盘",
     "vendor": "SONiX 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -16340,12 +16393,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ONIONITE87_2.4G `A1C3:B0BB` A1C3:B0BB",
+    "keywords": "ONIONITE87 键盘 SONiX 方案 A1C3 B0BB",
     "id": "p12-a1c3-b0bb"
   },
   "p12-12d1-10dd": {
-    "label": "HUAWEI Mouse GT `12D1:10DD`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "华为 HUAWEI Mouse GT 鼠标",
+    "vendor": "华为 HUAWEI",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16357,12 +16410,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAWEI Mouse GT `12D1:10DD` 12D1:10DD",
+    "keywords": "华为 HUAWEI Mouse GT 鼠标 12D1 10DD",
     "id": "p12-12d1-10dd"
   },
   "p12-12d1-10db": {
-    "label": "HUAWEI Mouse CD28S `12D1:10DB`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "华为 HUAWEI Mouse CD28S 鼠标",
+    "vendor": "华为 HUAWEI",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16374,12 +16427,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAWEI Mouse CD28S `12D1:10DB` 12D1:10DB",
+    "keywords": "华为 HUAWEI Mouse CD28S 鼠标 12D1 10DB",
     "id": "p12-12d1-10db"
   },
   "p12-12d1-10e5": {
-    "label": "HUAWEI wireless mouse `12D1:10E5`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "华为 HUAWEI 无线鼠标（10E5）",
+    "vendor": "华为 HUAWEI",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16391,12 +16444,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAWEI wireless mouse `12D1:10E5` 12D1:10E5",
+    "keywords": "华为 HUAWEI 无线鼠标（10E5） 12D1 10E5",
     "id": "p12-12d1-10e5"
   },
   "p12-12d1-10e3": {
-    "label": "HUAWEI Mouse HH26K `12D1:10E3`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "华为 HUAWEI Mouse HH26K 鼠标",
+    "vendor": "华为 HUAWEI",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16408,11 +16461,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAWEI Mouse HH26K `12D1:10E3` 12D1:10E3",
+    "keywords": "华为 HUAWEI Mouse HH26K 鼠标 12D1 10E3",
     "id": "p12-12d1-10e3"
   },
   "p12-24ae-1213": {
-    "label": "V30 PRO 4K `24AE:1213`",
+    "label": "雷柏 Rapoo V30 PRO 4K 鼠标",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16425,11 +16478,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "V30 PRO 4K `24AE:1213` 24AE:1213",
+    "keywords": "雷柏 Rapoo V30 PRO 4K 鼠标 V30 PRO 4K 24AE 1213",
     "id": "p12-24ae-1213"
   },
   "p12-24ae-1845": {
-    "label": "VT960PRO `24AE:1845`",
+    "label": "雷柏 Rapoo VT960PRO 鼠标",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16442,11 +16495,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "VT960PRO `24AE:1845` 24AE:1845",
+    "keywords": "雷柏 Rapoo VT960PRO 鼠标 VT960PRO 24AE 1845",
     "id": "p12-24ae-1845"
   },
   "p12-24ae-184b": {
-    "label": "`24AE:184B`",
+    "label": "雷柏 Rapoo 无线鼠标（184B 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16459,11 +16512,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:184B` 24AE:184B",
+    "keywords": "雷柏 Rapoo 无线鼠标（184B 接收器） 24AE 184B",
     "id": "p12-24ae-184b"
   },
   "p12-24ae-1861": {
-    "label": "VT9PRO Mini `24AE:1861`",
+    "label": "雷柏 Rapoo VT9PRO Mini 鼠标",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16476,12 +16529,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "VT9PRO Mini `24AE:1861` 24AE:1861",
+    "keywords": "雷柏 Rapoo VT9PRO Mini 鼠标 VT9PRO Mini 24AE 1861",
     "id": "p12-24ae-1861"
   },
   "p12-0d8c-033b": {
-    "label": "Lunacy Louder `0D8C:033B`",
-    "vendor": "C-Media 方案",
+    "label": "Lunacy Louder 耳机",
+    "vendor": "Lunacy",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16493,12 +16546,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lunacy Louder `0D8C:033B` 0D8C:033B",
+    "keywords": "Lunacy Louder 耳机 0D8C 033B",
     "id": "p12-0d8c-033b"
   },
   "p12-0d8c-0331": {
-    "label": "XIBERIA S21GS PRO `0D8C:0331`",
-    "vendor": "C-Media 方案",
+    "label": "西伯利亚 XIBERIA S21GS PRO 耳机",
+    "vendor": "西伯利亚 XIBERIA",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16510,12 +16563,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "XIBERIA S21GS PRO `0D8C:0331` 0D8C:0331",
+    "keywords": "西伯利亚 XIBERIA S21GS PRO 耳机 0D8C 0331",
     "id": "p12-0d8c-0331"
   },
   "p12-0d8c-0347": {
-    "label": "K03S Wireless 7.1 `0D8C:0347`",
-    "vendor": "C-Media 方案",
+    "label": "西伯利亚 XIBERIA K03S 耳机（C-Media 通道）",
+    "vendor": "西伯利亚 XIBERIA",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16527,12 +16580,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "K03S Wireless 7.1 `0D8C:0347` 0D8C:0347",
+    "keywords": "西伯利亚 XIBERIA K03S 耳机（C-Media 通道） 0D8C 0347",
     "id": "p12-0d8c-0347"
   },
   "p12-0d8c-0379": {
-    "label": "Graphite 2 Pro `0D8C:0379`",
-    "vendor": "C-Media 方案",
+    "label": "IO by Red Square Graphite 2 Pro 耳机（C-Media 通道）",
+    "vendor": "IO by Red Square",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16544,12 +16597,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Graphite 2 Pro `0D8C:0379` 0D8C:0379",
+    "keywords": "IO by Red Square Graphite 2 Pro 耳机（C-Media 通道） 0D8C 0379",
     "id": "p12-0d8c-0379"
   },
   "p12-2b0d-0168": {
-    "label": "Lomz Clear W `2B0D:0168`",
-    "vendor": "C-Media 方案",
+    "label": "Lomz Clear W 耳机",
+    "vendor": "Lomz",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16561,11 +16614,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lomz Clear W `2B0D:0168` 2B0D:0168",
+    "keywords": "Lomz Clear W 耳机 2B0D 0168",
     "id": "p12-2b0d-0168"
   },
   "p12-3299-2725": {
-    "label": "Crave Pro Wireless `3299:2725`",
+    "label": "Crave Pro Wireless 耳机",
     "vendor": "C-Media 方案",
     "icon": "headset",
     "link": "2.4G",
@@ -16578,12 +16631,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Crave Pro Wireless `3299:2725` 3299:2725",
+    "keywords": "Crave Pro Wireless 耳机 C-Media 方案 3299 2725",
     "id": "p12-3299-2725"
   },
   "p12-1b1c-2a13": {
-    "label": "Corsair HS35 v3 `1B1C:2A13`",
-    "vendor": "C-Media 方案",
+    "label": "海盗船 Corsair HS35 v3 耳机",
+    "vendor": "海盗船 Corsair",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16595,12 +16648,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Corsair HS35 v3 `1B1C:2A13` 1B1C:2A13",
+    "keywords": "海盗船 Corsair HS35 v3 耳机 1B1C 2A13",
     "id": "p12-1b1c-2a13"
   },
   "p12-10d6-0019": {
-    "label": "VXE V1 `10D6:0019`",
-    "vendor": "C-Media 方案",
+    "label": "威界 VXE V1 耳机（C-Media 通道）",
+    "vendor": "威界 VXE",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16612,12 +16665,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "VXE V1 `10D6:0019` 10D6:0019",
+    "keywords": "威界 VXE V1 耳机（C-Media 通道） 10D6 0019",
     "id": "p12-10d6-0019"
   },
   "p12-38a6-0020": {
-    "label": "AULA A8 `38A6:0020`",
-    "vendor": "C-Media 方案",
+    "label": "狼蛛 AULA A8 耳机",
+    "vendor": "狼蛛 AULA",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16629,12 +16682,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AULA A8 `38A6:0020` 38A6:0020",
+    "keywords": "狼蛛 AULA A8 耳机 AULA A8 38A6 0020",
     "id": "p12-38a6-0020"
   },
   "p12-38a6-0002": {
-    "label": "AULA A7 `38A6:0002`",
-    "vendor": "C-Media 方案",
+    "label": "狼蛛 AULA A7 耳机",
+    "vendor": "狼蛛 AULA",
     "icon": "headset",
     "link": "2.4G",
     "profile": "mchose-v9-headset",
@@ -16646,12 +16699,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AULA A7 `38A6:0002` 38A6:0002",
+    "keywords": "狼蛛 AULA A7 耳机 AULA A7 38A6 0002",
     "id": "p12-38a6-0002"
   },
   "p12-369b-0044": {
-    "label": "L8 Max `369B:0044`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "机械师 MACHENIKE L8 Max 鼠标（369B:0044）",
+    "vendor": "机械师 MACHENIKE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16663,11 +16716,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "L8 Max `369B:0044` 369B:0044",
+    "keywords": "机械师 MACHENIKE L8 Max 鼠标（369B:0044） L8 Max 369B 0044",
     "id": "p12-369b-0044"
   },
   "p12-369b-0144": {
-    "label": "`369B:0144`",
+    "label": "雷神 THUNDEROBOT 无线鼠标（369B:0144）",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16680,12 +16733,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`369B:0144` 369B:0144",
+    "keywords": "雷神 THUNDEROBOT 无线鼠标（369B:0144） 369B 0144",
     "id": "p12-369b-0144"
   },
   "p12-369b-0014": {
-    "label": "L8 Max 8K `369B:0014`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "机械师 MACHENIKE L8 Max 8K 鼠标",
+    "vendor": "机械师 MACHENIKE",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16697,11 +16750,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "L8 Max 8K `369B:0014` 369B:0014",
+    "keywords": "机械师 MACHENIKE L8 Max 8K 鼠标 L8 Max 8K 369B 0014",
     "id": "p12-369b-0014"
   },
   "p12-369b-0023": {
-    "label": "ML903 `369B:0023`",
+    "label": "雷神 THUNDEROBOT ML903 鼠标（369B:0023）",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16714,12 +16767,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ML903 `369B:0023` 369B:0023",
+    "keywords": "雷神 THUNDEROBOT ML903 鼠标（369B:0023） ML903 369B 0023",
     "id": "p12-369b-0023"
   },
   "p12-369b-00b3": {
-    "label": "Metapanda P1 `369B:00B3`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "玄熊猫 MpandaMouse P1 鼠标（369B:00B3）",
+    "vendor": "玄熊猫 MpandaMouse",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16731,12 +16784,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Metapanda P1 `369B:00B3` 369B:00B3",
+    "keywords": "玄熊猫 MpandaMouse P1 鼠标（369B:00B3） 369B 00B3",
     "id": "p12-369b-00b3"
   },
   "p12-369b-0184": {
-    "label": "IQUNIX Q101 MS `369B:0184`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "IQUNIX Q101 MS 鼠标",
+    "vendor": "IQUNIX",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16748,11 +16801,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "IQUNIX Q101 MS `369B:0184` 369B:0184",
+    "keywords": "IQUNIX Q101 MS 鼠标 369B 0184",
     "id": "p12-369b-0184"
   },
   "p12-369b-0304": {
-    "label": "BlackShark `369B:0304`",
+    "label": "雷神 THUNDEROBOT BlackShark 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16765,11 +16818,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "BlackShark `369B:0304` 369B:0304",
+    "keywords": "雷神 THUNDEROBOT BlackShark 鼠标 BlackShark 369B 0304",
     "id": "p12-369b-0304"
   },
   "p12-363c-ff99": {
-    "label": "G03 Pro 8K `363C:FF99`",
+    "label": "雷神 THUNDEROBOT G03 Pro 8K 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16782,11 +16835,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G03 Pro 8K `363C:FF99` 363C:FF99",
+    "keywords": "雷神 THUNDEROBOT G03 Pro 8K 鼠标 363C FF99",
     "id": "p12-363c-ff99"
   },
   "p12-363c-ff9f": {
-    "label": "G03 Ultra 8K `363C:FF9F`",
+    "label": "雷神 THUNDEROBOT G03 Ultra 8K 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16799,11 +16852,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G03 Ultra 8K `363C:FF9F` 363C:FF9F",
+    "keywords": "雷神 THUNDEROBOT G03 Ultra 8K 鼠标 363C FF9F",
     "id": "p12-363c-ff9f"
   },
   "p12-363c-ff93": {
-    "label": "G04 Air `363C:FF93`",
+    "label": "雷神 THUNDEROBOT G04 Air 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16816,11 +16869,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G04 Air `363C:FF93` 363C:FF93",
+    "keywords": "雷神 THUNDEROBOT G04 Air 鼠标 363C FF93",
     "id": "p12-363c-ff93"
   },
   "p12-363c-ff9b": {
-    "label": "G04 Pro 8K `363C:FF9B`",
+    "label": "雷神 THUNDEROBOT G04 Pro 8K 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16833,11 +16886,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G04 Pro 8K `363C:FF9B` 363C:FF9B",
+    "keywords": "雷神 THUNDEROBOT G04 Pro 8K 鼠标 363C FF9B",
     "id": "p12-363c-ff9b"
   },
   "p12-363c-ff9d": {
-    "label": "G04 Ultra 8K `363C:FF9D`",
+    "label": "雷神 THUNDEROBOT G04 Ultra 8K 鼠标",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -16850,12 +16903,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "G04 Ultra 8K `363C:FF9D` 363C:FF9D",
+    "keywords": "雷神 THUNDEROBOT G04 Ultra 8K 鼠标 363C FF9D",
     "id": "p12-363c-ff9d"
   },
   "p12-363c-ed00": {
-    "label": "AJAZZ `363C:ED00`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ 鼠标（363C:ED00）",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16867,12 +16920,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJAZZ `363C:ED00` 363C:ED00",
+    "keywords": "黑爵 AJAZZ 鼠标（363C:ED00） 363C ED00",
     "id": "p12-363c-ed00"
   },
   "p12-a8a9-2222": {
-    "label": "`A8A9:2222`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "无线鼠标（A8A9:2222）",
+    "vendor": "其他",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16884,12 +16937,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`A8A9:2222` A8A9:2222",
+    "keywords": "无线鼠标（A8A9:2222） 其他 A8A9 2222",
     "id": "p12-a8a9-2222"
   },
   "p12-24ae-186a": {
-    "label": "Rapoo `24AE:186A`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "雷柏 Rapoo 无线鼠标（24AE:186A）",
+    "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16901,12 +16954,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Rapoo `24AE:186A` 24AE:186A",
+    "keywords": "雷柏 Rapoo 无线鼠标（24AE:186A） 24AE 186A",
     "id": "p12-24ae-186a"
   },
   "p12-12d1-10d8": {
-    "label": "HUAWEI CD26-R `12D1:10D8`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "华为 HUAWEI CD26-R 鼠标",
+    "vendor": "华为 HUAWEI",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16918,12 +16971,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HUAWEI CD26-R `12D1:10D8` 12D1:10D8",
+    "keywords": "华为 HUAWEI CD26-R 鼠标 12D1 10D8",
     "id": "p12-12d1-10d8"
   },
   "p12-3973-0213": {
-    "label": "X7s Pro Max `3973:0213`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "X7s Pro Max 鼠标",
+    "vendor": "其他",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16935,12 +16988,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "X7s Pro Max `3973:0213` 3973:0213",
+    "keywords": "X7s Pro Max 鼠标 其他 3973 0213",
     "id": "p12-3973-0213"
   },
   "p12-046a-01d3": {
-    "label": "CHERRY M50 `046A:01D3`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "樱桃 CHERRY M50 鼠标",
+    "vendor": "樱桃 CHERRY",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -16952,11 +17005,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CHERRY M50 `046A:01D3` 046A:01D3",
+    "keywords": "樱桃 CHERRY M50 鼠标 046A 01D3",
     "id": "p12-046a-01d3"
   },
   "p12-24ae-1844": {
-    "label": "`24AE:1844`",
+    "label": "雷柏 Rapoo 无线鼠标（1844 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16969,11 +17022,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1844` 24AE:1844",
+    "keywords": "雷柏 Rapoo 无线鼠标（1844 接收器） 24AE 1844",
     "id": "p12-24ae-1844"
   },
   "p12-24ae-1846": {
-    "label": "`24AE:1846`",
+    "label": "雷柏 Rapoo 无线鼠标（1846 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -16986,11 +17039,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1846` 24AE:1846",
+    "keywords": "雷柏 Rapoo 无线鼠标（1846 接收器） 24AE 1846",
     "id": "p12-24ae-1846"
   },
   "p12-24ae-1847": {
-    "label": "`24AE:1847`",
+    "label": "雷柏 Rapoo 无线鼠标（1847 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -17003,11 +17056,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1847` 24AE:1847",
+    "keywords": "雷柏 Rapoo 无线鼠标（1847 接收器） 24AE 1847",
     "id": "p12-24ae-1847"
   },
   "p12-24ae-1849": {
-    "label": "`24AE:1849`",
+    "label": "雷柏 Rapoo 无线鼠标（1849 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -17020,11 +17073,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1849` 24AE:1849",
+    "keywords": "雷柏 Rapoo 无线鼠标（1849 接收器） 24AE 1849",
     "id": "p12-24ae-1849"
   },
   "p12-24ae-1851": {
-    "label": "`24AE:1851`",
+    "label": "雷柏 Rapoo 无线鼠标（1851 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -17037,11 +17090,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1851` 24AE:1851",
+    "keywords": "雷柏 Rapoo 无线鼠标（1851 接收器） 24AE 1851",
     "id": "p12-24ae-1851"
   },
   "p12-24ae-1871": {
-    "label": "`24AE:1871`",
+    "label": "雷柏 Rapoo 无线鼠标（1871 接收器）",
     "vendor": "雷柏 Rapoo",
     "icon": "mouse",
     "link": "2.4G",
@@ -17054,12 +17107,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "`24AE:1871` 24AE:1871",
+    "keywords": "雷柏 Rapoo 无线鼠标（1871 接收器） 24AE 1871",
     "id": "p12-24ae-1871"
   },
   "p12-7768-6426": {
-    "label": "NearLink receivers: AJ159 `7768:6426`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ AJ159 NearLink 接收器（7768:6426）",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17071,12 +17124,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "NearLink receivers: AJ159 `7768:6426` 7768:6426",
+    "keywords": "黑爵 AJAZZ AJ159 NearLink 接收器（7768:6426） NearLink receivers AJ159 7768 6426",
     "id": "p12-7768-6426"
   },
   "p12-7768-6d26": {
-    "label": "AJ159 NL `7768:6D26`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ AJ159 NL 鼠标",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17088,12 +17141,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJ159 NL `7768:6D26` 7768:6D26",
+    "keywords": "黑爵 AJAZZ AJ159 NL 鼠标 7768 6D26",
     "id": "p12-7768-6d26"
   },
   "p12-7768-6d25": {
-    "label": "AJ159 NL P `7768:6D25`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ AJ159 NL P 鼠标",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17105,12 +17158,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJ159 NL P `7768:6D25` 7768:6D25",
+    "keywords": "黑爵 AJAZZ AJ159 NL P 鼠标 7768 6D25",
     "id": "p12-7768-6d25"
   },
   "p12-7768-642d": {
-    "label": "AJ179 NL `7768:642D`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ AJ179 NL 鼠标",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17122,12 +17175,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJ179 NL `7768:642D` 7768:642D",
+    "keywords": "黑爵 AJAZZ AJ179 NL 鼠标 7768 642D",
     "id": "p12-7768-642d"
   },
   "p12-7768-642e": {
-    "label": "AJ179 NL P `7768:642E`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "黑爵 AJAZZ AJ179 NL P 鼠标",
+    "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17139,12 +17192,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJ179 NL P `7768:642E` 7768:642E",
+    "keywords": "黑爵 AJAZZ AJ179 NL P 鼠标 7768 642E",
     "id": "p12-7768-642e"
   },
   "p12-7768-6438": {
-    "label": "SLE `7768:6438`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "NearLink 无线鼠标（7768:6438）",
+    "vendor": "其他",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17156,12 +17209,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "SLE `7768:6438` 7768:6438",
+    "keywords": "NearLink 无线鼠标（7768:6438） 其他 SLE 7768 6438",
     "id": "p12-7768-6438"
   },
   "p12-7768-642c": {
-    "label": "Inphic IN9 SLE `7768:642C`",
-    "vendor": "雷神 THUNDEROBOT",
+    "label": "英菲克 Inphic IN9 SLE 鼠标",
+    "vendor": "英菲克 Inphic",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "thunderobot-ml903",
@@ -17173,12 +17226,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Inphic IN9 SLE `7768:642C` 7768:642C",
+    "keywords": "英菲克 Inphic IN9 SLE 鼠标 7768 642C",
     "id": "p12-7768-642c"
   },
   "p12-0c45-fefd": {
-    "label": "AK820 MAX dongle `0C45:FEFD`",
-    "vendor": "SONiX 方案",
+    "label": "黑爵 AJAZZ AK820 Max 键盘接收器（0C45:FEFD）",
+    "vendor": "黑爵 AJAZZ",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "sonix-keyboard",
@@ -17190,7 +17243,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AK820 MAX dongle `0C45:FEFD` 0C45:FEFD",
+    "keywords": "黑爵 AJAZZ AK820 Max 键盘接收器（0C45:FEFD） AK820 MAX dongle 0C45 FEFD",
     "id": "p12-0c45-fefd"
   },
   "cherry-mx30s": {
@@ -17242,7 +17295,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "樱桃 CHERRY MX-LP 2.1 Compact Wireless 键盘 樱桃 CHERRY"
   },
   "semico-a047": {
-    "label": "USB Gaming Keyboard 2.4G 键盘",
+    "label": "Semico 方案 USB Gaming Keyboard 键盘（1A2C:A047）",
     "vendor": "Semico 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -17255,11 +17308,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "USB Gaming Keyboard 2.4G 键盘 1A2C A047",
+    "keywords": "Semico 方案 USB Gaming Keyboard 键盘（1A2C:A047） USB Gaming Keyboard 1A2C A047",
     "id": "semico-a047"
   },
   "semico-8ff0": {
-    "label": "2.4 Wireless Device 2.4G 键盘",
+    "label": "Semico 方案 2.4 Wireless Device 键盘（1A2C:8FF0）",
     "vendor": "Semico 方案",
     "icon": "keyboard",
     "link": "2.4G",
@@ -17272,7 +17325,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "2.4 Wireless Device 2.4G 键盘 1A2C 8FF0",
+    "keywords": "Semico 方案 2.4 Wireless Device 键盘（1A2C:8FF0） 2.4 Wireless Device 1A2C 8FF0",
     "id": "semico-8ff0"
   },
   "msi-versa-300-wireless": {
@@ -17524,7 +17577,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-compx-report8-25aa-400f"
   },
   "p12b-atk-vxe-nordic54-373b-11dc": {
-    "label": "ATK / VXE NK mouse",
+    "label": "艾泰克 ATK / 威界 VXE NK 鼠标（373B:11DC）",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17537,11 +17590,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK / VXE NK mouse 艾泰克 ATK / 威界 VXE 373B 11DC",
+    "keywords": "艾泰克 ATK / 威界 VXE NK 鼠标（373B:11DC） ATK / VXE NK mouse 373B 11DC",
     "id": "p12b-atk-vxe-nordic54-373b-11dc"
   },
   "p12b-atk-vxe-nordic54-373b-12cd": {
-    "label": "ATK / VXE wireless mouse",
+    "label": "艾泰克 ATK / 威界 VXE 无线鼠标（373B:12CD）",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17554,11 +17607,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK / VXE wireless mouse 艾泰克 ATK / 威界 VXE 373B 12CD",
+    "keywords": "艾泰克 ATK / 威界 VXE 无线鼠标（373B:12CD） ATK / VXE wireless mouse 373B 12CD",
     "id": "p12b-atk-vxe-nordic54-373b-12cd"
   },
   "p12b-atk-vxe-nordic54-373b-11db": {
-    "label": "ATK A9 PRO MAX 2.0 NK 鼠标",
+    "label": "艾泰克 ATK A9 PRO MAX 2.0 NK 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17576,11 +17629,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK A9 PRO MAX 2.0 NK 鼠标 艾泰克 ATK / 威界 VXE 373B 11DB 373B 1264",
+    "keywords": "艾泰克 ATK A9 PRO MAX 2.0 NK 鼠标 373B 11DB 1264",
     "id": "p12b-atk-vxe-nordic54-373b-11db"
   },
   "p12b-atk-vxe-nordic54-373b-1224": {
-    "label": "ATK A9 PLUS 2.0 NK 鼠标",
+    "label": "艾泰克 ATK A9 PLUS 2.0 NK 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17598,11 +17651,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK A9 PLUS 2.0 NK 鼠标 艾泰克 ATK / 威界 VXE 373B 1224 373B 1263",
+    "keywords": "艾泰克 ATK A9 PLUS 2.0 NK 鼠标 373B 1224 1263",
     "id": "p12b-atk-vxe-nordic54-373b-1224"
   },
   "p12b-atk-vxe-nordic54-373b-1223": {
-    "label": "ATK A9 2.0 NK 鼠标",
+    "label": "艾泰克 ATK A9 2.0 NK 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17615,11 +17668,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK A9 2.0 NK 鼠标 艾泰克 ATK / 威界 VXE 373B 1223",
+    "keywords": "艾泰克 ATK A9 2.0 NK 鼠标 373B 1223",
     "id": "p12b-atk-vxe-nordic54-373b-1223"
   },
   "p12b-atk-vxe-nordic54-373b-1305": {
-    "label": "ATK A9 3.0 NK 鼠标",
+    "label": "艾泰克 ATK A9 3.0 NK 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17632,11 +17685,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK A9 3.0 NK 鼠标 艾泰克 ATK / 威界 VXE 373B 1305",
+    "keywords": "艾泰克 ATK A9 3.0 NK 鼠标 373B 1305",
     "id": "p12b-atk-vxe-nordic54-373b-1305"
   },
   "p12b-atk-vxe-nordic54-373b-1312": {
-    "label": "ATK PHANTOM ULTIMATE 鼠标",
+    "label": "艾泰克 ATK PHANTOM ULTIMATE 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -17649,11 +17702,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK PHANTOM ULTIMATE 鼠标 艾泰克 ATK / 威界 VXE 373B 1312",
+    "keywords": "艾泰克 ATK PHANTOM ULTIMATE 鼠标 373B 1312",
     "id": "p12b-atk-vxe-nordic54-373b-1312"
   },
   "p12b-atk-vxe-nordic54-373b-12dc": {
-    "label": "VXE R1 SE+ 鼠标",
+    "label": "威界 VXE R1 SE+ 鼠标（373B:12DC）",
     "vendor": "威界 VXE",
     "icon": "mouse",
     "link": "2.4G",
@@ -17666,11 +17719,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "VXE R1 SE+ 鼠标 艾泰克 ATK / 威界 VXE 373B 12DC",
+    "keywords": "威界 VXE R1 SE+ 鼠标（373B:12DC） 373B 12DC",
     "id": "p12b-atk-vxe-nordic54-373b-12dc"
   },
   "p12b-feature-0x83-generic-3662-2004": {
-    "label": "Pwnage StormBreaker 鼠标",
+    "label": "PWNage StormBreaker 鼠标",
     "vendor": "PWNage",
     "icon": "mouse",
     "link": "2.4G",
@@ -17683,11 +17736,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Pwnage StormBreaker 鼠标 PWNage 3662 2004",
+    "keywords": "PWNage StormBreaker 鼠标 3662 2004",
     "id": "p12b-feature-0x83-generic-3662-2004"
   },
   "p12b-feature-0x83-generic-3662-2006": {
-    "label": "Pwnage Trinity CF 鼠标",
+    "label": "PWNage Trinity CF 鼠标",
     "vendor": "PWNage",
     "icon": "mouse",
     "link": "2.4G",
@@ -17700,11 +17753,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Pwnage Trinity CF 鼠标 PWNage 3662 2006",
+    "keywords": "PWNage Trinity CF 鼠标 3662 2006",
     "id": "p12b-feature-0x83-generic-3662-2006"
   },
   "p12b-feature-0x83-generic-2022-2865": {
-    "label": "ThundeRobot ML903 鼠标",
+    "label": "雷神 THUNDEROBOT ML903 鼠标（2022:2865）",
     "vendor": "雷神 THUNDEROBOT",
     "icon": "mouse",
     "link": "2.4G",
@@ -17727,11 +17780,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ThundeRobot ML903 鼠标 雷神 THUNDEROBOT 2022 2865 2022 2869 2022 2867",
+    "keywords": "雷神 THUNDEROBOT ML903 鼠标（2022:2865） ThundeRobot ML903 2022 2865 2869 2867",
     "id": "p12b-feature-0x83-generic-2022-2865"
   },
   "p12b-feature-0x83-generic-2023-f006": {
-    "label": "Darmoshark 4K dock mouse",
+    "label": "达摩鲨 Darmoshark 4K 无线鼠标",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17744,7 +17797,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark 4K dock mouse 达摩鲨 Darmoshark 2023 F006",
+    "keywords": "达摩鲨 Darmoshark 4K 无线鼠标 4K dock mouse 2023 F006",
     "id": "p12b-feature-0x83-generic-2023-f006"
   },
   "p12b-feature-0x83-generic-2023-f038": {
@@ -17782,7 +17835,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-waizowl-ogm-1915-07a3"
   },
   "p12b-waizowl-ogm-1915-0805": {
-    "label": "Darmoshark M3 ULTRA 鼠标",
+    "label": "达摩鲨 Darmoshark M3 ULTRA 鼠标",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17795,11 +17848,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark M3 ULTRA 鼠标 达摩鲨 Darmoshark 1915 0805",
+    "keywords": "达摩鲨 Darmoshark M3 ULTRA 鼠标 1915 0805",
     "id": "p12b-waizowl-ogm-1915-0805"
   },
   "p12b-waizowl-ogm-1915-0801": {
-    "label": "Darmoshark wireless mouse",
+    "label": "达摩鲨 Darmoshark 无线鼠标（1915:0801）",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17812,11 +17865,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark wireless mouse 达摩鲨 Darmoshark 1915 0801",
+    "keywords": "达摩鲨 Darmoshark 无线鼠标（1915:0801） 1915 0801",
     "id": "p12b-waizowl-ogm-1915-0801"
   },
   "p12b-waizowl-ogm-1915-073a": {
-    "label": "Darmoshark M3 PRO MAX 鼠标",
+    "label": "达摩鲨 Darmoshark M3 PRO MAX 鼠标",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17829,11 +17882,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark M3 PRO MAX 鼠标 达摩鲨 Darmoshark 1915 073A",
+    "keywords": "达摩鲨 Darmoshark M3 PRO MAX 鼠标 1915 073A",
     "id": "p12b-waizowl-ogm-1915-073a"
   },
   "p12b-waizowl-ogm-1915-073e": {
-    "label": "Darmoshark M3 Micro Pro 鼠标",
+    "label": "达摩鲨 Darmoshark M3 Micro Pro 鼠标",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17846,11 +17899,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark M3 Micro Pro 鼠标 达摩鲨 Darmoshark 1915 073E",
+    "keywords": "达摩鲨 Darmoshark M3 Micro Pro 鼠标 1915 073E",
     "id": "p12b-waizowl-ogm-1915-073e"
   },
   "p12b-waizowl-ogm-1915-0809": {
-    "label": "Darmoshark M3 Micro V2 鼠标",
+    "label": "达摩鲨 Darmoshark M3 Micro V2 鼠标",
     "vendor": "达摩鲨 Darmoshark",
     "icon": "mouse",
     "link": "2.4G",
@@ -17863,7 +17916,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Darmoshark M3 Micro V2 鼠标 达摩鲨 Darmoshark 1915 0809",
+    "keywords": "达摩鲨 Darmoshark M3 Micro V2 鼠标 1915 0809",
     "id": "p12b-waizowl-ogm-1915-0809"
   },
   "p12b-waizowl-ogm-1915-080c": {
@@ -17884,7 +17937,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-waizowl-ogm-1915-080c"
   },
   "p12b-waizowl-ogm-1915-0810": {
-    "label": "Beast One Pro 鼠标",
+    "label": "万灵竞记 WLmouse Beast One Pro 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -17897,7 +17950,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Beast One Pro 鼠标 WLmouse 1915 0810",
+    "keywords": "万灵竞记 WLmouse Beast One Pro 鼠标 1915 0810",
     "id": "p12b-waizowl-ogm-1915-0810"
   },
   "p12b-waizowl-ogm-1915-074e": {
@@ -18031,7 +18084,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-evision-keyboard-379a-0903"
   },
   "p12b-raigor-mouse-276d-1101": {
-    "label": "HyeKu keyboard",
+    "label": "HyeKu 键盘",
     "vendor": "HyeKu",
     "icon": "keyboard",
     "link": "2.4G",
@@ -18044,11 +18097,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HyeKu keyboard HyeKu 276D 1101",
+    "keywords": "HyeKu 键盘 276D 1101",
     "id": "p12b-raigor-mouse-276d-1101"
   },
   "p12b-raigor-mouse-276d-3507": {
-    "label": "HP Engineer 1 鼠标",
+    "label": "惠普 HP Engineer 1 鼠标",
     "vendor": "惠普 HP",
     "icon": "mouse",
     "link": "2.4G",
@@ -18061,7 +18114,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HP Engineer 1 鼠标 惠普 HP 276D 3507",
+    "keywords": "惠普 HP Engineer 1 鼠标 276D 3507",
     "id": "p12b-raigor-mouse-276d-3507"
   },
   "p12b-raigor-mouse-276d-2068": {
@@ -18099,7 +18152,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-raigor-mouse-276d-1902"
   },
   "p12b-raigor-mouse-09da-0025": {
-    "label": "A4Tech wireless device 鼠标",
+    "label": "双飞燕 A4Tech 无线鼠标（09DA:0025）",
     "vendor": "双飞燕 A4Tech",
     "icon": "mouse",
     "link": "2.4G",
@@ -18112,11 +18165,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "A4Tech wireless device 鼠标 双飞燕 A4Tech 09DA 0025",
+    "keywords": "双飞燕 A4Tech 无线鼠标（09DA:0025） A4Tech wireless device 09DA 0025",
     "id": "p12b-raigor-mouse-09da-0025"
   },
   "p12b-raigor-mouse-2b89-0043": {
-    "label": "UGREEN wireless mouse",
+    "label": "绿联 UGREEN 无线鼠标（2B89:0043）",
     "vendor": "绿联 UGREEN",
     "icon": "mouse",
     "link": "2.4G",
@@ -18139,11 +18192,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "UGREEN wireless mouse 绿联 UGREEN 2B89 0043 2B89 0912 2B89 6206",
+    "keywords": "绿联 UGREEN 无线鼠标（2B89:0043） 2B89 0043 0912 6206",
     "id": "p12b-raigor-mouse-2b89-0043"
   },
   "p12b-raigor-mouse-2b89-6209": {
-    "label": "UGREEN MU006 鼠标",
+    "label": "绿联 UGREEN MU006 鼠标",
     "vendor": "绿联 UGREEN",
     "icon": "mouse",
     "link": "2.4G",
@@ -18156,11 +18209,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "UGREEN MU006 鼠标 绿联 UGREEN 2B89 6209",
+    "keywords": "绿联 UGREEN MU006 鼠标 2B89 6209",
     "id": "p12b-raigor-mouse-2b89-6209"
   },
   "p12b-raigor-mouse-03f0-6341": {
-    "label": "HP 330 combo 鼠标",
+    "label": "惠普 HP 330 Combo 鼠标",
     "vendor": "惠普 HP",
     "icon": "mouse",
     "link": "2.4G",
@@ -18173,11 +18226,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HP 330 combo 鼠标 惠普 HP 03F0 6341",
+    "keywords": "惠普 HP 330 Combo 鼠标 03F0 6341",
     "id": "p12b-raigor-mouse-03f0-6341"
   },
   "p12b-raigor-mouse-03f0-6241": {
-    "label": "HP 150 Wireless Mouse",
+    "label": "惠普 HP 150 无线鼠标",
     "vendor": "惠普 HP",
     "icon": "mouse",
     "link": "2.4G",
@@ -18190,11 +18243,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HP 150 Wireless Mouse 惠普 HP 03F0 6241",
+    "keywords": "惠普 HP 150 无线鼠标 03F0 6241",
     "id": "p12b-raigor-mouse-03f0-6241"
   },
   "p12b-raigor-mouse-03f0-0066": {
-    "label": "HP M290 鼠标",
+    "label": "惠普 HP M290 鼠标",
     "vendor": "惠普 HP",
     "icon": "mouse",
     "link": "2.4G",
@@ -18207,7 +18260,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HP M290 鼠标 惠普 HP 03F0 0066",
+    "keywords": "惠普 HP M290 鼠标 03F0 0066",
     "id": "p12b-raigor-mouse-03f0-0066"
   },
   "p12b-raigor-mouse-145f-0326": {
@@ -18228,7 +18281,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-raigor-mouse-145f-0326"
   },
   "p12b-raigor-mouse-145f-0343": {
-    "label": "Trust VAIYA Keyboard",
+    "label": "Trust VAIYA 键盘",
     "vendor": "Trust",
     "icon": "keyboard",
     "link": "2.4G",
@@ -18241,11 +18294,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Trust VAIYA Keyboard Trust 145F 0343",
+    "keywords": "Trust VAIYA 键盘 145F 0343",
     "id": "p12b-raigor-mouse-145f-0343"
   },
   "p12b-raigor-mouse-17ef-6242": {
-    "label": "Lenovo KN210 鼠标",
+    "label": "联想 Lenovo KN210 鼠标",
     "vendor": "联想 Lenovo",
     "icon": "mouse",
     "link": "2.4G",
@@ -18258,11 +18311,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Lenovo KN210 鼠标 联想 Lenovo 17EF 6242",
+    "keywords": "联想 Lenovo KN210 鼠标 17EF 6242",
     "id": "p12b-raigor-mouse-17ef-6242"
   },
   "p12b-raigor-mouse-046a-c124": {
-    "label": "CHERRY MW 2300 鼠标",
+    "label": "樱桃 CHERRY MW 2300 鼠标",
     "vendor": "樱桃 CHERRY",
     "icon": "mouse",
     "link": "2.4G",
@@ -18275,11 +18328,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CHERRY MW 2300 鼠标 樱桃 CHERRY 046A C124",
+    "keywords": "樱桃 CHERRY MW 2300 鼠标 046A C124",
     "id": "p12b-raigor-mouse-046a-c124"
   },
   "p12b-raigor-mouse-056e-10ad": {
-    "label": "ELECOM Silent Keyboard",
+    "label": "ELECOM Silent 键盘",
     "vendor": "ELECOM",
     "icon": "keyboard",
     "link": "2.4G",
@@ -18292,7 +18345,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ELECOM Silent Keyboard ELECOM 056E 10AD",
+    "keywords": "ELECOM Silent 键盘 056E 10AD",
     "id": "p12b-raigor-mouse-056e-10ad"
   },
   "p12b-raigor-mouse-056e-01c8": {
@@ -18330,7 +18383,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-raigor-mouse-3285-0f04"
   },
   "p12b-raigor-mouse-3044-eac6": {
-    "label": "MIIIW wireless device 鼠标",
+    "label": "米物 MIIIW 无线鼠标（3044:EAC6）",
     "vendor": "米物 MIIIW",
     "icon": "mouse",
     "link": "2.4G",
@@ -18343,11 +18396,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MIIIW wireless device 鼠标 米物 MIIIW 3044 EAC6",
+    "keywords": "米物 MIIIW 无线鼠标（3044:EAC6） 3044 EAC6",
     "id": "p12b-raigor-mouse-3044-eac6"
   },
   "p12b-raigor-mouse-2717-5023": {
-    "label": "Xiaomi wireless mouse",
+    "label": "小米 Xiaomi 无线鼠标（2717:5023）",
     "vendor": "小米 Xiaomi",
     "icon": "mouse",
     "link": "2.4G",
@@ -18360,11 +18413,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Xiaomi wireless mouse 小米 Xiaomi 2717 5023",
+    "keywords": "小米 Xiaomi 无线鼠标（2717:5023） 2717 5023",
     "id": "p12b-raigor-mouse-2717-5023"
   },
   "p12b-raigor-mouse-339b-4702": {
-    "label": "HONOR wireless mouse",
+    "label": "荣耀 HONOR 无线鼠标（339B:4702）",
     "vendor": "荣耀 HONOR",
     "icon": "mouse",
     "link": "2.4G",
@@ -18377,7 +18430,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HONOR wireless mouse 荣耀 HONOR 339B 4702",
+    "keywords": "荣耀 HONOR 无线鼠标（339B:4702） 339B 4702",
     "id": "p12b-raigor-mouse-339b-4702"
   },
   "p12b-taidu-tsg809-25aa-2010": {
@@ -18432,7 +18485,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-taidu-tsg809-a8a6-3353"
   },
   "p12b-taidu-tsg809-a8a8-3355": {
-    "label": "WirelessDevice 无线鼠标（A8A8:3355）",
+    "label": "YJX 方案 无线鼠标（A8A8:3355）",
     "vendor": "YJX 方案",
     "icon": "mouse",
     "link": "2.4G",
@@ -18445,11 +18498,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WirelessDevice 无线鼠标 YJX 方案 A8A8 3355",
+    "keywords": "YJX 方案 无线鼠标（A8A8:3355） A8A8 3355",
     "id": "p12b-taidu-tsg809-a8a8-3355"
   },
   "p12b-taidu-tsg809-a8a4-2266": {
-    "label": "AJAZZ wireless mouse",
+    "label": "黑爵 AJAZZ 无线鼠标（A8A4:2266）",
     "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
@@ -18462,11 +18515,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJAZZ wireless mouse 黑爵 AJAZZ A8A4 2266",
+    "keywords": "黑爵 AJAZZ 无线鼠标（A8A4:2266） A8A4 2266",
     "id": "p12b-taidu-tsg809-a8a4-2266"
   },
   "p12b-taidu-tsg809-1209-3a88": {
-    "label": "EXX 8K mouse",
+    "label": "EXX 8K 鼠标",
     "vendor": "EXX",
     "icon": "mouse",
     "link": "2.4G",
@@ -18479,11 +18532,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EXX 8K mouse EXX 1209 3A88",
+    "keywords": "EXX 8K 鼠标 1209 3A88",
     "id": "p12b-taidu-tsg809-1209-3a88"
   },
   "p12b-taidu-tsg809-1209-5a87": {
-    "label": "EWEADN 8K mouse",
+    "label": "前行者 EWEADN 8K 鼠标",
     "vendor": "前行者 EWEADN",
     "icon": "mouse",
     "link": "2.4G",
@@ -18496,11 +18549,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "EWEADN 8K mouse 前行者 EWEADN 1209 5A87",
+    "keywords": "前行者 EWEADN 8K 鼠标 1209 5A87",
     "id": "p12b-taidu-tsg809-1209-5a87"
   },
   "p12b-feature-0x83-generic-35ab-0004": {
-    "label": "Higround wireless mouse",
+    "label": "Higround 无线鼠标",
     "vendor": "Higround",
     "icon": "mouse",
     "link": "2.4G",
@@ -18518,7 +18571,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Higround wireless mouse Higround 35AB 0004 35AB 0005",
+    "keywords": "Higround 无线鼠标 35AB 0004 0005",
     "id": "p12b-feature-0x83-generic-35ab-0004"
   },
   "p12b-feature-0x83-generic-3842-2402": {
@@ -18544,7 +18597,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-feature-0x83-generic-3842-2402"
   },
   "p12b-mchose-v9-headset-0d8c-0343": {
-    "label": "MCHOSE V9 PRO 耳机",
+    "label": "迈从 MCHOSE V9 PRO 耳机（C-Media 通道）",
     "vendor": "迈从 MCHOSE",
     "icon": "headset",
     "link": "2.4G",
@@ -18557,11 +18610,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MCHOSE V9 PRO 耳机 迈从 MCHOSE 0D8C 0343",
+    "keywords": "迈从 MCHOSE V9 PRO 耳机（C-Media 通道） 0D8C 0343",
     "id": "p12b-mchose-v9-headset-0d8c-0343"
   },
   "p12b-mchose-v9-headset-0d8c-05c7": {
-    "label": "MCHOSE G9 PRO 耳机",
+    "label": "迈从 MCHOSE G9 PRO 耳机（C-Media 通道）",
     "vendor": "迈从 MCHOSE",
     "icon": "headset",
     "link": "2.4G",
@@ -18574,11 +18627,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MCHOSE G9 PRO 耳机 迈从 MCHOSE 0D8C 05C7",
+    "keywords": "迈从 MCHOSE G9 PRO 耳机（C-Media 通道） 0D8C 05C7",
     "id": "p12b-mchose-v9-headset-0d8c-05c7"
   },
   "p12b-hecate-g5-max-35bb-a008": {
-    "label": "HECATE G5 Wireless 耳机",
+    "label": "漫步者 HECATE G5 Wireless 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18591,11 +18644,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G5 Wireless 耳机 漫步者 HECATE 35BB A008",
+    "keywords": "漫步者 HECATE G5 Wireless 耳机 35BB A008",
     "id": "p12b-hecate-g5-max-35bb-a008"
   },
   "p12b-hecate-g5-max-35bb-a239": {
-    "label": "HECATE G2 Max Wireless 耳机",
+    "label": "漫步者 HECATE G2 Max Wireless 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18608,11 +18661,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G2 Max Wireless 耳机 漫步者 HECATE 35BB A239",
+    "keywords": "漫步者 HECATE G2 Max Wireless 耳机 35BB A239",
     "id": "p12b-hecate-g5-max-35bb-a239"
   },
   "p12b-hecate-g5-max-35bb-a213": {
-    "label": "HECATE AIR 3 耳机",
+    "label": "漫步者 HECATE AIR 3 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18625,11 +18678,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE AIR 3 耳机 漫步者 HECATE 35BB A213",
+    "keywords": "漫步者 HECATE AIR 3 耳机 35BB A213",
     "id": "p12b-hecate-g5-max-35bb-a213"
   },
   "p12b-hecate-g5-max-35bb-a220": {
-    "label": "HECATE G3 Wireless 耳机",
+    "label": "漫步者 HECATE G3 Wireless 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18642,11 +18695,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE G3 Wireless 耳机 漫步者 HECATE 35BB A220",
+    "keywords": "漫步者 HECATE G3 Wireless 耳机 35BB A220",
     "id": "p12b-hecate-g5-max-35bb-a220"
   },
   "p12b-hecate-g5-max-35bb-a221": {
-    "label": "HECATE GX05 Master 耳机",
+    "label": "漫步者 HECATE GX05 Master 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18659,11 +18712,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE GX05 Master 耳机 漫步者 HECATE 35BB A221",
+    "keywords": "漫步者 HECATE GX05 Master 耳机 35BB A221",
     "id": "p12b-hecate-g5-max-35bb-a221"
   },
   "p12b-hecate-g5-max-35bb-a250": {
-    "label": "HECATE SX50 耳机",
+    "label": "漫步者 HECATE SX50 耳机",
     "vendor": "漫步者 HECATE",
     "icon": "headset",
     "link": "2.4G",
@@ -18676,11 +18729,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HECATE SX50 耳机 漫步者 HECATE 35BB A250",
+    "keywords": "漫步者 HECATE SX50 耳机 35BB A250",
     "id": "p12b-hecate-g5-max-35bb-a250"
   },
   "p12b-atk-vxe-nordic54-373b-129e": {
-    "label": "ATK ZERO+ 鼠标",
+    "label": "艾泰克 ATK ZERO+ 鼠标",
     "vendor": "艾泰克 ATK",
     "icon": "mouse",
     "link": "2.4G",
@@ -18693,11 +18746,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK ZERO+ 鼠标 艾泰克 ATK / 威界 VXE 373B 129E",
+    "keywords": "艾泰克 ATK ZERO+ 鼠标 373B 129E",
     "id": "p12b-atk-vxe-nordic54-373b-129e"
   },
   "p12b-waizowl-ogm-0db0-e52e": {
-    "label": "MSI VERSA WIRELESS MLG 鼠标",
+    "label": "微星 MSI VERSA WIRELESS MLG 鼠标",
     "vendor": "微星 MSI",
     "icon": "mouse",
     "link": "2.4G",
@@ -18710,11 +18763,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "MSI VERSA WIRELESS MLG 鼠标 微星 MSI 0DB0 E52E",
+    "keywords": "微星 MSI VERSA WIRELESS MLG 鼠标 0DB0 E52E",
     "id": "p12b-waizowl-ogm-0db0-e52e"
   },
   "p12b-lamzu-maya-x-37b0-0048": {
-    "label": "LAMZU Orbital 8K 鼠标",
+    "label": "兰族 LAMZU Orbital 8K 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18727,11 +18780,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Orbital 8K 鼠标 兰族 LAMZU 37B0 0048",
+    "keywords": "兰族 LAMZU Orbital 8K 鼠标 37B0 0048",
     "id": "p12b-lamzu-maya-x-37b0-0048"
   },
   "p12b-lamzu-maya-x-37b0-0005": {
-    "label": "LAMZU Tachi 鼠标",
+    "label": "兰族 LAMZU Tachi 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18754,11 +18807,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Tachi 鼠标 兰族 LAMZU 37B0 0005 37B0 000B 37B0 000C",
+    "keywords": "兰族 LAMZU Tachi 鼠标 37B0 0005 000B 000C",
     "id": "p12b-lamzu-maya-x-37b0-0005"
   },
   "p12b-lamzu-maya-x-37b0-001c": {
-    "label": "LAMZU Tachi Lite 鼠标",
+    "label": "兰族 LAMZU Tachi Lite 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18776,28 +18829,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Tachi Lite 鼠标 兰族 LAMZU 37B0 001C 37B0 001E",
+    "keywords": "兰族 LAMZU Tachi Lite 鼠标 37B0 001C 001E",
     "id": "p12b-lamzu-maya-x-37b0-001c"
   },
-  "p12b-lamzu-maya-x-37b0-000f": {
-    "label": "LAMZU Inca 鼠标",
-    "vendor": "兰族 LAMZU",
-    "icon": "mouse",
-    "link": "2.4G",
-    "profile": "lamzu-maya-x",
-    "known_ids": [
-      {
-        "vid": "37B0",
-        "pid": "000F",
-        "wired_pid": ""
-      }
-    ],
-    "products": [],
-    "keywords": "LAMZU Inca 鼠标 兰族 LAMZU 37B0 000F",
-    "id": "p12b-lamzu-maya-x-37b0-000f"
-  },
   "p12b-lamzu-maya-x-37b0-0011": {
-    "label": "LAMZU Maya 鼠标",
+    "label": "兰族 LAMZU Maya 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18825,11 +18861,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Maya 鼠标 兰族 LAMZU 37B0 0011 37B0 0013 37B0 0015 37B0 003C",
+    "keywords": "兰族 LAMZU Maya 鼠标 37B0 0011 0013 0015 003C",
     "id": "p12b-lamzu-maya-x-37b0-0011"
   },
   "p12b-lamzu-maya-x-37b0-002c": {
-    "label": "LAMZU Maya M 鼠标",
+    "label": "兰族 LAMZU Maya M 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18847,11 +18883,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Maya M 鼠标 兰族 LAMZU 37B0 002C 37B0 0052",
+    "keywords": "兰族 LAMZU Maya M 鼠标 37B0 002C 0052",
     "id": "p12b-lamzu-maya-x-37b0-002c"
   },
   "p12b-lamzu-maya-x-37b0-0017": {
-    "label": "LAMZU Thorn 鼠标",
+    "label": "兰族 LAMZU Thorn 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18874,11 +18910,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Thorn 鼠标 兰族 LAMZU 37B0 0017 37B0 0019 37B0 001B",
+    "keywords": "兰族 LAMZU Thorn 鼠标 37B0 0017 0019 001B",
     "id": "p12b-lamzu-maya-x-37b0-0017"
   },
   "p12b-lamzu-maya-x-37b0-0021": {
-    "label": "LAMZU Thorn V2 鼠标",
+    "label": "兰族 LAMZU Thorn V2 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18911,11 +18947,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Thorn V2 鼠标 兰族 LAMZU 37B0 0021 37B0 0023 37B0 0030 37B0 0032 37B0 0040",
+    "keywords": "兰族 LAMZU Thorn V2 鼠标 37B0 0021 0023 0030 0032 0040",
     "id": "p12b-lamzu-maya-x-37b0-0021"
   },
   "p12b-lamzu-maya-x-37b0-0025": {
-    "label": "LAMZU Atlantis OG Champion 鼠标",
+    "label": "兰族 LAMZU Atlantis OG Champion 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18933,11 +18969,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Atlantis OG Champion 鼠标 兰族 LAMZU 37B0 0025 37B0 0027",
+    "keywords": "兰族 LAMZU Atlantis OG Champion 鼠标 37B0 0025 0027",
     "id": "p12b-lamzu-maya-x-37b0-0025"
   },
   "p12b-lamzu-maya-x-37b0-0028": {
-    "label": "LAMZU Atlantis Mini 鼠标",
+    "label": "兰族 LAMZU Atlantis Mini 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18970,11 +19006,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Atlantis Mini 鼠标 兰族 LAMZU 37B0 0028 37B0 002A 37B0 002B 37B0 003E 37B0 003F",
+    "keywords": "兰族 LAMZU Atlantis Mini 鼠标 37B0 0028 002A 002B 003E 003F",
     "id": "p12b-lamzu-maya-x-37b0-0028"
   },
   "p12b-lamzu-maya-x-37b0-0042": {
-    "label": "LAMZU Orcus 鼠标",
+    "label": "兰族 LAMZU Orcus 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -18987,11 +19023,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Orcus 鼠标 兰族 LAMZU 37B0 0042",
+    "keywords": "兰族 LAMZU Orcus 鼠标 37B0 0042",
     "id": "p12b-lamzu-maya-x-37b0-0042"
   },
   "p12b-lamzu-maya-x-37b0-0056": {
-    "label": "LAMZU Orcus V2 鼠标",
+    "label": "兰族 LAMZU Orcus V2 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -19004,11 +19040,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Orcus V2 鼠标 兰族 LAMZU 37B0 0056",
+    "keywords": "兰族 LAMZU Orcus V2 鼠标 37B0 0056",
     "id": "p12b-lamzu-maya-x-37b0-0056"
   },
   "p12b-lamzu-maya-x-37b0-0046": {
-    "label": "LAMZU Mini 鼠标",
+    "label": "兰族 LAMZU Mini 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -19026,11 +19062,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Mini 鼠标 兰族 LAMZU 37B0 0046 37B0 0054",
+    "keywords": "兰族 LAMZU Mini 鼠标 37B0 0046 0054",
     "id": "p12b-lamzu-maya-x-37b0-0046"
   },
   "p12b-lamzu-maya-x-37b0-0058": {
-    "label": "LAMZU LX11 鼠标",
+    "label": "兰族 LAMZU LX11 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -19043,11 +19079,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU LX11 鼠标 兰族 LAMZU 37B0 0058",
+    "keywords": "兰族 LAMZU LX11 鼠标 37B0 0058",
     "id": "p12b-lamzu-maya-x-37b0-0058"
   },
   "p12b-lamzu-maya-x-37b0-005a": {
-    "label": "LAMZU Inca V2 鼠标",
+    "label": "兰族 LAMZU Inca V2 鼠标",
     "vendor": "兰族 LAMZU",
     "icon": "mouse",
     "link": "2.4G",
@@ -19060,11 +19096,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LAMZU Inca V2 鼠标 兰族 LAMZU 37B0 005A",
+    "keywords": "兰族 LAMZU Inca V2 鼠标 37B0 005A",
     "id": "p12b-lamzu-maya-x-37b0-005a"
   },
   "p12b-atk-n9v2-ultimate-373b-12d4": {
-    "label": "ATK N9 V2 PRO 耳机",
+    "label": "艾泰克 ATK N9 V2 PRO 耳机",
     "vendor": "艾泰克 ATK",
     "icon": "headset",
     "link": "2.4G",
@@ -19077,11 +19113,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ATK N9 V2 PRO 耳机 艾泰克 ATK 373B 12D4",
+    "keywords": "艾泰克 ATK N9 V2 PRO 耳机 373B 12D4",
     "id": "p12b-atk-n9v2-ultimate-373b-12d4"
   },
   "p12b-atk-n9v2-ultimate-10d6-0016": {
-    "label": "威界 VXE V1 耳机",
+    "label": "威界 VXE V1 耳机（10D6:0016）",
     "vendor": "威界 VXE",
     "icon": "headset",
     "link": "2.4G",
@@ -19094,7 +19130,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "威界 VXE V1 耳机 威界 VXE 10D6 0016",
+    "keywords": "威界 VXE V1 耳机（10D6:0016） 10D6 0016",
     "id": "p12b-atk-n9v2-ultimate-10d6-0016"
   },
   "p12b-atk-vxe-nordic54-373b-133f": {
@@ -19183,7 +19219,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-endgame-gear-3367-1960"
   },
   "p12b-roccat-kone-xp-air-10f5-5017": {
-    "label": "ROCCAT Kone XP Air 鼠标（Turtle Beach 接收器）",
+    "label": "ROCCAT 冰豹 Kone XP Air 鼠标（Turtle Beach 接收器）",
     "vendor": "ROCCAT 冰豹",
     "icon": "mouse",
     "link": "2.4G",
@@ -19196,7 +19232,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "ROCCAT Kone XP Air 鼠标（Turtle Beach 接收器） ROCCAT 冰豹 10F5 5017",
+    "keywords": "ROCCAT 冰豹 Kone XP Air 鼠标（Turtle Beach 接收器） 10F5 5017",
     "id": "p12b-roccat-kone-xp-air-10f5-5017"
   },
   "p12b-ninjutso-sora-v2-1915-ae8a": {
@@ -19254,8 +19290,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-niceboy-zircon-248a-fa02"
   },
   "p12b-delux-inphic-passive-1d57-fa55": {
-    "label": "Xenta 方案 2.4G 鼠标",
-    "vendor": "Xenta / 多彩",
+    "label": "Xenta / 多彩 / 英菲克 2.4G 通用鼠标（FA55 接收器）",
+    "vendor": "多彩 / 英菲克",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "delux-inphic-passive",
@@ -19277,7 +19313,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Xenta 方案 2.4G 鼠标 Xenta / 多彩 1D57 FA55 1D57 2155 1D57 2015",
+    "keywords": "Xenta / 多彩 / 英菲克 2.4G 通用鼠标（FA55 接收器） 1D57 FA55 2155 2015",
     "id": "p12b-delux-inphic-passive-1d57-fa55"
   },
   "p12b-evision-keyboard-320f-50c3": {
@@ -19409,7 +19445,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "glorious-model-i2-wireless": {
     "label": "Glorious Model I 2 Wireless 鼠标",
-    "vendor": "奥丁（俗称）Glorious",
+    "vendor": "奥丁 Glorious",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "glorious-model-i2-passive",
@@ -19421,12 +19457,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Glorious Model I 2 Wireless 鼠标 奥丁（俗称）Glorious 093A 821D",
+    "keywords": "Glorious Model I 2 Wireless 鼠标 奥丁 Glorious 093A 821D",
     "id": "glorious-model-i2-wireless"
   },
   "glorious-model-o2-wireless": {
-    "label": "Glorious Model O 2 Wireless 鼠标",
-    "vendor": "奥丁（俗称）Glorious",
+    "label": "Glorious Model O 2 Wireless 鼠标（093A:822D）",
+    "vendor": "奥丁 Glorious",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "glorious-model-i2-passive",
@@ -19443,12 +19479,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Glorious Model O 2 Wireless 鼠标 奥丁（俗称）Glorious 093A 822D 093A 822A",
+    "keywords": "Glorious Model O 2 Wireless 鼠标（093A:822D） 奥丁 Glorious 093A 822D 822A",
     "id": "glorious-model-o2-wireless"
   },
   "glorious-model-d2-wireless": {
     "label": "Glorious Model D 2 Wireless 鼠标",
-    "vendor": "奥丁（俗称）Glorious",
+    "vendor": "奥丁 Glorious",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "glorious-model-i2-passive",
@@ -19460,12 +19496,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Glorious Model D 2 Wireless 鼠标 奥丁（俗称）Glorious 093A 824D",
+    "keywords": "Glorious Model D 2 Wireless 鼠标 奥丁 Glorious 093A 824D",
     "id": "glorious-model-d2-wireless"
   },
   "glorious-model-o2-mini-wireless": {
     "label": "Glorious Model O 2 Mini Wireless 鼠标",
-    "vendor": "奥丁（俗称）Glorious",
+    "vendor": "奥丁 Glorious",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "glorious-model-i2-passive",
@@ -19477,7 +19513,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Glorious Model O 2 Mini Wireless 鼠标 奥丁（俗称）Glorious 093A 826D",
+    "keywords": "Glorious Model O 2 Mini Wireless 鼠标 奥丁 Glorious 093A 826D",
     "id": "glorious-model-o2-mini-wireless"
   },
   "aula-hero68-xs": {
@@ -19600,7 +19636,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12f-compx-report8-3299-5406"
   },
   "p12f-compx-report8-3554-fd01": {
-    "label": "联想 Legion R360 鼠标",
+    "label": "联想拯救者 Legion R360 鼠标",
     "vendor": "联想 拯救者",
     "icon": "mouse",
     "link": "2.4G",
@@ -19613,7 +19649,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "联想 Legion R360 鼠标 联想 拯救者 3554 FD01",
+    "keywords": "联想拯救者 Legion R360 鼠标 联想 拯救者 3554 FD01",
     "id": "p12f-compx-report8-3554-fd01"
   },
   "p12f-compx-report8-3554-fd13": {
@@ -19901,7 +19937,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12f-compx-report8-3554-f59a"
   },
   "p12f-compx-report8-3554-f5a9": {
-    "label": "玄熊猫 MpandaMouse P1 鼠标",
+    "label": "玄熊猫 MpandaMouse P1 鼠标（3554:F5A9）",
     "vendor": "玄熊猫 MpandaMouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -19914,7 +19950,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "玄熊猫 MpandaMouse P1 鼠标 玄熊猫 MpandaMouse 3554 F5A9",
+    "keywords": "玄熊猫 MpandaMouse P1 鼠标（3554:F5A9） 3554 F5A9",
     "id": "p12f-compx-report8-3554-f5a9"
   },
   "p12f-compx-report8-3554-fb5a": {
@@ -19969,7 +20005,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12f-eweadn-s9pro-372e-101c"
   },
   "p12f-eweadn-s9pro-372e-103f": {
-    "label": "RK MG5 鼠标（有线）",
+    "label": "Royal Kludge RK MG5 鼠标（有线）",
     "vendor": "Royal Kludge / Bytech",
     "icon": "mouse",
     "link": "2.4G",
@@ -19982,7 +20018,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "RK MG5 鼠标（有线） Royal Kludge / Bytech 372E 103F",
+    "keywords": "Royal Kludge RK MG5 鼠标（有线） Royal Kludge / Bytech 372E 103F",
     "id": "p12f-eweadn-s9pro-372e-103f"
   },
   "p12f-eweadn-s9pro-372e-10c5": {
@@ -20316,7 +20352,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12f-waizowl-ogm-1915-072d"
   },
   "p12f-feature-0x83-generic-36a7-a857": {
-    "label": "WLMouse Beast X V2 鼠标（有线）",
+    "label": "万灵竞记 WLmouse Beast X V2 鼠标（有线）",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -20329,11 +20365,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WLMouse Beast X V2 鼠标（有线） 万灵竞记 WLmouse 36A7 A857",
+    "keywords": "万灵竞记 WLmouse Beast X V2 鼠标（有线） 36A7 A857",
     "id": "p12f-feature-0x83-generic-36a7-a857"
   },
   "p12f-feature-0x83-generic-36a7-a866": {
-    "label": "WLMouse Beast Miao 鼠标",
+    "label": "万灵竞记 WLmouse Beast Miao 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -20351,11 +20387,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WLMouse 鼠标（A866/A867） 万灵竞记 WLmouse 36A7 A866 36A7 A867",
+    "keywords": "万灵竞记 WLmouse Beast Miao 鼠标 36A7 A866 A867",
     "id": "p12f-feature-0x83-generic-36a7-a866"
   },
   "p12f-feature-0x83-generic-36a7-a870": {
-    "label": "WLMouse Beast X Pro 鼠标",
+    "label": "万灵竞记 WLmouse Beast X Pro 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -20373,11 +20409,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WLMouse Beast X Pro 鼠标 万灵竞记 WLmouse 36A7 A870 36A7 A871",
+    "keywords": "万灵竞记 WLmouse Beast X Pro 鼠标 36A7 A870 A871",
     "id": "p12f-feature-0x83-generic-36a7-a870"
   },
   "p12f-feature-0x83-generic-36a7-a883": {
-    "label": "WLMouse Beast X 8K 鼠标",
+    "label": "万灵竞记 WLmouse Beast X 8K 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "icon": "mouse",
     "link": "2.4G",
@@ -20390,7 +20426,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WLMouse Beast X 8K 鼠标 万灵竞记 WLmouse 36A7 A883",
+    "keywords": "万灵竞记 WLmouse Beast X 8K 鼠标 36A7 A883",
     "id": "p12f-feature-0x83-generic-36a7-a883"
   },
   "mchose-ax5-v2-cable": {
@@ -20462,8 +20498,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "mchose-a5-v2-ultra-cable"
   },
   "jabra-evolve2-65-flex": {
-    "label": "Jabra Evolve2 65 Flex 耳机",
-    "vendor": "Jabra",
+    "label": "捷波朗 Jabra Evolve2 65 Flex 耳机",
+    "vendor": "捷波朗 Jabra",
     "icon": "headset",
     "link": "2.4G",
     "profile": "jabra-gnp-headset",
@@ -20475,12 +20511,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Jabra Evolve2 65 Flex 耳机 Jabra 0B0E 2517",
+    "keywords": "捷波朗 Jabra Evolve2 65 Flex 耳机 0B0E 2517",
     "id": "jabra-evolve2-65-flex"
   },
   "jabra-evolve3-75": {
-    "label": "Jabra Evolve3 75 耳机",
-    "vendor": "Jabra",
+    "label": "捷波朗 Jabra Evolve3 75 耳机",
+    "vendor": "捷波朗 Jabra",
     "icon": "headset",
     "link": "2.4G",
     "profile": "jabra-gnp-headset",
@@ -20497,7 +20533,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Jabra Evolve3 75 耳机 Jabra 0B0E 2546 0B0E 2548",
+    "keywords": "捷波朗 Jabra Evolve3 75 耳机 0B0E 2546 2548",
     "id": "jabra-evolve3-75"
   },
   "valkyrie-vk-m5-evo": {
@@ -20569,7 +20605,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "motospeed-x6"
   },
   "p12g-pulsar-fusion2-484d-1002": {
-    "label": "Pulsar Dongle 鼠标接收器（484D:1002）",
+    "label": "派世 Pulsar 鼠标接收器（484D:1002）",
     "vendor": "派世 Pulsar",
     "icon": "mouse",
     "link": "2.4G",
@@ -20582,7 +20618,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Pulsar Dongle 鼠标接收器（484D:1002） 派世 Pulsar 484D 1002",
+    "keywords": "派世 Pulsar 鼠标接收器（484D:1002） 484D 1002",
     "id": "p12g-pulsar-fusion2-484d-1002"
   },
   "p12g-atk-vxe-nordic54-373b-124c": {
@@ -20620,7 +20656,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12g-rongyuan-keyboard-374a-a281"
   },
   "p12g-gamesir-report12-f2-3537-1022": {
-    "label": "GameSir G7 Pro 手柄",
+    "label": "盖世小鸡 GameSir G7 Pro 手柄（3537:1022 接收器）",
     "vendor": "盖世小鸡 GameSir",
     "icon": "gamepad",
     "link": "2.4G",
@@ -20638,7 +20674,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "GameSir G7 Pro 手柄 盖世小鸡 GameSir 3537 1022 3537 6700",
+    "keywords": "盖世小鸡 GameSir G7 Pro 手柄（3537:1022 接收器） 3537 1022 6700",
     "id": "p12g-gamesir-report12-f2-3537-1022"
   },
   "p12g-mchose-a7-v3-3837-4028": {
@@ -20676,7 +20712,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12g-mchose-a7-v3-3837-4031"
   },
   "p12h-mchose-gmouse-a8a4-2255": {
-    "label": "AJAZZ AJ139 V2 MC 鼠标（有线）",
+    "label": "黑爵 AJAZZ AJ139 V2 MC 鼠标（有线）",
     "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
@@ -20689,11 +20725,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJAZZ AJ139 V2 MC 鼠标（有线） 黑爵 AJAZZ A8A4 2255",
+    "keywords": "黑爵 AJAZZ AJ139 V2 MC 鼠标（有线） A8A4 2255",
     "id": "p12h-mchose-gmouse-a8a4-2255"
   },
   "p12h-ajazz-5c2f-248a-5c2e": {
-    "label": "AJAZZ AJ179 鼠标（有线）",
+    "label": "黑爵 AJAZZ AJ179 鼠标（有线）",
     "vendor": "黑爵 AJAZZ",
     "icon": "mouse",
     "link": "2.4G",
@@ -20706,7 +20742,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "AJAZZ AJ179 鼠标（有线） 黑爵 AJAZZ 248A 5C2E",
+    "keywords": "黑爵 AJAZZ AJ179 鼠标（有线） 248A 5C2E",
     "id": "p12h-ajazz-5c2f-248a-5c2e"
   },
   "asus-rog-azoth-extreme": {
@@ -21016,7 +21052,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "asus-rog-strix-morph-96-x-wireless"
   },
   "asus-rog-strix-morph-96-wireless-pbz": {
-    "label": "华硕 ROG Strix Morph 96 Wireless PBZ 术士 98 键盘",
+    "label": "华硕 ROG Strix Morph 96 Wireless PBZ 术士 98 影之刃零限定版 键盘",
     "vendor": "华硕 ROG",
     "icon": "keyboard",
     "link": "2.4G",
@@ -21034,7 +21070,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Strix Morph 96 Wireless PBZ 术士 98 键盘 0B05 1E5D 0B05 1ACE",
+    "keywords": "华硕 ROG Strix Morph 96 Wireless PBZ 术士 98 影之刃零限定版 键盘 影之刃零 Phantom Blade Zero PBZ 限定版 0B05 1E5D 1ACE",
     "id": "asus-rog-strix-morph-96-wireless-pbz"
   },
   "asus-rog-azoth-ii": {
@@ -21146,7 +21182,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "asus-rog-falchion-ace-tkl-he-wireless"
   },
   "asus-rog-tx75-analog": {
-    "label": "华硕 ASUS TX75 Analog Gaming Keyboard 天选 TX75 键盘",
+    "label": "华硕 ASUS 天选 TX75 Analog Gaming Keyboard 键盘",
     "vendor": "华硕 ASUS",
     "icon": "keyboard",
     "link": "2.4G",
@@ -21164,7 +21200,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ASUS TX75 Analog Gaming Keyboard 天选 TX75 键盘 0B05 1D6A 0B05 1ACE",
+    "keywords": "华硕 ASUS 天选 TX75 Analog Gaming Keyboard 键盘 TX75 天选 模拟键盘 0B05 1D6A 1ACE",
     "id": "asus-rog-tx75-analog"
   },
   "rog-gladius-iii-aimpoint": {
@@ -21335,7 +21371,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "rog-keris-ii-origin"
   },
   "rog-keris-ii-origin-kjp": {
-    "label": "华硕 ROG Keris II Origin KJP 鼠标",
+    "label": "华硕 ROG Keris II Origin KJP 刃 II Origin 小岛工作室联名 鼠标",
     "vendor": "华硕 ROG",
     "icon": "mouse",
     "link": "2.4G",
@@ -21358,7 +21394,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Keris II Origin KJP 鼠标 0B05 1D4E 1D4C 0B05 1ACE",
+    "keywords": "华硕 ROG Keris II Origin KJP 刃 II Origin 小岛工作室联名 鼠标 Kojima Productions 小岛工作室 联名 KJP 0B05 1D4E 1D4C 1ACE",
     "id": "rog-keris-ii-origin-kjp"
   },
   "rog-harpe-ace-mini": {
@@ -21421,7 +21457,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "rog-harpe-ace-extreme"
   },
   "rog-strix-impact-iii-wireless": {
-    "label": "华硕 ROG Strix Impact III Wireless 无线鼠标",
+    "label": "华硕 ROG Strix Impact III Wireless 影刃 3 无线鼠标",
     "vendor": "华硕 ROG",
     "icon": "mouse",
     "link": "2.4G",
@@ -21439,7 +21475,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Strix Impact III Wireless 无线鼠标 0B05 1AD7 0B05 1ACE",
+    "keywords": "华硕 ROG Strix Impact III Wireless 影刃 3 无线鼠标 Impact III 影刃 3 无线 0B05 1AD7 1ACE",
     "id": "rog-strix-impact-iii-wireless"
   },
   "rog-harpe-ii-ace": {
@@ -21551,7 +21587,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "rog-tuf-gaming-m4-wireless": {
     "label": "华硕 TUF Gaming M4 Wireless 鼠标",
-    "vendor": "华硕 ROG",
+    "vendor": "华硕 ASUS",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "asus-rog-mouse",
@@ -21563,12 +21599,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 TUF Gaming M4 Wireless 鼠标 0B05 19F4",
+    "keywords": "华硕 TUF Gaming M4 Wireless 鼠标 华硕 ASUS TUF 电竞特工 M4 0B05 19F4",
     "id": "rog-tuf-gaming-m4-wireless"
   },
   "rog-tx-gaming-mouse": {
-    "label": "华硕 TX Gaming Mouse 天选鼠标",
-    "vendor": "华硕 ROG",
+    "label": "华硕 天选 TX Gaming Mouse 鼠标",
+    "vendor": "华硕 ASUS",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "asus-rog-mouse",
@@ -21580,12 +21616,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 TX Gaming Mouse 天选鼠标 0B05 1A8D",
+    "keywords": "华硕 天选 TX Gaming Mouse 鼠标 华硕 ASUS TX Gaming Mouse 天选 0B05 1A8D",
     "id": "rog-tx-gaming-mouse"
   },
   "rog-tx-gaming-mouse-mini": {
-    "label": "华硕 TX Gaming Mouse Mini 天选 Mini 鼠标",
-    "vendor": "华硕 ROG",
+    "label": "华硕 天选 TX Gaming Mouse Mini 鼠标",
+    "vendor": "华硕 ASUS",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "asus-rog-mouse",
@@ -21602,12 +21638,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 TX Gaming Mouse Mini 天选 Mini 鼠标 0B05 1AF5 1AF3",
+    "keywords": "华硕 天选 TX Gaming Mouse Mini 鼠标 华硕 ASUS 天选 Mini 0B05 1AF5 1AF3",
     "id": "rog-tx-gaming-mouse-mini"
   },
   "rog-tx-gaming-mouse-mini-miku": {
-    "label": "华硕 TX Gaming Mouse Mini Miku Edition 鼠标",
-    "vendor": "华硕 ROG",
+    "label": "华硕 天选 TX Gaming Mouse Mini Miku Edition 鼠标",
+    "vendor": "华硕 ASUS",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "asus-rog-mouse",
@@ -21619,12 +21655,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 TX Gaming Mouse Mini Miku Edition 鼠标 0B05 1C5A",
+    "keywords": "华硕 天选 TX Gaming Mouse Mini Miku Edition 鼠标 华硕 ASUS 天选 Mini Miku 初音未来 0B05 1C5A",
     "id": "rog-tx-gaming-mouse-mini-miku"
   },
   "rog-tuf-gaming-mini-miku": {
     "label": "华硕 TUF Gaming Mini Miku Edition 鼠标",
-    "vendor": "华硕 ROG",
+    "vendor": "华硕 ASUS",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "asus-rog-mouse",
@@ -21641,7 +21677,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 TUF Gaming Mini Miku Edition 鼠标 0B05 1C57 1C56",
+    "keywords": "华硕 TUF Gaming Mini Miku Edition 鼠标 华硕 ASUS 初音未来 Miku 联名 0B05 1C57 1C56",
     "id": "rog-tuf-gaming-mini-miku"
   },
   "rog-chakram": {
@@ -21767,7 +21803,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "rog-strix-carry"
   },
   "asus-rog-pelta": {
-    "label": "华硕 ROG Pelta 棱镜 无线耳机",
+    "label": "华硕 ROG Pelta 破风 无线耳机",
     "vendor": "华硕 ROG",
     "icon": "headset",
     "link": "2.4G",
@@ -21785,7 +21821,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Pelta 棱镜 无线耳机 0B05 1B84 1B82",
+    "keywords": "华硕 ROG Pelta 破风 无线耳机 三模 破风 Pelta 无线耳机 0B05 1B84 1B82",
     "id": "asus-rog-pelta"
   },
   "asus-rog-delta-ii": {
@@ -21807,11 +21843,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Delta II 棱镜 2 无线耳机 0B05 1AFA 1D41",
+    "keywords": "华硕 ROG Delta II 棱镜 2 无线耳机 棱镜2 棱镜 II 无线耳机 三模 0B05 1AFA 1D41",
     "id": "asus-rog-delta-ii"
   },
   "asus-rog-delta-ii-pbz": {
-    "label": "华硕 ROG Delta II Phantom Blade Zero 耳机",
+    "label": "华硕 ROG Delta II 棱镜 2 影之刃零限定版 耳机",
     "vendor": "华硕 ROG",
     "icon": "headset",
     "link": "2.4G",
@@ -21824,11 +21860,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Delta II Phantom Blade Zero 耳机 0B05 1E6B",
+    "keywords": "华硕 ROG Delta II 棱镜 2 影之刃零限定版 耳机 影之刃零 Phantom Blade Zero PBZ 联名 限定版 0B05 1E6B",
     "id": "asus-rog-delta-ii-pbz"
   },
   "rog-strix-go": {
-    "label": "华硕 ROG Strix Go 2.4 耳机",
+    "label": "华硕 ROG Strix Go 2.4 风行 GO 耳机",
     "vendor": "华硕 ROG",
     "icon": "headset",
     "link": "2.4G",
@@ -21841,11 +21877,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Strix Go 2.4 耳机 0B05 18D6",
+    "keywords": "华硕 ROG Strix Go 2.4 风行 GO 耳机 风行GO 风行 GO 2.4G 无线耳机 0B05 18D6",
     "id": "rog-strix-go"
   },
   "rog-strix-go-electro-punk": {
-    "label": "华硕 ROG Strix Go 2.4 Electro Punk 耳机",
+    "label": "华硕 ROG Strix Go 2.4 风行 GO Electro Punk 耳机",
     "vendor": "华硕 ROG",
     "icon": "headset",
     "link": "2.4G",
@@ -21858,7 +21894,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "华硕 ROG Strix Go 2.4 Electro Punk 耳机 0B05 194F",
+    "keywords": "华硕 ROG Strix Go 2.4 风行 GO Electro Punk 耳机 风行GO Electro Punk 电音版 0B05 194F",
     "id": "rog-strix-go-electro-punk"
   },
   "atk-a87-pro": {
@@ -21880,7 +21916,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lingbao-k98": {
     "label": "凌豹 LEOBOG K98 键盘",
-    "vendor": "凌豹 Lingbao",
+    "vendor": "凌豹 LEOBOG",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "lingbao-k98",
@@ -21892,7 +21928,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "凌豹 K98 LINGBAO K98 键盘 凌豹 LEOBOG K98 键盘",
+    "keywords": "凌豹 LEOBOG K98 键盘 3554 FA09",
     "model_code": 530,
     "id": "lingbao-k98"
   },
@@ -22074,7 +22110,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lingbao-m5pro": {
     "label": "凌豹 LEOBOG M5PRO Max 鼠标",
-    "vendor": "凌豹 Lingbao",
+    "vendor": "凌豹 LEOBOG",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "lingbao-m5pro",
@@ -22086,7 +22122,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "LINGBAO M5PRO 凌豹 Max 凌豹 LEOBOG M5PRO Max 鼠标",
+    "keywords": "凌豹 LEOBOG M5PRO Max 鼠标 3151 402D",
     "id": "lingbao-m5pro"
   },
   "vgn-f1-moba-f503": {
@@ -22105,6 +22141,40 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "VGN 蜻蜓 F1 Moba F503 Dragonfly 鼠标 VGN 蜻蜓 F1 Moba 鼠标",
     "id": "vgn-f1-moba-f503"
+  },
+  "vgn-f1-pro-f503": {
+    "label": "VGN 蜻蜓 F1 Pro 鼠标",
+    "vendor": "VGN",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "vgn-f1-moba-f503",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "F503",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "VGN 蜻蜓 F1 Pro F503 鼠标 VGN 蜻蜓 F1 Pro 鼠标",
+    "id": "vgn-f1-pro-f503"
+  },
+  "vgn-f1-pro-max-f503": {
+    "label": "VGN 蜻蜓 F1 Pro Max 鼠标",
+    "vendor": "VGN",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "vgn-f1-moba-f503",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "F503",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "VGN 蜻蜓 F1 Pro Max F503 鼠标 VGN 蜻蜓 F1 Pro Max 鼠标",
+    "id": "vgn-f1-pro-max-f503"
   },
   "atk-v75x": {
     "label": "艾泰克 ATK V75X 有线键盘",
@@ -22310,7 +22380,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "rainy75-v2": {
     "label": "WOB Rainy75 V2 键盘",
-    "vendor": "WOB",
+    "vendor": "WOB / PMO",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "rainy75-v2",
@@ -22327,7 +22397,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "WOB Rainy75 V2 WOBKEY 36B0:3071 3075 键盘 WOB Rainy75 V2 键盘",
+    "keywords": "WOB Rainy75 V2 键盘 WOB / PMO 36B0 3071 3075",
     "id": "rainy75-v2"
   },
   "wlmouse-gen1-4k": {
@@ -22404,7 +22474,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "logitech-pro-x2-lightspeed"
   },
   "sony-inzone-h5": {
-    "label": "索尼 Sony INZONE H5 耳机",
+    "label": "索尼 Sony INZONE H5 耳机（054C:0EBF）",
     "vendor": "索尼 Sony",
     "icon": "headset",
     "link": "2.4G",
@@ -22417,7 +22487,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Sony INZONE H5 耳机 索尼 Sony INZONE H5 耳机",
+    "keywords": "索尼 Sony INZONE H5 耳机（054C:0EBF） 054C 0EBF",
     "id": "sony-inzone-h5"
   },
   "sony-inzone-h9-ii": {
@@ -22587,7 +22657,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Flydigi APEX5 手柄 飞智 Flydigi APEX5 手柄",
+    "keywords": "飞智 Flydigi APEX5 手柄 APEX5 八爪鱼 5 37D7 2501",
     "id": "flydigi-apex5"
   },
   "pressplay-icarus": {
@@ -22659,7 +22729,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "hyperx-cloud-flight-1723"
   },
   "hyperx-cloud-flight-1749": {
-    "label": "极度未知 HyperX Cloud Flight PlayStation 版耳机",
+    "label": "极度未知 HyperX Cloud Flight PlayStation 版耳机（0951:1749）",
     "vendor": "极度未知 HyperX",
     "icon": "headset",
     "link": "2.4G",
@@ -22672,7 +22742,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HyperX Cloud Flight PS PlayStation 1749 极度未知 HyperX Cloud Flight PlayStation 版耳机",
+    "keywords": "极度未知 HyperX Cloud Flight PlayStation 版耳机（0951:1749） 0951 1749",
     "id": "hyperx-cloud-flight-1749"
   },
   "hyperx-cloud-flight-0e90": {
@@ -22832,7 +22902,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "hyperx-cloud2-wireless"
   },
   "hyperx-cloud-flight-playstation": {
-    "label": "极度未知 HyperX Cloud Flight PlayStation 版耳机",
+    "label": "极度未知 HyperX Cloud Flight PlayStation 版耳机（03F0:0C8C）",
     "vendor": "极度未知 HyperX",
     "icon": "headset",
     "link": "2.4G",
@@ -22845,7 +22915,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "HyperX Cloud Flight PlayStation 耳机 03F0 0C8C",
+    "keywords": "极度未知 HyperX Cloud Flight PlayStation 版耳机（03F0:0C8C） 03F0 0C8C",
     "id": "hyperx-cloud-flight-playstation"
   },
   "hyperx-cloud-stinger-2-wireless": {
@@ -23014,6 +23084,24 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     ],
     "keywords": "狼蛛 AULA F87 Pro 键盘 3554 FA09",
     "id": "aula-f87-pro"
+  },
+  "rk-r87-pro": {
+    "label": "Royal Kludge RK R87 Pro 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "aula-f75-f87pro",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "FA09",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK R87 Pro 键盘 RK87Pro RK R87 Pro",
+    "model_code": 342,
+    "id": "rk-r87-pro"
   },
   "aula-v3-se": {
     "label": "狼蛛 AULA V3 SE 鼠标",
@@ -23989,7 +24077,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "glorious-series-one-pro-wireless"
   },
   "glorious-model-o2-258a-wireless": {
-    "label": "Glorious Model O 2 Wireless 鼠标",
+    "label": "Glorious Model O 2 Wireless 鼠标（258A:2033）",
     "vendor": "奥丁 Glorious",
     "icon": "mouse",
     "link": "2.4G",
@@ -24002,7 +24090,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Glorious Model O 2 Wireless 鼠标 258A:2033",
+    "keywords": "Glorious Model O 2 Wireless 鼠标（258A:2033） 奥丁 Glorious 258A 2033",
     "id": "glorious-model-o2-258a-wireless"
   },
   "glorious-model-d2-pro-258a": {
@@ -24471,7 +24559,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "飞智 Flydigi APEX 6 新架构 手柄 37D7 2502",
+    "keywords": "飞智 Flydigi APEX 6 手柄 APEX 6 八爪鱼 6 37D7 2502",
     "id": "flydigi-apex-6"
   },
   "flydigi-apex6": {
@@ -24792,7 +24880,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "CANDYSIGN Link 鼠标接收器 3434:D024",
+    "keywords": "CANDYSIGN Link 鼠标接收器 渴创 Keychron 3434 D024",
     "id": "candysign-link"
   },
   "keychron-receiver-b1-pro": {
@@ -24848,7 +24936,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "jd-jz-m5-d107": {
     "label": "京东京造 JZ M5 无线鼠标接收器（D107）",
-    "vendor": "渴创 Keychron",
+    "vendor": "京东京造",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "keychron-link-km",
@@ -24860,12 +24948,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "京东京造 JZ M5 无线鼠标接收器（D107） 362D:D107",
+    "keywords": "京东京造 JZ M5 无线鼠标接收器（D107） 362D D107",
     "id": "jd-jz-m5-d107"
   },
   "jd-jz-m5-d108": {
     "label": "京东京造 JZ M5 无线鼠标接收器（D108）",
-    "vendor": "渴创 Keychron",
+    "vendor": "京东京造",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "keychron-link-km",
@@ -24877,7 +24965,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "京东京造 JZ M5 无线鼠标接收器（D108） 362D:D108",
+    "keywords": "京东京造 JZ M5 无线鼠标接收器（D108） 362D D108",
     "id": "jd-jz-m5-d108"
   },
   "keychron-k8-max": {
@@ -25242,7 +25330,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "索尼 Sony INZONE H7 耳机 索尼 Sony"
   },
   "sony-inzone-h5-0ec0": {
-    "label": "索尼 Sony INZONE H5 耳机",
+    "label": "索尼 Sony INZONE H5 耳机（054C:0EC0）",
     "vendor": "索尼 Sony",
     "icon": "headset",
     "link": "2.4G",
@@ -25255,7 +25343,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Sony 索尼 INZONE H5 耳机 054C 0EC0",
+    "keywords": "索尼 Sony INZONE H5 耳机（054C:0EC0） 054C 0EC0",
     "id": "sony-inzone-h5-0ec0"
   },
   "sony-dualsense": {
@@ -25328,7 +25416,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lofree-flow-lite84": {
     "label": "洛斐 Lofree Flow Lite84 键盘",
-    "vendor": "Lofree",
+    "vendor": "洛斐 Lofree",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "lofree-flow",
@@ -25348,7 +25436,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lofree-hyzen": {
     "label": "洛斐 Lofree Hyzen 键盘",
-    "vendor": "Lofree",
+    "vendor": "洛斐 Lofree",
     "icon": "keyboard",
     "link": "2.4G",
     "profile": "lofree-flow",
@@ -25362,7 +25450,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "hyzen"
     ],
-    "keywords": "洛斐 Lofree Hyzen 67 键盘 388D 0025",
+    "keywords": "洛斐 Lofree Hyzen 键盘 388D 0025",
     "id": "lofree-hyzen"
   },
   "jd-keychron-link-km": {
@@ -25865,9 +25953,30 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "wired_pid": ""
       }
     ],
-    "products": [],
+    "products": [
+      "node 100"
+    ],
     "keywords": "NuPhy Node 100 LP 键盘 19F5 1037 2620",
     "id": "nuphy-node-100-lp"
+  },
+  "nuphy-air65-v3": {
+    "label": "NuPhy Air65 V3 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "2620",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "air65 v3"
+    ],
+    "keywords": "NuPhy Air65 V3 键盘 19F5 2620 不支持电量",
+    "id": "nuphy-air65-v3"
   },
   "rk-t98-wireless": {
     "label": "Royal Kludge RK T98 2.4G 键盘",
@@ -26093,7 +26202,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "bloody-3068"
   },
   "bloody-3046": {
-    "label": "血手幽灵 Bloody R72 Ultra Duo 鼠标",
+    "label": "血手幽灵 Bloody R72 Ultra Duo 鼠标（3046）",
     "vendor": "血手幽灵 Bloody",
     "icon": "mouse",
     "link": "2.4G",
@@ -26126,7 +26235,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Bloody R72 Ultra Duo 血手幽灵 Bloody 鼠标 1956 3046",
+    "keywords": "血手幽灵 Bloody R72 Ultra Duo 鼠标（3046） 1956 3046 3031 3064 3088 2088",
     "id": "bloody-3046"
   },
   "bloody-3047": {
@@ -26500,7 +26609,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "bloody-3154"
   },
   "bloody-3082": {
-    "label": "血手幽灵 Bloody R72 Ultra3 鼠标",
+    "label": "血手幽灵 Bloody R72 Ultra3 鼠标（3082）",
     "vendor": "血手幽灵 Bloody",
     "icon": "mouse",
     "link": "2.4G",
@@ -26533,7 +26642,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Bloody R72 Ultra3 血手幽灵 Bloody 鼠标 1956 3082",
+    "keywords": "血手幽灵 Bloody R72 Ultra3 鼠标（3082） 1956 3082 3031 3064 3088 2088",
     "id": "bloody-3082"
   },
   "bloody-3083": {
@@ -26907,7 +27016,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "bloody-1150"
   },
   "bloody-3165": {
-    "label": "血手幽灵 Bloody R72 Ultra3 鼠标",
+    "label": "血手幽灵 Bloody R72 Ultra3 鼠标（3165）",
     "vendor": "血手幽灵 Bloody",
     "icon": "mouse",
     "link": "2.4G",
@@ -26940,11 +27049,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Bloody R72 Ultra3 血手幽灵 Bloody 鼠标 1956 3165",
+    "keywords": "血手幽灵 Bloody R72 Ultra3 鼠标（3165） 1956 3165 3031 3064 3088 2088",
     "id": "bloody-3165"
   },
   "bloody-3172": {
-    "label": "血手幽灵 Bloody R72 Ultra Duo 鼠标",
+    "label": "血手幽灵 Bloody R72 Ultra Duo 鼠标（3172）",
     "vendor": "血手幽灵 Bloody",
     "icon": "mouse",
     "link": "2.4G",
@@ -26977,7 +27086,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "Bloody R72 Ultra Duo 血手幽灵 Bloody 鼠标 1956 3172",
+    "keywords": "血手幽灵 Bloody R72 Ultra Duo 鼠标（3172） 1956 3172 3031 3064 3088 2088",
     "id": "bloody-3172"
   },
   "redragon-m913-impact-elite": {
@@ -27632,7 +27741,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "lenovo-sinowealth-mouse": {
     "label": "联想 Lenovo 无线鼠标（Sinowealth 接收器）",
-    "vendor": "联想 拯救者",
+    "vendor": "联想 Lenovo",
     "icon": "mouse",
     "link": "2.4G",
     "profile": "sinowealth-258a-002f",
@@ -27654,7 +27763,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       }
     ],
     "products": [],
-    "keywords": "联想 Lenovo 无线鼠标（Sinowealth 接收器） 17EF:617E 17EF:618B 17EF:6166",
+    "keywords": "联想 Lenovo 无线鼠标（Sinowealth 接收器） 17EF 617E 618B 6166",
     "id": "lenovo-sinowealth-mouse"
   },
   "trust-redex-v2": {
@@ -27951,33 +28060,6 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "Cooler Master MM731 鼠标 2516 0167 01B7",
     "id": "cooler-master-mm731"
   },
-  "lamzu-maya-x-373e": {
-    "label": "兰族 LAMZU Maya X 鼠标",
-    "vendor": "兰族 LAMZU",
-    "icon": "mouse",
-    "link": "2.4G",
-    "profile": "lamzu-inca",
-    "known_ids": [
-      {
-        "vid": "373E",
-        "pid": "001C",
-        "wired_pid": ""
-      },
-      {
-        "vid": "373E",
-        "pid": "001D",
-        "wired_pid": ""
-      },
-      {
-        "vid": "373E",
-        "pid": "001E",
-        "wired_pid": ""
-      }
-    ],
-    "products": [],
-    "keywords": "LAMZU Maya X 鼠标 373E 001C 001D 001E",
-    "id": "lamzu-maya-x-373e"
-  },
   "lamzu-inca": {
     "label": "兰族 LAMZU Inca 鼠标",
     "vendor": "兰族 LAMZU",
@@ -27992,12 +28074,17 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       },
       {
         "vid": "37B0",
+        "pid": "000F",
+        "wired_pid": ""
+      },
+      {
+        "vid": "37B0",
         "pid": "0010",
         "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "LAMZU Inca 鼠标 37B0 0009 0010",
+    "keywords": "LAMZU Inca 鼠标 37B0 0009 000F 0010",
     "id": "lamzu-inca"
   },
   "akko-monsgeek-2g4-kb": {
@@ -28946,6 +29033,7 @@ fn synthetic(profile: &Profile) -> Model {
         profile: profile.id.clone(),
         known_ids: profile.known_ids.clone(),
         model_code: profile.model_code,
+        identity_codes: Vec::new(),
         products: Vec::new(),
         keywords: profile.keywords.clone(),
         wired_vid: String::new(),
@@ -29052,7 +29140,7 @@ pub fn pick<'a>(
         let by_code: Vec<&Model> = candidates
             .iter()
             .copied()
-            .filter(|model| model.model_code == Some(code))
+            .filter(|model| model.matches_identity(code))
             .collect();
         if by_code.len() == 1 {
             return ModelPick {
@@ -29128,7 +29216,11 @@ mod tests {
             ("scyrox-8k", "3554", "F5F7"),
             ("pulsar-link-8k", "3710", "3414"),
             ("lamzu-inca", "37B0", "0009"),
+            ("lamzu-inca", "37B0", "000F"),
+            ("lamzu-inca", "37B0", "0010"),
             ("mchose-a7-v3-pro", "3837", "1014"),
+            ("mchose-g98-v3", "3837", "1015"),
+            ("mchose-k87-v3", "3837", "1015"),
             ("mchose-g87-v2", "3837", "3033"),
             ("mchose-v9-turbo-plus", "291D", "385D"),
         ] {
@@ -29176,6 +29268,18 @@ mod tests {
         assert_eq!(picked.selected.map(|model| model.id.as_str()), Some("vgn-v98-pro"));
         let picked = pick("0C45", "FEFE", "", None, "EWEADN X87 Pro", &models);
         assert_eq!(picked.selected.map(|model| model.id.as_str()), Some("eweadn-x87-pro"));
+    }
+
+    #[test]
+    fn nuphy_u1_dongle_picks_air65_v3_or_node_100_by_product() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        assert_eq!(models["nuphy-air65-v3"].profile, "nuphy-io");
+        let air65 = pick("19F5", "2620", "", None, "Air65 V3 Dongle", &models);
+        assert_eq!(air65.selected.map(|model| model.id.as_str()), Some("nuphy-air65-v3"));
+        let node = pick("19F5", "2620", "", None, "Node 100 LP Dongle", &models);
+        assert_eq!(node.selected.map(|model| model.id.as_str()), Some("nuphy-node-100-lp"));
     }
 
     #[test]
@@ -29253,7 +29357,8 @@ mod tests {
             ("mchose-a5-v2-ultra", "mchose-a7-v3", "3837", "100C"),
             ("mchose-k7-ultra", "mchose-a7-v3", "3837", "1001"),
             ("mchose-v7-pro", "mchose-a7-v3", "3837", "101D"),
-            ("mchose-g98-v3", "mchose-a7-v3", "3837", "1015"),
+            ("mchose-g98-v3", "mchose-qhw-0900-keyboard", "3837", "1015"),
+            ("mchose-k87-v3", "mchose-qhw-0900-keyboard", "3837", "1015"),
             ("mchose-a5-ultra", "mchose-a7-v3", "0BDA", "4762"),
         ] {
             let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
@@ -29721,6 +29826,7 @@ mod tests {
                 wired_pid: "10c7".to_owned(),
             }],
             model_code: None,
+            identity_codes: Vec::new(),
             products: Vec::new(),
             keywords: String::new(),
             wired_vid: " 20dd ".to_owned(),
@@ -29749,5 +29855,189 @@ mod tests {
         let models = load(&profiles);
         assert_eq!(choice(&models["vxe-r1"]).wired_pid, "10C7");
         assert_eq!(choice(&models["machenike-l8-air"]).wired_pid, "0053");
+    }
+
+    #[test]
+    fn identity_codes_only_select_their_exact_models() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+
+        // VXE R1 已知身份集合（ATK HUB：R1 11/12/127、R1 NK 57/67 → CID 2）。
+        let r1 = &models["vxe-r1"];
+        for mid in [11u8, 12, 57, 67, 127] {
+            assert!(
+                r1.identity_codes.contains(&(0x0200 | u16::from(mid))),
+                "vxe-r1 缺少身份码 2/{mid}"
+            );
+            let picked = pick("373B", "10C9", "", Some(0x0200 | u16::from(mid)), "NK mouse NANO dongle", &models);
+            assert_eq!(picked.selected.map(|model| model.id.as_str()), Some("vxe-r1"), "2/{mid}");
+        }
+        // 实测本机 2/72 按 ATK HUB 归 VXE V3 NK，不是 R1：只选中 vxe-v3-nk-mouse。
+        assert_eq!(models["vxe-v3-nk-mouse"].identity_codes, vec![0x0248]);
+        let v3 = pick("373B", "10C9", "", Some(0x0248), "NK mouse NANO dongle", &models);
+        assert_eq!(v3.selected.map(|model| model.id.as_str()), Some("vxe-v3-nk-mouse"));
+        // 其他未知/同协议身份（ATK U2 2/78/79/92/109）不得冒选 VXE R1 或 V3 NK。
+        for code in [0x024Eu16, 0x024Fu16, 0x025Cu16, 0x026Du16, 0x0000] {
+            let picked = pick("373B", "10C9", "", Some(code), "NK mouse NANO dongle", &models);
+            assert_eq!(picked.selected.map(|model| model.id.as_str()), None, "0x{code:04X}");
+            assert_eq!(picked.candidates.len(), 5);
+        }
+
+        // MCHOSE 3837:1015：配对本体 PID 0x2023/2024 → K87 V3，0x2025/2026 → G98 V3。
+        for (code, id) in [
+            (0x2023u16, "mchose-k87-v3"),
+            (0x2024, "mchose-k87-v3"),
+            (0x2025, "mchose-g98-v3"),
+            (0x2026, "mchose-g98-v3"),
+        ] {
+            let picked = pick("3837", "1015", "", Some(code), "", &models);
+            assert_eq!(picked.selected.map(|model| model.id.as_str()), Some(id), "0x{code:04X}");
+        }
+        let unresolved = pick("3837", "1015", "", None, "", &models);
+        assert_eq!(unresolved.selected.map(|model| model.id.as_str()), None);
+        assert_eq!(unresolved.candidates.len(), 2);
+        assert_eq!(models["mchose-g98-v3"].profile, "mchose-qhw-0900-keyboard");
+        assert_eq!(models["mchose-k87-v3"].profile, "mchose-qhw-0900-keyboard");
+        assert_eq!(models["mchose-g98-v3"].icon, "keyboard");
+        assert_eq!(models["mchose-k87-v3"].icon, "keyboard");
+    }
+
+    #[test]
+    fn lamzu_373e_maya_x_maps_only_to_maya_x_profile() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        assert!(!models.contains_key("lamzu-maya-x-373e"));
+        for pid in ["001C", "001D", "001E"] {
+            let hits: Vec<&str> =
+                crate::battery::profiles::exact_matches("373E", pid, "", &profiles)
+                    .iter()
+                    .map(|profile| profile.id.as_str())
+                    .collect();
+            assert_eq!(hits, vec!["lamzu-maya-x"], "373E:{pid}");
+            let picked = pick("373E", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("lamzu-maya-x"),
+                "373E:{pid}"
+            );
+        }
+        let maya_x = &profiles["lamzu-maya-x"];
+        for pid in ["0009", "000F", "0010"] {
+            assert!(
+                !maya_x
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "37B0" && known.pid == pid),
+                "lamzu-maya-x 不应重复声明 37B0:{pid}"
+            );
+        }
+        let inca = &profiles["lamzu-inca"];
+        assert!(!inca.known_ids.iter().any(|known| known.vid == "373E"));
+        assert!(!models.contains_key("p12b-lamzu-maya-x-37b0-000f"));
+        for pid in ["0009", "000F", "0010"] {
+            let hits: Vec<&str> =
+                crate::battery::profiles::exact_matches("37B0", pid, "", &profiles)
+                    .iter()
+                    .map(|profile| profile.id.as_str())
+                    .collect();
+            assert_eq!(hits, vec!["lamzu-inca"], "37B0:{pid}");
+            assert_eq!(
+                crate::battery::profiles::for_ids("37B0", pid, "", &profiles)
+                    .map(|profile| profile.id.as_str()),
+                Some("lamzu-inca"),
+                "37B0:{pid}"
+            );
+            let picked = pick("37B0", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("lamzu-inca"),
+                "37B0:{pid}"
+            );
+        }
+    }
+
+    #[test]
+    fn rk_r87_pro_selects_by_session_model_code_342() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let model = models
+            .get("rk-r87-pro")
+            .unwrap_or_else(|| panic!("缺少 rk-r87-pro 型号"));
+        assert_eq!(model.profile, "aula-f75-f87pro");
+        assert_eq!(model.model_code, Some(342));
+        assert_eq!(model.vendor, "Royal Kludge");
+        assert_eq!(model.icon, "keyboard");
+        assert!(
+            model
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "3554" && known.pid == "FA09"),
+            "rk-r87-pro 应认领 3554:FA09"
+        );
+        let picked = pick(
+            "3554",
+            "FA09",
+            "",
+            Some(342),
+            "2.4G Wireless Receiver",
+            &models,
+        );
+        assert_eq!(
+            picked.selected.map(|model| model.id.as_str()),
+            Some("rk-r87-pro")
+        );
+    }
+
+    #[test]
+    fn aula_f75_f87pro_request_uses_pk_01_and_generic_fa09_frame() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &profiles["aula-f75-f87pro"];
+        assert_eq!(profile.request.payload.len(), 20);
+        assert_eq!(profile.request.payload[1], 0x4A);
+        assert_eq!(profile.request.payload[2], 0x01);
+        let checksum = profile
+            .request
+            .checksum
+            .as_ref()
+            .expect("应配置 sum8 校验");
+        assert!(checksum.zero_target);
+    }
+
+    #[test]
+    fn vgn_f503_models_share_moba_profile_and_candidates() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let candidates: Vec<&str> = for_ids("3554", "F503", "", &models)
+            .into_iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        for id in [
+            "vgn-f1-moba-f503",
+            "vgn-f1-pro-f503",
+            "vgn-f1-pro-max-f503",
+        ] {
+            assert!(
+                candidates.contains(&id),
+                "3554:F503 候选缺少 {id}: {candidates:?}"
+            );
+            let model = models
+                .get(id)
+                .unwrap_or_else(|| panic!("缺少型号 {id}"));
+            assert_eq!(model.profile, "vgn-f1-moba-f503", "{id}");
+            assert_eq!(model.vendor, "VGN", "{id}");
+            assert_eq!(model.icon, "mouse", "{id}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "3554" && known.pid == "F503"),
+                "{id} 应认领 3554:F503"
+            );
+        }
     }
 }

@@ -72,8 +72,17 @@ impl DeviceSpec {
             .cloned()
             .unwrap_or_default();
         let vid = text("vid");
+        let is_wgi_channel = |value: &str| {
+            value
+                .get(..4)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("wgi:"))
+        };
+        // WGI 通道由 id/key 槽位识别：旧配置里残留或误选的 HID profile 不得把它带回 HID 分支。
+        let wgi_channel = is_wgi_channel(&id) || is_wgi_channel(&key);
         // XInput 只由伪 VID 识别：旧配置里残留或误选的 HID profile 不得把它带回 HID 分支。
-        let profile = if vid.eq_ignore_ascii_case("XINPUT") {
+        let profile = if wgi_channel {
+            "wgi".to_string()
+        } else if vid.eq_ignore_ascii_case("XINPUT") {
             "xinput".to_string()
         } else {
             text("profile")
@@ -274,6 +283,49 @@ mod tests {
             "profile": "flydigi-vader4"
         }));
         assert_eq!(hid.profile, "flydigi-vader4");
+    }
+
+    #[test]
+    fn device_spec_from_json_wgi_channel_overrides_stale_hid_profile() {
+        let spec = DeviceSpec::from_json(&json!({
+            "id": "wgi:0",
+            "key": "wgi:0",
+            "vid": "",
+            "pid": "0",
+            "profile": "eightbitdo-passive",
+            "model": "eightbitdo-ultimate-24g",
+            "link": "2.4G"
+        }));
+        assert_eq!(spec.profile, "wgi");
+        assert_eq!(spec.pid, "0", "槽位 pid 必须保留");
+        assert_eq!(spec.model, "eightbitdo-ultimate-24g");
+        assert_eq!(spec.link, "2.4G");
+
+        // 只有 key 带槽位、大小写混杂或带首尾空白时也必须归一。
+        let key_only = DeviceSpec::from_json(&json!({
+            "key": " WGI:1 ",
+            "pid": "1",
+            "profile": "eightbitdo-passive"
+        }));
+        assert_eq!(key_only.id, "WGI:1");
+        assert_eq!(key_only.key, "WGI:1");
+        assert_eq!(key_only.profile, "wgi");
+        assert_eq!(key_only.pid, "1");
+
+        // 非 wgi: 槽位不得被误改，原 profile 保留。
+        let hid = DeviceSpec::from_json(&json!({
+            "id": "hid-0",
+            "key": "wgi-other",
+            "vid": "34D2",
+            "pid": "0010",
+            "profile": "eightbitdo-passive"
+        }));
+        assert_eq!(hid.profile, "eightbitdo-passive");
+        let no_colon = DeviceSpec::from_json(&json!({
+            "id": "wgi0",
+            "profile": "eightbitdo-passive"
+        }));
+        assert_eq!(no_colon.profile, "eightbitdo-passive");
     }
 
     #[test]

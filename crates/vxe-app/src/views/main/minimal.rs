@@ -2934,7 +2934,7 @@ impl MainView {
                             metrics,
                         )),
                 )
-                .child(about_github_button(metrics))
+                .child(about_action_buttons(metrics))
                 .into_any_element(),
         );
 

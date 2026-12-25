@@ -6,7 +6,7 @@
 //! `profiles::load(dirs)` + `models::load` + named generic channel models
 //! exported by `vxe-win`; no device list is duplicated here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
@@ -82,6 +82,19 @@ const CHEVRON_DOWN: &str = concat!(
     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
     r#"stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>"#,
 );
+const CHEVRON_UP: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" "#,
+    r#"stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>"#,
+);
+/// 协议说明相对鼠标光标的右下偏移（设计 px）。
+const TIP_OFFSET_X: f32 = 14.0;
+const TIP_OFFSET_Y: f32 = 14.0;
+/// 协议说明与窗口边缘的最小留白（设计 px）。
+const TIP_MARGIN: f32 = 8.0;
+/// 协议说明单行高度估算（设计 px，含上下内边距与边框）。
+const TIP_EST_HEIGHT: f32 = 30.0;
+/// 协议说明每多一行折行的增量高度估算（设计 px）。
+const TIP_WRAP_LINE_H: f32 = 15.0;
 const LOADING_TEXT: &str = "正在加载设备目录…";
 const FOOTER_TEXT: &str = "设备识别问题可以到「设备页-设备卡片右上角」中进行检测及反馈";
 
@@ -98,6 +111,21 @@ pub(crate) fn column_geometry(design_w: f32) -> (bool, f32) {
 /// 型号名可用宽度（em）：卡片宽度减去内边距、图标、连接方式胶囊与滚动条槽。
 pub(crate) fn label_capacity_em(card_w: f32) -> f32 {
     ((card_w - CARD_CHROME_W).max(60.0) / ROW_FONT).max(4.0)
+}
+
+/// 协议说明定位：默认落在鼠标光标右下方，并收敛在窗口右/下边界内。
+pub(crate) fn tooltip_position(
+    mouse: (f32, f32),
+    est_w: f32,
+    est_h: f32,
+    design_w: f32,
+    design_h: f32,
+) -> (f32, f32) {
+    let max_left = (design_w - est_w - TIP_MARGIN).max(TIP_MARGIN);
+    let max_top = (design_h - est_h - TIP_MARGIN).max(TIP_MARGIN);
+    let left = (mouse.0 + TIP_OFFSET_X).clamp(TIP_MARGIN, max_left);
+    let top = (mouse.1 + TIP_OFFSET_Y).clamp(TIP_MARGIN, max_top);
+    (left, top)
 }
 
 fn now_ms() -> f64 {
@@ -127,10 +155,14 @@ pub struct LibraryView {
     query: String,
     tab: LibraryTab,
     body_scroll: ScrollViewState,
-    /// 卡内滚动偏移（品牌 → 设计 px），仅对超过 5 行的品牌卡有效。
+    /// 卡内滚动偏移（品牌 → 设计 px），仅对折叠且超过 5 行的品牌卡有效。
     card_scroll: HashMap<String, f32>,
+    /// 已展开全部条目的品牌（按品牌名记忆，窗口会话内有效）。
+    expanded: HashSet<String>,
     scroll_active_until_ms: f64,
     hover_entry: Option<usize>,
+    /// 悬停设备条目时的鼠标位置（窗口布局 px），用于定位协议说明。
+    hover_pointer: Option<(f32, f32)>,
     /// 上一次布局（查询/分类/卡片宽度不变时复用，动画逐帧不再重算）。
     cached_layout: Option<CachedLayout>,
     focus_pending: bool,
@@ -172,6 +204,7 @@ impl LibraryView {
                         view.body_scroll.offset = 0.0;
                         view.card_scroll.clear();
                         view.hover_entry = None;
+                        view.hover_pointer = None;
                         cx.notify();
                     });
                 },
@@ -188,8 +221,10 @@ impl LibraryView {
             tab: LibraryTab::All,
             body_scroll: ScrollViewState::default(),
             card_scroll: HashMap::new(),
+            expanded: HashSet::new(),
             scroll_active_until_ms: 0.0,
             hover_entry: None,
+            hover_pointer: None,
             cached_layout: None,
             focus_pending: true,
             search_field,
@@ -279,6 +314,7 @@ impl LibraryView {
         self.body_scroll.offset = 0.0;
         self.card_scroll.clear();
         self.hover_entry = None;
+        self.hover_pointer = None;
         self.search_field.update(cx, |field, cx| {
             field.set_value("", window, cx);
             field.focus(window, cx);
@@ -288,6 +324,18 @@ impl LibraryView {
 
     fn mark_scrolled(&mut self) {
         self.scroll_active_until_ms = now_ms() + 1200.0;
+    }
+
+    /// 切换某品牌卡的展开 / 收起状态；布局缓存随展开集合失效。
+    fn toggle_card(&mut self, brand: &str, cx: &mut Context<Self>) {
+        if !self.expanded.remove(brand) {
+            self.expanded.insert(brand.to_owned());
+        }
+        self.card_scroll.remove(brand);
+        self.cached_layout = None;
+        self.hover_entry = None;
+        self.hover_pointer = None;
+        cx.notify();
     }
 
     /// 按当前查询/分类/卡片宽度取布局（命中缓存时零分配）。
@@ -303,7 +351,12 @@ impl LibraryView {
         {
             return Some(Rc::clone(&cached.layout));
         }
-        let layout = Rc::new(catalog.layout(&self.query, self.tab, capacity_em));
+        let layout = Rc::new(catalog.layout_with_expanded(
+            &self.query,
+            self.tab,
+            capacity_em,
+            &self.expanded,
+        ));
         self.cached_layout = Some(CachedLayout {
             query: self.query.clone(),
             tab: self.tab,
@@ -625,6 +678,7 @@ impl Render for LibraryView {
                             view.body_scroll.offset = 0.0;
                             view.card_scroll.clear();
                             view.hover_entry = None;
+                            view.hover_pointer = None;
                             cx.notify();
                         });
                     })
@@ -735,6 +789,7 @@ impl Render for LibraryView {
                                     view.body_scroll.offset = 0.0;
                                     view.card_scroll.clear();
                                     view.hover_entry = None;
+                                    view.hover_pointer = None;
                                     cx.notify();
                                 });
                             },
@@ -834,8 +889,7 @@ impl Render for LibraryView {
                     vec![(0, layout.cards.len())]
                 };
                 let mut column_children: Vec<AnyElement> = Vec::with_capacity(ranges.len());
-                let mut tip: Option<(f32, f32, usize)> = None;
-                let body_top = HEADER_H + CONTROLS_H + BODY_PAD_TOP;
+                let mut hovered_entry: Option<usize> = None;
                 let card_gap = library::CARD_GAP;
                 // 仅渲染视口（含预渲染余量）内的品牌卡：动画逐帧 / 滚动时元素数从 461 行降到 ~30 行。
                 let visible_top = body_offset_design - BODY_OVERSCAN;
@@ -843,7 +897,6 @@ impl Render for LibraryView {
                 for (col_index, (start, end)) in ranges.into_iter().enumerate() {
                     let mut cards: Vec<AnyElement> = Vec::new();
                     let mut card_top = 0.0f32;
-                    let col_left = PAD_X + col_index as f32 * (card_w + COLUMN_GAP);
                     let column_height = if two_columns {
                         layout.column_heights[col_index]
                     } else {
@@ -862,20 +915,11 @@ impl Render for LibraryView {
                             let rows: Vec<AnyElement> = card
                                 .rows
                                 .iter()
-                                .enumerate()
-                                .map(|(row_index, row)| {
+                                .map(|row| {
                                     let entry = &catalog.entries[row.entry];
                                     let hovered = self.hover_entry == Some(row.entry);
-                                    if hovered && tip.is_none() {
-                                        let row_top_in_list: f32 =
-                                            card.rows[..row_index].iter().map(|r| r.height).sum();
-                                        let row_top = body_top - body_offset_design
-                                            + card_top
-                                            + library::BRAND_HEAD_H
-                                            + library::LIST_PAD_Y
-                                            + row_top_in_list
-                                            - card_offset;
-                                        tip = Some((col_left, row_top + row.height, row.entry));
+                                    if hovered {
+                                        hovered_entry = Some(row.entry);
                                     }
                                     row_element(
                                         row,
@@ -921,7 +965,7 @@ impl Render for LibraryView {
                     );
                 }
 
-                if let Some((tip_left, tip_row_bottom, entry_index)) = tip {
+                if let Some(entry_index) = hovered_entry {
                     let entry = &catalog.entries[entry_index];
                     let text = if entry.ids.is_empty() {
                         format!("{} · 协议 {}", entry.link, entry.protocol)
@@ -933,15 +977,23 @@ impl Render for LibraryView {
                             entry.protocol
                         )
                     };
-                    let est_w = (text.chars().count() as f32 * 6.6 + 20.0).min(design_w - 24.0);
-                    let left = tip_left.clamp(8.0, (design_w - est_w - 8.0).max(8.0));
-                    let top = (tip_row_bottom + 4.0).min((design_h - 34.0).max(8.0));
+                    let max_w = (design_w - 24.0).max(160.0);
+                    let raw_w = text.chars().count() as f32 * 6.6 + 20.0;
+                    let est_w = raw_w.min(max_w);
+                    let lines = (raw_w / max_w).ceil().max(1.0);
+                    let est_h = TIP_EST_HEIGHT + (lines - 1.0) * TIP_WRAP_LINE_H;
+                    let pointer = self.hover_pointer.unwrap_or_else(|| {
+                        let position = window.mouse_position();
+                        (f32::from(position.x), f32::from(position.y))
+                    });
+                    let mouse = (pointer.0 / metrics.zoom, pointer.1 / metrics.zoom);
+                    let (left, top) = tooltip_position(mouse, est_w, est_h, design_w, design_h);
                     tooltip = Some(
                         div()
                             .absolute()
                             .left(px(metrics.s(left)))
                             .top(px(metrics.s(top)))
-                            .max_w(px(metrics.s((design_w - 24.0).max(160.0))))
+                            .max_w(px(metrics.s(max_w)))
                             .px(px(metrics.s(10.0)))
                             .py(px(metrics.s(5.0)))
                             .rounded(px(metrics.s(8.0)))
@@ -1004,6 +1056,7 @@ impl Render for LibraryView {
                             view.body_scroll.scroll_by(delta);
                             view.mark_scrolled();
                             view.hover_entry = None;
+                            view.hover_pointer = None;
                             cx.notify();
                         });
                     })
@@ -1196,6 +1249,7 @@ fn row_element(
         _ => colors.muted,
     };
     let row_entity = entity.clone();
+    let move_entity = entity.clone();
     let entry_index = row.entry;
     div()
         .id(format!("library-row-{entry_index}"))
@@ -1208,23 +1262,43 @@ fn row_element(
         .gap(px(metrics.s(ROW_GAP)))
         .rounded(px(metrics.s(8.0)))
         .when(hovered, |el| el.bg(solid_background(colors.card_bg)))
-        .on_hover(move |hovered, _, cx| {
+        .on_hover(move |hovered, window, cx| {
             let hovered = *hovered;
+            let position = window.mouse_position();
+            let pointer = (f32::from(position.x), f32::from(position.y));
             row_entity.update(cx, |view, cx| {
                 let changed = if hovered {
-                    if view.hover_entry == Some(entry_index) {
-                        false
-                    } else {
-                        view.hover_entry = Some(entry_index);
-                        true
-                    }
+                    let changed = view.hover_entry != Some(entry_index)
+                        || view.hover_pointer != Some(pointer);
+                    view.hover_entry = Some(entry_index);
+                    view.hover_pointer = Some(pointer);
+                    changed
                 } else if view.hover_entry == Some(entry_index) {
                     view.hover_entry = None;
+                    view.hover_pointer = None;
                     true
                 } else {
                     false
                 };
                 if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .on_mouse_move(move |event, _, cx| {
+            let pointer = (
+                f32::from(event.position.x),
+                f32::from(event.position.y),
+            );
+            move_entity.update(cx, |view, cx| {
+                if view.hover_entry != Some(entry_index) {
+                    return;
+                }
+                let changed = view.hover_pointer.is_none_or(|(x, y)| {
+                    (x - pointer.0).abs() > 0.5 || (y - pointer.1).abs() > 0.5
+                });
+                if changed {
+                    view.hover_pointer = Some(pointer);
                     cx.notify();
                 }
             });
@@ -1346,6 +1420,7 @@ fn card_element(
             .h(px(metrics.s(card.list_height)))
             .overflow_hidden()
             .pt(px(metrics.s(library::LIST_PAD_Y)))
+            .when(card.expanded, |el| el.pb(px(metrics.s(library::LIST_PAD_Y))))
             .on_scroll(move |event, _, cx| {
                 let delta = scroll_delta_px(event.delta);
                 if delta == 0.0 {
@@ -1360,6 +1435,7 @@ fn card_element(
                         view.card_scroll.insert(brand.clone(), next);
                         view.mark_scrolled();
                         view.hover_entry = None;
+                        view.hover_pointer = None;
                         cx.notify();
                     }
                     consumed_all = consumed;
@@ -1390,36 +1466,51 @@ fn card_element(
         } else {
             None
         };
+        let expanded = card.expanded;
+        let brand = card.brand.clone();
+        let label = if expanded {
+            "收起".to_owned()
+        } else {
+            format!("展开全部 {} 项", card.rows.len())
+        };
+        let icon = if expanded { CHEVRON_UP } else { CHEVRON_DOWN };
+        let toggle_entity = entity.clone();
+        let hover_bg = colors.card_bg;
+        let toggle = div()
+            .id(format!("library-card-toggle-{}", card.brand))
+            .flex_none()
+            .w_full()
+            .h(px(metrics.s(library::SCROLL_HINT_H)))
+            .px(px(metrics.s(8.0)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(metrics.s(4.0)))
+            .border_t_1()
+            .border_color(colors.card_line.opacity(0.35))
+            .cursor_pointer()
+            .hover(move |el| el.bg(solid_background(hover_bg)))
+            .on_click(move |_, _, cx| {
+                toggle_entity.update(cx, |view, cx| view.toggle_card(&brand, cx));
+            })
+            .child(text_el(
+                label,
+                TextSpec::new(FONT_BODY, HINT_FONT, FontWeight::NORMAL).scaled(metrics),
+                colors.ink3,
+            ))
+            .child(
+                svg()
+                    .data(icon.as_bytes())
+                    .size(px(metrics.s(11.0)))
+                    .text_color(colors.muted),
+            );
         div()
             .relative()
             .flex_none()
             .w_full()
             .child(viewport)
             .children(thumb)
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .h(px(metrics.s(library::SCROLL_HINT_H)))
-                    .px(px(metrics.s(8.0)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(metrics.s(4.0)))
-                    .border_t_1()
-                    .border_color(colors.card_line.opacity(0.35))
-                    .child(
-                        svg()
-                            .data(CHEVRON_DOWN.as_bytes())
-                            .size(px(metrics.s(11.0)))
-                            .text_color(colors.muted),
-                    )
-                    .child(text_el(
-                        format!("向下滑动查看其余 {} 款", card.remaining),
-                        TextSpec::new(FONT_BODY, HINT_FONT, FontWeight::NORMAL).scaled(metrics),
-                        colors.ink3,
-                    )),
-            )
+            .child(toggle)
             .into_any_element()
     } else {
         div()
@@ -1472,6 +1563,33 @@ mod tests {
         let capacity = label_capacity_em(card_w);
         assert!((capacity - 24.8).abs() < 0.05, "{capacity}");
         assert!(label_capacity_em(120.0) >= 4.0);
+    }
+
+    #[test]
+    fn tooltip_anchor_follows_cursor_lower_right_and_clamps_to_window() {
+        // 常规位置：光标右下方 +14px。
+        assert_eq!(
+            tooltip_position((100.0, 120.0), 220.0, TIP_EST_HEIGHT, 860.0, 690.0),
+            (100.0 + TIP_OFFSET_X, 120.0 + TIP_OFFSET_Y)
+        );
+        // 贴近右边缘：向左收敛，右侧保留 8px 留白。
+        let (x, y) = tooltip_position((840.0, 120.0), 220.0, TIP_EST_HEIGHT, 860.0, 690.0);
+        assert_eq!(x, 860.0 - 220.0 - TIP_MARGIN);
+        assert_eq!(y, 120.0 + TIP_OFFSET_Y);
+        // 贴近下边缘：向上收敛，底部保留 8px 留白。
+        let (x, y) = tooltip_position((100.0, 680.0), 220.0, TIP_EST_HEIGHT, 860.0, 690.0);
+        assert_eq!(x, 100.0 + TIP_OFFSET_X);
+        assert_eq!(y, 690.0 - TIP_EST_HEIGHT - TIP_MARGIN);
+        // 右下角同时收敛。
+        let (x, y) = tooltip_position((855.0, 685.0), 300.0, TIP_EST_HEIGHT, 860.0, 690.0);
+        assert_eq!(x, 860.0 - 300.0 - TIP_MARGIN);
+        assert_eq!(y, 690.0 - TIP_EST_HEIGHT - TIP_MARGIN);
+        // 极小窗口下不会越过左上留白，也不会 panic。
+        let (x, y) = tooltip_position((0.0, 0.0), 400.0, 90.0, 200.0, 100.0);
+        assert_eq!((x, y), (TIP_MARGIN, TIP_MARGIN));
+        // 负坐标同样收敛。
+        let (x, y) = tooltip_position((-50.0, -20.0), 220.0, TIP_EST_HEIGHT, 860.0, 690.0);
+        assert_eq!((x, y), (TIP_MARGIN, TIP_MARGIN));
     }
 
     #[test]

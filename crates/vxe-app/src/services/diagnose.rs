@@ -808,6 +808,14 @@ fn reject_short(reason: &str) -> String {
     }
 }
 
+fn reject_suggestion(reason: &str) -> &'static str {
+    if reason.contains("接收器拒绝读取") {
+        "接收器明确拒绝电量读取（已知 NuPhy Air V3 在 U1 接收器 19F5:2620 上不提供电量）；重测不会改变，可改用蓝牙（系统电量）或换有线/其他型号。"
+    } else {
+        "原始回包已保留但被拒；请把日志发送给开发者判断协议匹配错误或固件变体。"
+    }
+}
+
 fn state_text(state: BatteryState) -> &'static str {
     match state {
         BatteryState::Ok => "ok",
@@ -904,8 +912,8 @@ fn outcome_from_hid(
     AttemptOutcome::fail(
         "解析结论",
         category,
-        reason,
-        "原始回包已保留但被拒；请把日志发送给开发者判断协议匹配错误或固件变体。",
+        reason.clone(),
+        reject_suggestion(&reason),
     )
 }
 
@@ -1596,7 +1604,7 @@ fn model_code_text(snap: &discover::TargetSnapshot) -> String {
     if let Some(code) = snap.model_code {
         format!("0x{code:04X}")
     } else if snap.model_code_attempted {
-        "未读到（已尝试会话 ACK；超时/无应答）".to_string()
+        "未读到（已尝试身份码/型号码读取；超时/无应答）".to_string()
     } else {
         "不适用/未读取（无需型号码分流）".to_string()
     }
@@ -1661,7 +1669,7 @@ fn log_hid_identity(ctx: &Ctx<'_>, spec: &DeviceSpec, snap: &discover::TargetSna
     shared.section(&format!(
         "共享冲突: {}",
         if snap.shared_conflict {
-            "是（共用 VID:PID 的候选型号协议不同）"
+            "是（共用 VID:PID 的候选型号协议不同或身份码未解析）"
         } else {
             "否"
         }
@@ -2108,7 +2116,7 @@ fn run_names_model_retry(
     ctx.set_deadline(Instant::now() + Duration::from_millis(1800));
     ctx.shared.borrow_mut().begin_attempt(io_attempt_no);
     ctx.line(&format!(
-        "第 {io_attempt_no} 次尝试（重试名称/型号码）：重新枚举目标实例接口产品串与会话 ACK"
+        "第 {io_attempt_no} 次尝试（重试名称/型号码）：重新枚举目标实例接口产品串并重试身份码/型号码读取"
     ));
     let all = hid::list_all_interfaces(true);
     let vid = spec.vid.trim().to_ascii_uppercase();
@@ -2145,31 +2153,65 @@ fn run_names_model_retry(
         targets.len()
     ));
 
-    let code_iface = targets.iter().any(|info| {
-        info.dev.usage_page == 0xFF02
-            && info.dev.usage == 0x0002
-            && info.out_len == 20
-            && info.in_len >= 20
-    });
+    let compx_identity = vid == "373B" && pid == "10C9";
+    let mchose_keyboard = vid == "3837" && pid == "1015";
+    let code_iface = if compx_identity {
+        targets.iter().any(|info| {
+            info.dev.usage_page == 0xFF02
+                && info.dev.usage == 0x0002
+                && info.out_len == 17
+                && info.in_len == 17
+        })
+    } else if mchose_keyboard {
+        targets.iter().any(|info| {
+            info.dev.usage_page == 0xFF80
+                && info.dev.usage == 0x0001
+                && info.out_len == 64
+                && info.in_len == 64
+        })
+    } else {
+        targets.iter().any(|info| {
+            info.dev.usage_page == 0xFF02
+                && info.dev.usage == 0x0002
+                && info.out_len == 20
+                && info.in_len >= 20
+        })
+    };
+    let missing_iface = if compx_identity {
+        "无 0xFF02:0x0002 17/17 接口"
+    } else if mchose_keyboard {
+        "无 0xFF80:0x0001 64/64 接口"
+    } else {
+        "无 0xFF02:0x0002 20B 接口"
+    };
     let code_note = if !snap.model_code_attempted && !snap.shared_conflict {
-        ctx.line("重试型号码: 不适用（当前 VID:PID 无需型号型号码分流，未发送会话帧）");
+        ctx.line("重试型号码: 不适用（当前 VID:PID 无需型号型号码分流，未发送查询）");
         "型号码不适用（当前 VID:PID 无需分流）".to_string()
     } else if !code_iface {
-        ctx.line(
-            "重试型号码: 不适用（目标实例无 usage 0xFF02:0x0002 且 out_len=20/in_len≥20 的接口）",
-        );
-        "型号码不适用（无 0xFF02:0x0002 20B 接口）".to_string()
+        ctx.line(&format!("重试型号码: 不适用（目标实例{missing_iface}）"));
+        format!("型号码不适用（{missing_iface}）")
     } else {
+        let method = if compx_identity {
+            "CompX 0x10 身份查询，17/17 FF02:0002"
+        } else if mchose_keyboard {
+            "MCHOSE 0x0900 配对 PID，FF80:0001 64/64"
+        } else {
+            "会话帧 13 05 01，350ms×2/接口"
+        };
         let mut last_code = None;
         for try_no in 1..=2 {
             if ctx.cancelled() || ctx.budget_left().is_zero() {
                 break;
             }
-            let code = hid::read_model_code_for(&spec.vid, &spec.pid, &snap.resolved_instance);
+            let code = discover::read_model_identity_for(
+                &spec.vid,
+                &spec.pid,
+                &snap.resolved_instance,
+            );
             ctx.line(&format!(
-                "重试型号码 第 {try_no} 次（会话帧 13 05 01，350ms×2/接口）：{}",
+                "重试型号码 第 {try_no} 次（{method}）：{}",
                 code.map(|value| format!("0x{value:04X}"))
-                    .unwrap_or_else(|| "未读到（无有效 ACK/超时）".to_string())
+                    .unwrap_or_else(|| "未读到（无有效应答/超时）".to_string())
             ));
             last_code = code;
             if code.is_some() {
@@ -2180,8 +2222,8 @@ fn run_names_model_retry(
             }
         }
         match last_code {
-            Some(code) => format!("型号码重试结果 0x{code:04X}"),
-            None => "型号码重试 2 次仍未读到".to_string(),
+            Some(code) => format!("身份码/型号码重试结果 0x{code:04X}"),
+            None => "身份码/型号码重试 2 次仍未读到".to_string(),
         }
     };
     let detail = format!(
@@ -3453,6 +3495,32 @@ mod tests {
         let failure = outcome.failure.expect("failure");
         assert_eq!(failure.layer, "接口列表");
         assert_eq!(failure.category, "未进入接口读取");
+    }
+
+    #[test]
+    fn refused_nuphy_reply_points_to_dongle_limitation() {
+        let (table, _) = profiles::load(&[]);
+        let profile = &table["nuphy-io"];
+        let mut stats = AttemptStats::default();
+        stats.read_replies = 2;
+        stats.parse_rejects = 1;
+        stats.last_reject = Some(
+            "接收器拒绝读取（回包 AA 04/05 FF，无数据）：NuPhy Air V3 在 U1 接收器 19F5:2620 上不提供电量"
+                .to_string(),
+        );
+        let outcome = outcome_from_hid(
+            &ReadResult {
+                state: BatteryState::Sleep,
+                level: None,
+                charging: false,
+            },
+            &stats,
+            profile,
+        );
+        let failure = outcome.failure.expect("failure");
+        assert_eq!(failure.category, "回包被拒：接收器拒绝读取");
+        assert!(failure.suggestion.contains("不提供电量"), "{}", failure.suggestion);
+        assert!(!failure.suggestion.contains("协议匹配错误"));
     }
 
     #[test]

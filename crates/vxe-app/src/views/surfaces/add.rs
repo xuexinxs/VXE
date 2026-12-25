@@ -330,8 +330,12 @@ pub fn fresh_checked<'a>(
         .collect()
 }
 
-/// 共用 VID:PID 且候选协议不同或跨品牌时需用户手选型号。
+/// 共用 VID:PID 且候选协议不同、跨品牌或身份码未解析时需用户手选型号；
+/// 扫描已按身份码自动解析出型号时不再要求手选。
 fn needs_manual_model(device: &DiscoveredDevice) -> bool {
+    if !device.model.trim().is_empty() {
+        return false;
+    }
     if device.shared_conflict {
         return true;
     }
@@ -355,13 +359,19 @@ fn model_placeholder(device: Option<&DiscoveredDevice>) -> &'static str {
     }
 }
 
-/// 共用 VID:PID 且候选协议不同或跨品牌时不自动套第一个候选，等用户点选型号。
+/// 共用 VID:PID 且候选协议不同、跨品牌或身份码未解析时不自动套第一个候选；
+/// 已由扫描身份码解析出型号时返回该型号，其余等价候选才取第一个。
 pub fn auto_model_choice(device: &DiscoveredDevice) -> Option<&ModelChoice> {
     if needs_manual_model(device) {
-        None
-    } else {
-        device.model_candidates.first()
+        return None;
     }
+    if !device.model.trim().is_empty() {
+        return device
+            .model_candidates
+            .iter()
+            .find(|choice| choice.id == device.model);
+    }
+    device.model_candidates.first()
 }
 
 /// Fresh checked devices that still need a model pick before batch saving.
@@ -687,6 +697,127 @@ impl ConnectionFields {
         }
         self
     }
+}
+
+/// 系统通道 profile：由设备发现/读取通道直接提供电量，不走 HID 型号协议表。
+const SYSTEM_CHANNEL_PROFILES: [&str; 10] = [
+    "wgi",
+    "xinput",
+    "serial",
+    "hidbatt",
+    "stdhid",
+    "hidpp",
+    "gatt",
+    "bleadv",
+    "rfcomm",
+    "bt-audio",
+];
+
+/// 识别系统通道 profile（忽略大小写与首尾空白），返回规范小写 id。
+pub(crate) fn system_channel_profile(profile: &str) -> Option<&'static str> {
+    let profile = profile.trim();
+    SYSTEM_CHANNEL_PROFILES
+        .iter()
+        .copied()
+        .find(|known| profile.eq_ignore_ascii_case(known))
+}
+
+/// 是否为系统通道 profile（忽略大小写）。
+pub(crate) fn is_system_channel_profile(profile: &str) -> bool {
+    system_channel_profile(profile).is_some()
+}
+
+/// 扫描/配置里的设备是否属于系统通道行。
+pub(crate) fn is_system_channel_device(device: &DiscoveredDevice) -> bool {
+    system_channel_profile(&device.profile).is_some()
+}
+
+/// 选中设备时归一后的协议 / 型号 / 连接方式 / 连接元数据。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectedRouting {
+    protocol: String,
+    model: String,
+    link: String,
+    connection: ConnectionFields,
+}
+
+/// 归一当前选中设备的表单路由。
+///
+/// 系统通道行由设备自己的通道 profile 与 link 决定读取路径；旧配置里残留
+/// 的 HID 型号 profile / link / 连接字段不得继续生效。
+fn resolve_selected_routing(
+    device: &DiscoveredDevice,
+    existing: Option<&Value>,
+) -> SelectedRouting {
+    let text = |entry: &Value, key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let channel = system_channel_profile(&device.profile);
+    let (protocol, model, link) = match (channel, existing) {
+        (Some(channel), Some(entry)) => (
+            channel.to_owned(),
+            text(entry, "model"),
+            device.link.clone(),
+        ),
+        (Some(channel), None) => (channel.to_owned(), device.model.clone(), device.link.clone()),
+        (None, Some(entry)) => {
+            let current = text(entry, "label");
+            let protocol = if neutral_label(&current, device) && !device.profile.is_empty() {
+                device.profile.clone()
+            } else {
+                entry
+                    .get("profile")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|profile| !profile.is_empty())
+                    .unwrap_or_else(|| device.profile.clone())
+            };
+            (protocol, text(entry, "model"), text(entry, "link"))
+        }
+        (None, None) => (
+            device.profile.clone(),
+            device.model.clone(),
+            device.link.clone(),
+        ),
+    };
+    let connection = if channel.is_some() {
+        ConnectionFields::from_device(device)
+    } else {
+        ConnectionFields::from_device(device).with_existing_preferred(existing)
+    };
+    SelectedRouting {
+        protocol,
+        model,
+        link,
+        connection,
+    }
+}
+
+/// 把选中的型号写入表单字段；系统通道行只允许更新型号（合法 icon 由调用方处理），
+/// 不得覆盖读取协议、连接方式或连接元数据。
+fn apply_model_choice_fields(
+    system_channel: bool,
+    protocol: &mut String,
+    model: &mut String,
+    link: &mut String,
+    connection: &mut ConnectionFields,
+    choice: &ModelChoice,
+) {
+    *model = choice.id.clone();
+    if system_channel {
+        return;
+    }
+    if !choice.link.is_empty() {
+        *link = choice.link.clone();
+    }
+    if !choice.profile.is_empty() {
+        *protocol = choice.profile.clone();
+    }
+    *connection = ConnectionFields::from_model_choice(choice);
 }
 
 /// Draft values written by the footer form.
@@ -1312,38 +1443,25 @@ impl AddView {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let (label, color, mut icon, mut protocol, mut model, mut link) = match existing {
+        let (label, color, mut icon) = match existing {
             Some(entry) => (
                 preferred_name(Some(entry), device),
                 text(entry, "color"),
                 text(entry, "icon"),
-                {
-                    let current = text(entry, "label");
-                    if neutral_label(&current, device) && !device.profile.is_empty() {
-                        device.profile.clone()
-                    } else {
-                        entry
-                            .get("profile")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                            .filter(|profile| !profile.is_empty())
-                            .unwrap_or_else(|| device.profile.clone())
-                    }
-                },
-                text(entry, "model"),
-                text(entry, "link"),
             ),
             None => (
                 preferred_name(None, device),
                 device.color.clone(),
                 device.icon.clone(),
-                device.profile.clone(),
-                device.model.clone(),
-                device.link.clone(),
             ),
         };
-        let mut connection = ConnectionFields::from_device(device)
-            .with_existing_preferred(existing);
+        let system_channel = is_system_channel_device(device);
+        let SelectedRouting {
+            mut protocol,
+            mut model,
+            mut link,
+            mut connection,
+        } = resolve_selected_routing(device, existing);
         // 共用 VID:PID 的设备记住上次点选的型号；选中别的再切回来不丢。
         if existing.is_none()
             && let Some(pick) = self
@@ -1358,17 +1476,17 @@ impl AddView {
                 })
                 .cloned()
         {
-            model = pick.id.clone();
             if is_device_icon_key(&pick.icon) {
                 icon = pick.icon.clone();
             }
-            if !pick.link.is_empty() {
-                link = pick.link.clone();
-            }
-            if !pick.profile.is_empty() {
-                protocol = pick.profile.clone();
-            }
-            connection = ConnectionFields::from_model_choice(&pick);
+            apply_model_choice_fields(
+                system_channel,
+                &mut protocol,
+                &mut model,
+                &mut link,
+                &mut connection,
+                &pick,
+            );
         }
         self.selected = Some(device.id.clone());
         self.mode = if existing.is_some() {
@@ -1388,11 +1506,14 @@ impl AddView {
             && let Some(first) = auto_model_choice(device)
         {
             self.apply_model_choice(first);
-            // 编辑已有设备时，已有配置的非空连接字段不被型号默认值清掉。
-            self.connection = self
-                .connection
-                .clone()
-                .with_existing_preferred(existing);
+            // 编辑已有设备时，已有配置的非空连接字段不被型号默认值清掉；
+            // 系统通道行保持设备通道自己的连接元数据。
+            if !system_channel {
+                self.connection = self
+                    .connection
+                    .clone()
+                    .with_existing_preferred(existing);
+            }
             // 自动识别出型号时，旧复合协议名（如 "VXE V3 NK / R1 Nearlink 鼠标"）改成具体型号名。
             let current = self.draft_name.trim();
             if current.is_empty()
@@ -1443,17 +1564,19 @@ impl AddView {
     /// Apply the form side effects of a picked model (name / icon / link /
     /// default protocol), the model branch of `choose_choice`.
     fn apply_model_choice(&mut self, choice: &vxe_core::battery::models::ModelChoice) {
-        self.model = choice.id.clone();
+        let system_channel = self.selected_device().is_some_and(is_system_channel_device)
+            || is_system_channel_profile(&self.protocol);
         if is_device_icon_key(&choice.icon) {
             self.icon = ui_device_icon(&choice.icon);
         }
-        if !choice.link.is_empty() {
-            self.link = choice.link.clone();
-        }
-        if !choice.profile.is_empty() {
-            self.protocol = choice.profile.clone();
-        }
-        self.connection = ConnectionFields::from_model_choice(choice);
+        apply_model_choice_fields(
+            system_channel,
+            &mut self.protocol,
+            &mut self.model,
+            &mut self.link,
+            &mut self.connection,
+            choice,
+        );
     }
 
     fn toggle_row(&mut self, row: AddRow, window: &mut Window, cx: &mut Context<Self>) {
@@ -1498,7 +1621,9 @@ impl AddView {
             return;
         };
         self.draft_name = device.label.clone();
-        self.protocol = device.profile.clone();
+        self.protocol = system_channel_profile(&device.profile)
+            .map(str::to_owned)
+            .unwrap_or_else(|| device.profile.clone());
         self.model = device.model.clone();
         self.link = device.link.clone();
         self.connection = ConnectionFields::from_device(&device);
@@ -1656,7 +1781,10 @@ impl AddView {
                     form.clone()
                 } else {
                     let mut name = fresh_device.label.clone();
-                    let mut protocol = fresh_device.profile.clone();
+                    let system_channel = is_system_channel_device(fresh_device);
+                    let mut protocol = system_channel_profile(&fresh_device.profile)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| fresh_device.profile.clone());
                     let mut model = fresh_device.model.clone();
                     let mut link = fresh_device.link.clone();
                     let mut icon = match fresh_device.icon.as_str() {
@@ -1681,24 +1809,26 @@ impl AddView {
                             })
                             .or_else(|| auto_model_choice(fresh_device))
                     {
-                        model = choice.id.clone();
-                        if !choice.profile.is_empty() {
-                            protocol = choice.profile.clone();
-                        }
-                        if !choice.link.is_empty() {
-                            link = choice.link.clone();
-                        }
                         if is_device_icon_key(&choice.icon) {
                             icon = choice.icon.clone();
                         }
-                        connection = ConnectionFields::from_model_choice(choice);
-                        let current = name.trim();
-                        if current.is_empty()
-                            || neutral_label(current, fresh_device)
-                            || current == fresh_device.profile_label
-                            || current == fresh_device.model_label
-                        {
-                            name = choice.label.clone();
+                        apply_model_choice_fields(
+                            system_channel,
+                            &mut protocol,
+                            &mut model,
+                            &mut link,
+                            &mut connection,
+                            choice,
+                        );
+                        if !system_channel {
+                            let current = name.trim();
+                            if current.is_empty()
+                                || neutral_label(current, fresh_device)
+                                || current == fresh_device.profile_label
+                                || current == fresh_device.model_label
+                            {
+                                name = choice.label.clone();
+                            }
                         }
                     }
                     AddForm {
@@ -3543,6 +3673,28 @@ mod tests {
             model_placeholder(Some(&conflict)),
             "该协议多设备共用，请自选设备"
         );
+
+        // 身份码已自动解析出型号（即使候选跨品牌/曾标记冲突）不再要求手选。
+        let mut resolved = shared.clone();
+        resolved.model = "vxe-r1".to_owned();
+        resolved.shared_conflict = true;
+        assert_eq!(model_placeholder(Some(&resolved)), "请选择型号");
+        assert_eq!(
+            auto_model_choice(&resolved).map(|choice| choice.id.as_str()),
+            Some("vxe-r1")
+        );
+        assert_eq!(
+            unresolved_checked(
+                &[resolved],
+                &["shared".to_owned()],
+                &[],
+                Some("plain"),
+                false,
+                &HashMap::new(),
+            )
+            .len(),
+            0
+        );
     }
 
     #[test]
@@ -4013,5 +4165,199 @@ mod tests {
             "bt_match" => form.bt_match.clone(),
             _ => unreachable!("unknown form field {key}"),
         }
+    }
+
+    #[test]
+    fn system_channel_profiles_are_case_insensitive() {
+        for profile in [
+            "wgi",
+            "xinput",
+            "serial",
+            "hidbatt",
+            "stdhid",
+            "hidpp",
+            "gatt",
+            "bleadv",
+            "rfcomm",
+            "bt-audio",
+        ] {
+            assert_eq!(system_channel_profile(profile), Some(profile));
+            assert_eq!(
+                system_channel_profile(&profile.to_uppercase()),
+                Some(profile)
+            );
+            assert_eq!(
+                system_channel_profile(&format!("  {profile} ")),
+                Some(profile)
+            );
+            assert!(is_system_channel_profile(profile));
+        }
+        for profile in ["eightbitdo-passive", "VXE-V3-NK", "", "wgi-other", "hid"] {
+            assert_eq!(system_channel_profile(profile), None, "{profile}");
+            assert!(!is_system_channel_profile(profile), "{profile}");
+        }
+    }
+
+    #[test]
+    fn system_channel_model_choice_keeps_protocol_link_and_connection() {
+        let mut wgi = device("wgi:0", "", "0");
+        wgi.profile = "wgi".to_owned();
+        wgi.profile_label = "Windows 手柄电量".to_owned();
+        wgi.link = "手柄".to_owned();
+        wgi.icon = "gamepad".to_owned();
+        wgi.instance = "wgi:0".to_owned();
+
+        let choice = ModelChoice {
+            id: "eightbitdo-ultimate-24g".to_owned(),
+            label: "八位堂 8BitDo Ultimate 2.4G 手柄".to_owned(),
+            vendor: "八位堂 8BitDo".to_owned(),
+            keywords: String::new(),
+            profile: "eightbitdo-passive".to_owned(),
+            icon: "gamepad".to_owned(),
+            link: "2.4G".to_owned(),
+            wired_vid: "34D2".to_owned(),
+            wired_pid: "0010".to_owned(),
+            wired_match: "8BitDo Ultimate".to_owned(),
+            wireless_vid: String::new(),
+            wireless_pid: String::new(),
+            bt_match: "8BitDo".to_owned(),
+            search: String::new(),
+        };
+
+        let system_channel = is_system_channel_device(&wgi);
+        assert!(system_channel);
+        assert!(wgi.model_candidates.is_empty());
+        assert_eq!(auto_model_choice(&wgi), None);
+        let mut routing = resolve_selected_routing(&wgi, None);
+        assert_eq!(routing.protocol, "wgi");
+        assert_eq!(routing.link, "手柄");
+        assert_eq!(routing.connection, ConnectionFields::default());
+
+        apply_model_choice_fields(
+            system_channel,
+            &mut routing.protocol,
+            &mut routing.model,
+            &mut routing.link,
+            &mut routing.connection,
+            &choice,
+        );
+        assert_eq!(routing.model, "eightbitdo-ultimate-24g");
+        assert_eq!(routing.protocol, "wgi");
+        assert_eq!(routing.link, "手柄");
+        assert_eq!(routing.connection, ConnectionFields::default());
+        assert!(is_device_icon_key(&choice.icon));
+
+        let form = AddForm {
+            protocol: routing.protocol.clone(),
+            model: routing.model.clone(),
+            link: routing.link.clone(),
+            icon: choice.icon.clone(),
+            ..AddForm::default()
+        };
+        let value = build_device_value(&wgi, &form);
+        assert_eq!(value["profile"], "wgi");
+        assert_eq!(value["link"], "手柄");
+        assert_eq!(value["model"], "eightbitdo-ultimate-24g");
+        let spec = DeviceSpec::from_json(&value);
+        assert_eq!(spec.profile, "wgi");
+        assert_eq!(spec.pid, "0");
+        assert_eq!(spec.model, "eightbitdo-ultimate-24g");
+
+        // HID 设备保持原行为：型号带的协议 / link / 连接元数据照常覆盖表单。
+        let mut hid = device("hid", "34D2", "0010");
+        hid.profile = "p1".to_owned();
+        hid.link = "USB".to_owned();
+        let hid_channel = is_system_channel_device(&hid);
+        assert!(!hid_channel);
+        let mut hid_routing = resolve_selected_routing(&hid, None);
+        apply_model_choice_fields(
+            hid_channel,
+            &mut hid_routing.protocol,
+            &mut hid_routing.model,
+            &mut hid_routing.link,
+            &mut hid_routing.connection,
+            &choice,
+        );
+        assert_eq!(hid_routing.model, "eightbitdo-ultimate-24g");
+        assert_eq!(hid_routing.protocol, "eightbitdo-passive");
+        assert_eq!(hid_routing.link, "2.4G");
+        assert_eq!(
+            hid_routing.connection,
+            ConnectionFields::from_model_choice(&choice)
+        );
+        assert_eq!(hid_routing.connection.wired_vid, "34D2");
+    }
+
+    #[test]
+    fn stale_wgi_config_reselect_saves_as_wgi_channel() {
+        let mut wgi = device("wgi:0", "", "0");
+        wgi.profile = "wgi".to_owned();
+        wgi.profile_label = "Windows 手柄电量".to_owned();
+        wgi.link = "手柄".to_owned();
+        wgi.icon = "gamepad".to_owned();
+        wgi.instance = "wgi:0".to_owned();
+        let existing = json!({
+            "id": "wgi:0",
+            "key": "wgi:0",
+            "label": "八位堂猎户座X-Pro",
+            "vid": "",
+            "pid": "0",
+            "profile": "eightbitdo-passive",
+            "model": "eightbitdo-ultimate-24g",
+            "link": "2.4G",
+            "icon": "gamepad",
+            "wired_vid": "34D2",
+            "wired_pid": "0010",
+            "bt_match": "8BitDo"
+        });
+
+        // select_device 的路由归一：旧配置残留的 HID profile/link/连接字段被通道默认值替代。
+        let routing = resolve_selected_routing(&wgi, Some(&existing));
+        assert_eq!(routing.protocol, "wgi");
+        assert_eq!(routing.link, "手柄");
+        assert_eq!(routing.model, "eightbitdo-ultimate-24g");
+        assert_eq!(routing.connection, ConnectionFields::default());
+
+        let form = AddForm {
+            name: "八位堂猎户座X-Pro".to_owned(),
+            protocol: routing.protocol.clone(),
+            model: routing.model.clone(),
+            link: routing.link.clone(),
+            color: "blue".to_owned(),
+            icon: "gamepad".to_owned(),
+            wired_vid: routing.connection.wired_vid.clone(),
+            wired_pid: routing.connection.wired_pid.clone(),
+            wired_match: routing.connection.wired_match.clone(),
+            wireless_vid: routing.connection.wireless_vid.clone(),
+            wireless_pid: routing.connection.wireless_pid.clone(),
+            bt_match: routing.connection.bt_match.clone(),
+        };
+
+        let added = build_device_value(&wgi, &form);
+        assert_eq!(added["profile"], "wgi");
+        assert_eq!(added["link"], "手柄");
+        assert_eq!(added["model"], "eightbitdo-ultimate-24g");
+        assert_eq!(added["wired_vid"], "");
+        assert_eq!(added["bt_match"], "");
+        let added_spec = DeviceSpec::from_json(&added);
+        assert_eq!(added_spec.profile, "wgi");
+        assert_eq!(added_spec.pid, "0");
+        assert_eq!(added_spec.link, "手柄");
+
+        let fields = update_fields(&wgi, &form);
+        assert_eq!(fields["profile"], "wgi");
+        assert_eq!(fields["link"], "手柄");
+        assert_eq!(fields["model"], "eightbitdo-ultimate-24g");
+        assert_eq!(fields["wired_vid"], "");
+        assert_eq!(fields["bt_match"], "");
+        let mut merged = existing.clone();
+        let object = merged.as_object_mut().expect("existing config object");
+        for (key, value) in &fields {
+            object.insert(key.clone(), value.clone());
+        }
+        let merged_spec = DeviceSpec::from_json(&merged);
+        assert_eq!(merged_spec.profile, "wgi");
+        assert_eq!(merged_spec.pid, "0");
+        assert_eq!(merged_spec.link, "手柄");
     }
 }

@@ -3205,11 +3205,6 @@ const BUILTIN_JSON: &str = r#"
         "wired_pid": ""
       },
       {
-        "vid": "3837",
-        "pid": "1015",
-        "wired_pid": ""
-      },
-      {
         "vid": "0BDA",
         "pid": "4762",
         "wired_pid": ""
@@ -4321,7 +4316,7 @@ const BUILTIN_JSON: &str = r#"
     "label": "迈从 MCHOSE G7 鼠标",
     "vendor": "迈从 MCHOSE",
     "keywords": "MCHOSE 迈从 G7 YJX 鼠标 YJX-CHIP",
-    "notes": "来源 myfinder-device-battery（@kek353 实机 46%）：A8A5:2255 / FF01:0010；65 字节 00 55 30 A5 0B 2E 01 01 01 + 零；回包 AA 30 开头，电量[8]、[9] 非零=充电。精确 PID 优先于 TAIDU 的 A8A5 通配，避免把 G7 认成钛度。",
+    "notes": "来源 myfinder-device-battery（@kek353 实机 46%）：A8A5:2255 / FF01:0010；65 字节 00 55 30 A5 0B 2E 01 01 01 + 零；回包 AA 30 开头，电量[8]、[9] 非零=充电。实包来源：用户日志 2026-12-25 迈从 G7 65B 回包 00 AA 30 A5 0B 0A 01 01 01 2E 00 ...（report ID 前缀 0x00 导致标记/电量/充电位在偏移 1/2/9/10），VXE 侧实机日志验证。精确 PID 优先于 TAIDU 的 A8A5 通配，避免把 G7 认成钛度。",
     "known_ids": [
       {
         "vid": "A8A5",
@@ -4362,20 +4357,25 @@ const BUILTIN_JSON: &str = r#"
     "request": {
       "transport": "write_read",
       "payload_hex": "00 55 30 A5 0B 2E 01 01 01",
-      "out_len": null,
-      "in_len": null,
-      "report_id": null
+      "out_len": 65,
+      "in_len": 65,
+      "report_id": null,
+      "read_matching": true
     },
     "response": {
-      "min_length": 10,
-      "status": {
-        "offset": 0,
-        "ok_values": [
+      "min_length": 11,
+      "markers": [
+        [
+          1,
           170
+        ],
+        [
+          2,
+          48
         ]
-      },
+      ],
       "level": {
-        "offset": 8,
+        "offset": 9,
         "encoding": "u8",
         "min": 0,
         "max": 100,
@@ -4383,7 +4383,7 @@ const BUILTIN_JSON: &str = r#"
         "add": 0
       },
       "charging": {
-        "offset": 9,
+        "offset": 10,
         "nonzero": true
       }
     },
@@ -5076,7 +5076,7 @@ const COMMUNITY_JSON: &str = r#"
     "label": "兰族 LAMZU Maya X 鼠标",
     "vendor": "兰族 LAMZU",
     "keywords": "LAMZU Maya X Maya X V2 鼠标",
-    "notes": "myfinder/artnway：FFFF Feature 65B，00 00 00 02 02 00 83；偏移两处来源差 1，当前取 level[8]/charging[7]。",
+    "notes": "myfinder/artnway/fan4Metal：FFFF:0000 iface2 Feature 65B（含 report ID 0），请求 00 00 00 02 02 00 83；回包 [1]=0xA1、[4]=0x02、[6]=0x83、[7] 充电、[8] 电量（raw[0] 为 report ID 0）。",
     "known_ids": [
       {
         "vid": "373E",
@@ -5116,16 +5116,6 @@ const COMMUNITY_JSON: &str = r#"
       {
         "vid": "37B0",
         "pid": "001F",
-        "wired_pid": ""
-      },
-      {
-        "vid": "37B0",
-        "pid": "0009",
-        "wired_pid": ""
-      },
-      {
-        "vid": "37B0",
-        "pid": "0010",
         "wired_pid": ""
       },
       {
@@ -5181,11 +5171,6 @@ const COMMUNITY_JSON: &str = r#"
       {
         "vid": "37B0",
         "pid": "001E",
-        "wired_pid": ""
-      },
-      {
-        "vid": "37B0",
-        "pid": "000F",
         "wired_pid": ""
       },
       {
@@ -5341,7 +5326,7 @@ const COMMUNITY_JSON: &str = r#"
       "min_length": 9,
       "markers": [
         [
-          2,
+          4,
           2
         ],
         [
@@ -5350,7 +5335,7 @@ const COMMUNITY_JSON: &str = r#"
         ]
       ],
       "status": {
-        "offset": 0,
+        "offset": 1,
         "ok_values": [
           161
         ]
@@ -10619,7 +10604,7 @@ const COMMUNITY4_JSON: &str = r#"
     "label": "狼蛛 AULA F75 / F87 Pro 键盘",
     "vendor": "狼蛛 AULA",
     "keywords": "AULA 狼蛛 F75 F87 Pro 键盘",
-    "notes": "来源 artnway（GPL-3.0，仅取协议事实）：3554:FA09，FF02:0002 20B report 0x13，cmd 0x4A、[19] = sum(0..18)；[5] 电量、[6] 状态（01 电池 / 10 插线）。与现有 mchose-kb 同族帧但集合不同。VXE 侧未实机验证。",
+    "notes": "来源 artnway（GPL-3.0，仅取协议事实）：3554:FA09，FF02:0002 20B report 0x13，cmd 0x4A、[19] = sum(0..18)；[5] 电量、[6] 状态（01 电池 / 10 插线）。与现有 mchose-kb 同族帧但集合不同。请求参数 PK=0x01 来源：用户反馈 3554:FA09 产品串 2.4G Wireless Receiver，会话 ACK 13 05 01 返回型号码 0x0156；myfinder/VGN HUB 共享 FA09 通用 4A 读法 13 4A 01（上游 aula.rs 在重试间交替 00/01）。RK R87 Pro 型号码 342 归属来自用户反馈与上游读法，VXE 侧未实机验证；若该固件忽略 0x4A 则为该型号不支持。",
     "known_ids": [
       {
         "vid": "3554",
@@ -10634,7 +10619,7 @@ const COMMUNITY4_JSON: &str = r#"
     },
     "request": {
       "transport": "write_read",
-      "payload_hex": "13 4A 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "payload_hex": "13 4A 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 20,
       "in_len": 20,
       "read_matching": true,
@@ -12050,26 +12035,16 @@ const COMMUNITY5_JSON: &str = r#"{
     "label": "兰族 LAMZU Inca 鼠标",
     "vendor": "兰族 LAMZU",
     "keywords": "LAMZU 兰族 Inca 鼠标",
-    "notes": "来源 artnway（GPL-3.0，仅取协议事实）与 fan4Metal/mouse_tray：373E:001C/001D/001E、37B0:0009/0010，FFFF iface2，Feature 65B（id 0）[3]=02 [4]=02 [6]=83 → 等 100ms → GetFeature；[1]==A1、[6]==83、[7] 充电、[8] 电量。VXE 侧未实机验证。",
+    "notes": "来源 artnway（GPL-3.0，仅取协议事实）与 fan4Metal/mouse_tray：37B0:0009/000F/0010（373E:001C/001D/001E 按上游 lamzu.cpp / HaloBattery 归 Maya X），FFFF:0000 iface2，Feature 65B（含 report ID 0，请求 00 00 00 02 02 00 83）→ 等 100ms → GetFeature；回包 [1]==A1、[4]==02、[6]==83、[7] 充电、[8] 电量。VXE 侧未实机验证。",
     "known_ids": [
       {
-        "vid": "373E",
-        "pid": "001C",
-        "wired_pid": ""
-      },
-      {
-        "vid": "373E",
-        "pid": "001D",
-        "wired_pid": ""
-      },
-      {
-        "vid": "373E",
-        "pid": "001E",
+        "vid": "37B0",
+        "pid": "0009",
         "wired_pid": ""
       },
       {
         "vid": "37B0",
-        "pid": "0009",
+        "pid": "000F",
         "wired_pid": ""
       },
       {
@@ -12080,14 +12055,16 @@ const COMMUNITY5_JSON: &str = r#"{
     ],
     "match": {
       "usage_page": "0xFFFF",
-      "usage": "0x0002",
+      "usage": "0x0000",
+      "interface": 2,
       "require_pid_hit": false
     },
     "request": {
       "transport": "feature_write_read",
       "payload_hex": "00 00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 65,
-      "in_len": 65
+      "in_len": 65,
+      "report_id": 0
     },
     "response": {
       "min_length": 9,
@@ -13588,6 +13565,83 @@ const COMMUNITY7_JSON: &str = r#"{
     },
     "response": { "min_length": 5, "level": { "offset": 9 } },
     "sampling": { "attempts": 1, "stable_count": 1, "request_timeout_ms": 1000, "total_timeout_s": 4 }
+  },
+  "mchose-qhw-0900-keyboard": {
+    "schema_version": 1,
+    "label": "迈从 MCHOSE G98 V3 / K87 V3 键盘",
+    "vendor": "迈从 MCHOSE",
+    "keywords": "MCHOSE G98 V3 K87 V3 0x0900 QHW 键盘",
+    "notes": "来源 HaloBattery #618 / ferloom #273/#996 真机原帧：3837:1015 接收器的 FF80:0001 64 字节集合，只读 0x4D/0x0900 设备信息查询（禁止发送 AA55 握手，上游记录会让 1015 重枚举成 1017）。请求 4D 01 01 00 00 09 00 00 09 补零到 64B；回包 4D 01 01 LL 00 09 00 00 <payload> XOR，payload[0..1]=配对本体 VID 37 38 (0x3837 LE)、[2..3]=配对型号 PID LE（0x2023/0x2024=K87 V3，0x2025/0x2026=G98 V3），[10]=连接状态、[11]=充电 0/1、[12]=电量 1..100。VXE 侧未实机验证。",
+    "known_ids": [
+      {
+        "vid": "3837",
+        "pid": "1015",
+        "wired_pid": ""
+      }
+    ],
+    "match": {
+      "usage_page": "0xFF80",
+      "usage": "0x0001",
+      "interface": 2,
+      "require_pid_hit": false
+    },
+    "request": {
+      "transport": "write_read",
+      "payload_hex": "4D 01 01 00 00 09 00 00 09",
+      "out_len": 64,
+      "in_len": 64,
+      "report_id": null
+    },
+    "response": {
+      "min_length": 21,
+      "markers": [
+        [
+          0,
+          77
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          2,
+          1
+        ],
+        [
+          4,
+          0
+        ],
+        [
+          5,
+          9
+        ]
+      ],
+      "status": {
+        "offset": 5,
+        "ok_values": [
+          9
+        ]
+      },
+      "level": {
+        "offset": 20,
+        "encoding": "u8",
+        "min": 1,
+        "max": 100,
+        "scale": 1,
+        "add": 0
+      },
+      "charging": {
+        "offset": 19,
+        "when_charging": 1
+      }
+    },
+    "sampling": {
+      "attempts": 3,
+      "stable_count": 2,
+      "request_timeout_ms": 1200,
+      "total_timeout_s": 4.5,
+      "pick": "mode_nonzero"
+    }
   }
 }"#;
 
@@ -16473,7 +16527,7 @@ const COMMUNITY11_JSON: &str = r#"{
     "label": "NuPhy IO 键盘（WH80 / Node 100 LP / EVO75s 等）",
     "vendor": "NuPhy",
     "keywords": "NuPhy WH80 Node 100 LP Kick75 EVO75s RK T98 RK K99 键盘 19F5",
-    "notes": "来源 krisgfx9 docs/nuphy.md（NuPhyIO SDK）、battery-hub 与 wushuai0802 nuphy_io（MyFinder #1489/#1512/#3131）：19F5 有线/接收器 0001:0000 无编号 64B；有线先 GetMode 55 04 取 mode*64+32 偏移（失败回退 0x20），再 GetFunc 55 05 读 8 位电量；WH80 2.4G 接收器 19F5:8F01 读 GetFunc 55 05 len 0x36 offset 0x40 → 回包 byte40 电量（krisgfx9 nuphy.cpp 实机），无充电位。蓝牙 324A 走系统蓝牙电量通道。VXE 侧未实机验证。",
+    "notes": "来源 krisgfx9 docs/nuphy.md（NuPhyIO SDK）、battery-hub 与 wushuai0802 nuphy_io（MyFinder #1489/#1512/#3131）：19F5 有线/接收器 0001:0000 无编号 64B；有线先 GetMode 55 04 取 mode*64+32 偏移（失败回退 0x20），再 GetFunc 55 05 读 8 位电量；WH80 2.4G 接收器 19F5:8F01 读 GetFunc 55 05 len 0x36 offset 0x40 → 回包 byte40 电量（krisgfx9 nuphy.cpp 实机），无充电位。蓝牙 324A 走系统蓝牙电量通道。U1 接收器 19F5:2620 上的 Air V3（Air65 / Air75 V3）拒绝 NuPhy IO 电量读（回 AA 04/05 FF、无数据），不提供电量（battery-hub PR #450 / issue #448 真机，Air65 V3 用户日志一致）。VXE 侧未实机验证。",
     "known_ids": [
       {
         "vid": "19F5",
@@ -25401,6 +25455,7 @@ mod tests {
             ("0B05", "1A68", "", "asus-rog-mouse"),
             ("054C", "0FA8", "", "sony-inzone-h9-ii"),
             ("3837", "3033", "", "mchose-qhw-keyboard"),
+            ("3837", "1015", "", "mchose-qhw-0900-keyboard"),
             ("3837", "201B", "", "mchose-kb"),
         ] {
             assert_eq!(
@@ -25409,6 +25464,30 @@ mod tests {
                 "{vid}:{pid}"
             );
         }
+    }
+
+    #[test]
+    fn mchose_0x0900_keyboard_profile_uses_ff80_without_aa55_handshake() {
+        let (table, errors) = load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["mchose-qhw-0900-keyboard"];
+        assert_eq!(profile.match_rule.usage_page, 0xFF80);
+        assert_eq!(profile.match_rule.usage, Some(0x0001));
+        assert_eq!(profile.match_rule.interface, Some(2));
+        assert_eq!(
+            profile.request.payload,
+            vec![0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x09]
+        );
+        assert_eq!(profile.request.out_len, Some(64));
+        assert_eq!(profile.request.in_len, Some(64));
+        assert!(profile.request.steps.is_none(), "不得发送 AA55 握手，避免 1015 重枚举成 1017");
+        assert!(
+            !table["mchose-a7-v3"]
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "3837" && known.pid == "1015"),
+            "3837:1015 已从 mchose-a7-v3 拆出"
+        );
     }
 
     #[test]
@@ -25586,7 +25665,7 @@ mod tests {
     fn community12_all_known_ids_resolve() {
         let (table, errors) = load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(table.len(), 299, "内置协议总数应为 299");
+        assert_eq!(table.len(), 300, "内置协议总数应为 300");
         // 虚拟设备全量清点：43 条新协议的每个 known_id 都必须被精确认领，不做抽样。
         let ids = [
             "fractal-scape",
@@ -25750,8 +25829,8 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(
             table.len(),
-            299,
-            "57 builtin + 17 community + 24 community2 + 7 community3 + 21 community4 + 14 community5 + 10 community6 + 14 community7 + 13 community8 + 12 community9 + 4 community10 + 25 community11 + 43 community12 + 38 community13"
+            300,
+            "57 builtin + 17 community + 24 community2 + 7 community3 + 21 community4 + 14 community5 + 10 community6 + 15 community7 + 13 community8 + 12 community9 + 4 community10 + 25 community11 + 43 community12 + 38 community13"
         );
         assert!(table.contains_key("mchose-kb-ff04"));
         assert!(table.contains_key("nzxt-lift-elite"));
@@ -26412,8 +26491,8 @@ mod tests {
         );
         assert_eq!(
             builtin_profiles().0.len(),
-            299,
-            "外置协议不影响内置协议（299 = 98 原始 + 201 新增）"
+            300,
+            "外置协议不影响内置协议（300 = 98 原始 + 202 新增）"
         );
     }
 

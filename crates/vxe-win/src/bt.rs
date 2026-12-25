@@ -119,7 +119,7 @@ pub fn read_all() -> Vec<BtDevice> {
         let Some(level) = group.level else {
             continue;
         };
-        let label = pick_name(&group.instances);
+        let label = pick_name_with_preferred(&group.instances, Some(&group.node));
         let conn_says_connected = conn
             .as_ref()
             .is_none_or(|map| map.get(&addr) != Some(&false));
@@ -417,24 +417,76 @@ fn reg_name(instance: &str) -> String {
         .unwrap_or_default()
 }
 
+/// 通用串口节点的 FriendlyName 特征（大小写不敏感包含匹配）。
+///
+/// Windows 给蓝牙 SPP 节点起的名字不是设备型号，只在所有候选都只有这种名字时兜底。
+const GENERIC_SERIAL_MARKERS: [&str; 5] = [
+    "蓝牙链接上的标准串行",
+    "标准串行",
+    "standard serial over bluetooth",
+    "bluetooth serial port",
+    "蓝牙串行端口",
+];
+
+fn is_generic_serial_name(text: &str) -> bool {
+    let low = text.to_lowercase();
+    GENERIC_SERIAL_MARKERS
+        .iter()
+        .any(|marker| low.contains(marker))
+}
+
 /// 同一地址的几个节点里挑设备名。
 ///
 /// FriendlyName 常常是 `@dll,#1;%1 Hands-Free AG%0;(Bluetooth Headset)` 这种间接串，
 /// 我们解不了资源；但尾巴上括号里那份就是 Windows 显示的型号，直接取它。
+///
+/// 通用串口节点名放最后兜底：只要还有非串口的可读名或括号提示，就不选它。
 fn pick_name(instances: &[String]) -> String {
-    for instance in instances {
-        let text = reg_name(instance);
-        if !text.is_empty() && !text.starts_with('@') {
-            return clean_name(&text);
-        }
+    pick_name_with_preferred(instances, None)
+}
+
+/// 与 [`pick_name`] 相同，但优先把 `preferred`（真正上报电量的节点）排在最前面。
+fn pick_name_with_preferred(instances: &[String], preferred: Option<&str>) -> String {
+    let mut ordered: Vec<&String> = Vec::with_capacity(instances.len());
+    if let Some(node) = preferred
+        && let Some(found) = instances.iter().find(|instance| instance.as_str() == node)
+    {
+        ordered.push(found);
     }
-    for instance in instances {
-        let text = reg_name(instance);
-        if let Some(hint) = trailing_hint(&text) {
+    ordered.extend(
+        instances
+            .iter()
+            .filter(|instance| Some(instance.as_str()) != preferred),
+    );
+    let candidates: Vec<String> = ordered.into_iter().map(|instance| reg_name(instance)).collect();
+    pick_name_from_candidates(&candidates)
+}
+
+/// 从已读取的 FriendlyName 候选里挑名字（纯函数，便于单测）。
+fn pick_name_from_candidates(candidates: &[String]) -> String {
+    // 第一轮：非 '@' 的可读名，跳过通用串口名。
+    for text in candidates {
+        if text.is_empty() || text.starts_with('@') || is_generic_serial_name(text) {
+            continue;
+        }
+        return clean_name(text);
+    }
+    // 第二轮：'@' 资源串尾巴括号里的提示（跳过通用串口提示）。
+    for text in candidates {
+        if !text.starts_with('@') {
+            continue;
+        }
+        if let Some(hint) = trailing_hint(text) {
             let hint = hint.trim();
-            if !hint.is_empty() {
+            if !hint.is_empty() && !is_generic_serial_name(hint) {
                 return clean_name(hint);
             }
+        }
+    }
+    // 兜底：全部候选都只是通用串口名时，原样返回第一个非空串口名。
+    for text in candidates {
+        if !text.is_empty() && is_generic_serial_name(text) {
+            return text.clone();
         }
     }
     String::new()
@@ -611,6 +663,51 @@ mod tests {
         );
         assert_eq!(trailing_hint("Smart Watch"), None);
         assert_eq!(trailing_hint("Foo (Bar) tail"), None);
+    }
+
+    #[test]
+    fn pick_name_prefers_audio_node_over_generic_serial() {
+        let candidates = vec![
+            "蓝牙链接上的标准串行 (COM18)".to_string(),
+            "VXE V3 NK Stereo".to_string(),
+        ];
+        assert_eq!(pick_name_from_candidates(&candidates), "VXE V3 NK");
+    }
+
+    #[test]
+    fn pick_name_prefers_trailing_hint_over_generic_serial() {
+        let candidates = vec![
+            "Standard Serial over Bluetooth link (COM18)".to_string(),
+            "@dll,#1;%1 Hands-Free AG%0;(Bluetooth Headset)".to_string(),
+        ];
+        assert_eq!(pick_name_from_candidates(&candidates), "Bluetooth Headset");
+    }
+
+    #[test]
+    fn pick_name_falls_back_to_first_non_empty_serial_name() {
+        let candidates = vec![
+            "".to_string(),
+            "蓝牙链接上的标准串行 (COM18)".to_string(),
+            "Bluetooth Serial Port (COM19)".to_string(),
+        ];
+        assert_eq!(
+            pick_name_from_candidates(&candidates),
+            "蓝牙链接上的标准串行 (COM18)"
+        );
+        let only_english = vec!["Standard Serial over Bluetooth link (COM18)".to_string()];
+        assert_eq!(
+            pick_name_from_candidates(&only_english),
+            "Standard Serial over Bluetooth link (COM18)"
+        );
+    }
+
+    #[test]
+    fn pick_name_prefers_plain_readable_name_before_serial_name() {
+        let candidates = vec![
+            "蓝牙链接上的标准串行 (COM18)".to_string(),
+            "Smart Watch".to_string(),
+        ];
+        assert_eq!(pick_name_from_candidates(&candidates), "Smart Watch");
     }
 
     #[test]

@@ -1075,6 +1075,7 @@ fn profile_needs_product_strings(profile: &Profile) -> bool {
 /// 协议私有接口门控：按报告长度、usage 和产品串排除同 VID:PID 下的错误集合。
 fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
     match profile.id.as_str() {
+        "mchose-qhw-0900-keyboard" => interface.in_len == 64 && interface.out_len == 64,
         "mchose-v9-headset" => {
             if interface.in_len != 64 || interface.out_len != 64 {
                 return false;
@@ -2182,6 +2183,19 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
             value @ 0..=100 => (Some(i64::from(value)), false),
             value => {
                 diag::parse_reject(&profile.id, &format!("电量越界（{value}，允许 0..=100）"));
+                (None, false)
+            }
+        };
+    }
+
+    if profile.id == "mchose-qhw-0900-keyboard" {
+        return match parse_mchose_0x0900(raw) {
+            Some((_, charge, level)) => (Some(i64::from(level)), charge == 1),
+            None => {
+                diag::parse_reject(
+                    &profile.id,
+                    "0x0900 回包无效（校验/长度/VID/电量不符或设备休眠）",
+                );
                 (None, false)
             }
         };
@@ -3528,6 +3542,21 @@ fn parse_nuphy_battery(raw: &[u8], offset: u16) -> Option<(u8, bool)> {
     Some((level, value & 0x80 != 0))
 }
 
+const NUPHY_REFUSED_REASON: &str =
+    "接收器拒绝读取（回包 AA 04/05 FF，无数据）：NuPhy Air V3 在 U1 接收器 19F5:2620 上不提供电量";
+
+fn nuphy_refused(raw: &[u8], request: &[u8], cmd: u8, pid: &str) -> bool {
+    if !pid.eq_ignore_ascii_case("2620") || request.len() < 9 {
+        return false;
+    }
+    let raw = strip_report_zero(raw);
+    raw.len() == 64
+        && raw[0] == 0xAA
+        && raw[1] == cmd
+        && raw[2] == 0xFF
+        && raw[3..8] == request[4..9]
+}
+
 fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     if dev.pid.eq_ignore_ascii_case("8F01") {
         return read_nuphy_dongle(dev, profile);
@@ -3556,6 +3585,10 @@ fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             let Some(raw) = handle_read(&handle, in_len, left) else {
                 break;
             };
+            if nuphy_refused(&raw, &mode_request, 0x04, &dev.pid) {
+                diag::parse_reject("nuphy-io", NUPHY_REFUSED_REASON);
+                break;
+            }
             if let Some(mode) = parse_nuphy_mode(&raw) {
                 offset = u16::from(mode) * 64 + 32;
                 break;
@@ -3584,6 +3617,11 @@ fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
                 let Some(raw) = handle_read(&handle, in_len, left) else {
                     break;
                 };
+                if nuphy_refused(&raw, &func_request, 0x05, &dev.pid) {
+                    diag::parse_reject("nuphy-io", NUPHY_REFUSED_REASON);
+                    answered = true;
+                    break;
+                }
                 if let Some((level, charging)) = parse_nuphy_battery(&raw, try_offset) {
                     return Some(ok_reading(level, charging));
                 }
@@ -9646,6 +9684,141 @@ pub fn read_model_code_for(vid: &str, pid: &str, instance: &str) -> Option<u16> 
     None
 }
 
+fn compx_checksum(payload: &[u8]) -> u8 {
+    let sum: u16 = payload.iter().map(|&byte| u16::from(byte)).sum();
+    (0x55u16.wrapping_sub(sum) & 0xFF) as u8
+}
+
+/// 解析 CompX 17 字节 0x10 身份回包（`08 10 ... cid mid ... checksum`）。
+///
+/// 回包可能带一位 report ID 0 前缀；`r[5] < 2` 是休眠/回显短帧，不采信。
+pub fn parse_compx_identity(raw: &[u8]) -> Option<u16> {
+    let raw = if raw.len() >= 18 && raw[0] == 0 {
+        &raw[1..]
+    } else {
+        raw
+    };
+    if raw.len() < 17 || !matches!(raw[0], 0x08 | 0x09) || raw[1] != 0x10 || raw[2] != 0 {
+        return None;
+    }
+    let checksum = compx_checksum(&raw[..16]);
+    let checksum_ok = raw[16] == checksum || (raw[0] == 0x09 && raw[16] == checksum.wrapping_add(1));
+    if !checksum_ok || raw[5] < 2 {
+        return None;
+    }
+    Some((u16::from(raw[6]) << 8) | u16::from(raw[7]))
+}
+
+/// 从 CompX 17/17 `FF02:0002` 接口读取配对鼠标 CID/MID（`0x10` 只读查询）。
+///
+/// 按接收器实例过滤，两个同 VID/PID 接收器不会串身份；失败返回 `None`，由调用方保留自选。
+pub fn read_compx_identity_for(vid: &str, pid: &str, instance: &str) -> Option<u16> {
+    let mut payload = [0u8; 17];
+    payload[0] = 0x08;
+    payload[1] = 0x10;
+    payload[16] = compx_checksum(&payload[..16]);
+    for interface in list_interfaces(0, true, false) {
+        let device = &interface.dev;
+        if device.vid != vid || device.pid != pid {
+            continue;
+        }
+        if !instance.is_empty() && device.instance != instance {
+            continue;
+        }
+        if device.usage_page != 0xFF02 || device.usage != 0x0002 {
+            continue;
+        }
+        if interface.in_len != 17 || interface.out_len != 17 {
+            continue;
+        }
+        for _ in 0..2 {
+            if let Some(raw) = query(&interface.dev.path, &payload, 17, 17, 350)
+                && let Some(identity) = parse_compx_identity(&raw)
+            {
+                return Some(identity);
+            }
+        }
+    }
+    None
+}
+
+/// 解析 MCHOSE 0x4D/0x0900 设备信息回包（FF80:0001 键盘路径）：
+/// 返回 (配对本体 PID, 充电标志, 电量)。校验帧头、可变长度 XOR 校验与 VID 0x3837。
+fn parse_mchose_0x0900(raw: &[u8]) -> Option<(u16, u8, u8)> {
+    let raw = raw.strip_prefix(&[0]).unwrap_or(raw);
+    if raw.len() < 9
+        || raw[0] != 0x4D
+        || raw[1] != 0x01
+        || raw[2] != 0x01
+        || raw[4] != 0x00
+        || raw[5] != 0x09
+    {
+        return None;
+    }
+    let len = usize::from(raw[3]);
+    if len < 13 {
+        return None;
+    }
+    let end = 8usize.checked_add(len)?;
+    let checksum = *raw.get(end)?;
+    let xor = raw[2..end].iter().fold(0u8, |acc, &byte| acc ^ byte);
+    if checksum != xor {
+        return None;
+    }
+    let mut tail = &raw[end + 1..];
+    while tail.last() == Some(&0) {
+        tail = &tail[..tail.len() - 1];
+    }
+    if !tail.is_empty() && tail != [0, 0, checksum].as_slice() {
+        return None;
+    }
+    let payload = &raw[8..end];
+    if payload[0] != 0x37 || payload[1] != 0x38 {
+        return None;
+    }
+    let charge = payload[11];
+    let level = payload[12];
+    if charge > 1 || !(1..=100).contains(&level) {
+        return None;
+    }
+    Some((u16::from_le_bytes([payload[2], payload[3]]), charge, level))
+}
+
+/// 读取 MCHOSE 0x4D/0x0900 回包里的配对本体 PID（0x2023/2024=K87 V3、0x2025/2026=G98 V3）。
+pub fn parse_mchose_paired_pid(raw: &[u8]) -> Option<u16> {
+    parse_mchose_0x0900(raw).map(|(paired, _, _)| paired)
+}
+
+/// 在 3837:1015 的 FF80:0001 64/64 集合上只读发送 0x0900 查询，取配对本体 PID。
+/// 只发 0x0900 单帧，不发 AA55 握手（上游记录会让 1015 重枚举成 1017）。
+pub fn read_mchose_paired_pid_for(vid: &str, pid: &str, instance: &str) -> Option<u16> {
+    let mut payload = [0u8; 64];
+    payload[..9].copy_from_slice(&[0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x09]);
+    for interface in list_interfaces(0, true, false) {
+        let device = &interface.dev;
+        if device.vid != vid || device.pid != pid {
+            continue;
+        }
+        if !instance.is_empty() && device.instance != instance {
+            continue;
+        }
+        if device.usage_page != 0xFF80 || device.usage != 0x0001 {
+            continue;
+        }
+        if interface.in_len != 64 || interface.out_len != 64 {
+            continue;
+        }
+        for _ in 0..2 {
+            if let Some(raw) = query(&interface.dev.path, &payload, 64, 64, 350)
+                && let Some(paired) = parse_mchose_paired_pid(&raw)
+            {
+                return Some(paired);
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Debug logging (`[read] ...` lines)
 // ---------------------------------------------------------------------------
@@ -9729,9 +9902,10 @@ mod tests {
         g435_pa, g435_parse_mv, g435_percent, g735_battery, g735_reply, g735_request,
         gamesir_query, hero_ack_frame, hero_battery_from_packet, hero_command, hero_identity_ok,
         hero_parse_fragment, hero_response_matches, hero_wire_packet, keychron_parse_keyboard,
-        keychron_parse_slots, nuphy_func_request, nuphy_mode_request, parse_areson_reply,
-        parse_bloody_report, parse_compx_model, parse_feature17_reply, parse_frames, parse_ids,
-        parse_mchose_v9, parse_mi_col, parse_nuphy_battery, parse_nuphy_mode, parse_report,
+        keychron_parse_slots, nuphy_func_request, nuphy_mode_request, nuphy_refused, parse_areson_reply,
+        parse_bloody_report, parse_compx_identity, parse_compx_model, parse_feature17_reply,
+        parse_frames, parse_ids, parse_mchose_paired_pid, parse_mchose_v9, parse_mi_col,
+        parse_nuphy_battery, parse_nuphy_mode, parse_report,
         parse_scyrox_v12m, parse_xiberia_k03s, pmo_rdr_frame, pmo_rdr_known_model, pmo_rdr_valid,
         profile_needs_product_strings, profile_interface_ok, rog_strix_go_hold,
         rog_strix_go_request, rog_strix_go_step,
@@ -10185,6 +10359,84 @@ mod tests {
         with_id.extend_from_slice(&ack);
         assert_eq!(parse_compx_model(&with_id), Some(0x0212));
         assert_eq!(parse_compx_model(&[0x0A, 0x02, 0x64]), None);
+    }
+
+    #[test]
+    fn compx_identity_reads_valid_0x10_reply_and_rejects_echo_or_bad_frames() {
+        // 2026-12-25 本机 373B:10C9 回包：CID 2 / MID 0x48 (72)。
+        let live = [
+            0x08, 0x10, 0x00, 0x00, 0x00, 0x02, 0x02, 0x48, 0, 0, 0, 0, 0, 0, 0, 0, 0xF1,
+        ];
+        assert_eq!(parse_compx_identity(&live), Some(0x0248));
+        // Xueluoa1 真机日志：VXE R1 星闪版 CID 2 / MID 0x43 (67)。
+        let r1 = [
+            0x08, 0x10, 0x00, 0x00, 0x00, 0x02, 0x02, 0x43, 0, 0, 0, 0, 0, 0, 0, 0, 0xF6,
+        ];
+        assert_eq!(parse_compx_identity(&r1), Some(0x0243));
+        let mut with_id = vec![0u8];
+        with_id.extend_from_slice(&r1);
+        assert_eq!(parse_compx_identity(&with_id), Some(0x0243));
+        let echo = [
+            0x08, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x3D,
+        ];
+        assert_eq!(parse_compx_identity(&echo), None);
+        let mut bad = r1;
+        bad[16] ^= 1;
+        assert_eq!(parse_compx_identity(&bad), None);
+        let mut other = r1;
+        other[1] = 0x04;
+        other[16] = 0x49;
+        assert_eq!(parse_compx_identity(&other), None);
+        assert_eq!(parse_compx_identity(&r1[..16]), None);
+    }
+
+    #[test]
+    fn mchose_0x0900_keyboard_parses_k87_and_g98_replies_with_checksum() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["mchose-qhw-0900-keyboard"];
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        // HaloBattery #618 真机原帧：K87 V3 接收器 3837:1015，配对 PID 0x2023，85%，放电。
+        let k87 = hex("4d0101140009000037382320030200000010020055000ce400d56a6c6d");
+        assert_eq!(parse_mchose_paired_pid(&k87), Some(0x2023));
+        assert_eq!(parse_report(profile, &k87, false), (Some(85), false));
+
+        // 同布局 G98 V3（配对 PID 0x2025）：模拟 92% 充电。
+        let mut g98 = k87.clone();
+        g98[10..12].copy_from_slice(&[0x25, 0x20]);
+        g98[19] = 1;
+        g98[20] = 92;
+        g98[28] = g98[2..28].iter().fold(0u8, |acc, &byte| acc ^ byte);
+        assert_eq!(parse_mchose_paired_pid(&g98), Some(0x2025));
+        assert_eq!(parse_report(profile, &g98, false), (Some(92), true));
+
+        // Windows 64 字节零填充与上游 K87 trailer 变体都接受。
+        let mut padded = k87.clone();
+        padded.resize(64, 0);
+        assert_eq!(parse_report(profile, &padded, false), (Some(85), false));
+        let mut trailer = k87.clone();
+        trailer.extend_from_slice(&[0, 0, k87[28]]);
+        trailer.resize(64, 0);
+        assert_eq!(parse_report(profile, &trailer, false), (Some(85), false));
+
+        // 休眠短帧 / 坏校验 / 非零垃圾尾部 / 0 电量都拒绝。
+        let sleeping = hex("4d01010100090000ff");
+        assert_eq!(parse_mchose_paired_pid(&sleeping), None);
+        let mut zero_level = k87.clone();
+        zero_level[20] = 0;
+        zero_level[28] = zero_level[2..28].iter().fold(0u8, |acc, &byte| acc ^ byte);
+        assert_eq!(parse_report(profile, &zero_level, false), (None, false));
+        let mut bad = k87.clone();
+        bad[28] ^= 1;
+        assert_eq!(parse_report(profile, &bad, false), (None, false));
+        let mut garbage = k87.clone();
+        garbage.extend_from_slice(&[1, 2, 3]);
+        assert_eq!(parse_report(profile, &garbage, false), (None, false));
     }
 
     #[test]
@@ -11039,6 +11291,24 @@ mod tests {
         // 带前导 0 报告 ID 的 65 字节缓冲。
         let mut prefixed = vec![0u8]; prefixed.extend_from_slice(&patched);
         assert_eq!(parse_nuphy_battery(&prefixed, 0x20), Some((65, true)));
+    }
+
+    #[test]
+    fn nuphy_u1_dongle_refusal_frames_are_recognized() {
+        let mode_request = nuphy_mode_request();
+        let func_request = nuphy_func_request(0x20);
+        // 2026-12-25 Air65 V3 全量日志：AA <cmd> FF + 回显请求字节 3-7，无数据。
+        let mut mode_reply = vec![0x00, 0xAA, 0x04, 0xFF, 0x10, 0x10];
+        mode_reply.resize(65, 0);
+        let mut func_reply = vec![0x00, 0xAA, 0x05, 0xFF, 0x21, 0x01, 0x20];
+        func_reply.resize(65, 0);
+        assert!(nuphy_refused(&mode_reply, &mode_request, 0x04, "2620"));
+        assert!(nuphy_refused(&func_reply, &func_request, 0x05, "2620"));
+        assert!(!nuphy_refused(&mode_reply, &mode_request, 0x04, "8F01"));
+        // 合法 key=0xFF 的 GetFunc 回包不能被当成拒绝。
+        let ok = nuphy_reply(&[0xAA, 0x05, 0, 0, 0x01, 0x20, 0, 0], 0x80 | 65, 0xFF);
+        assert_eq!(parse_nuphy_battery(&ok, 0x20), Some((65, true)));
+        assert!(!nuphy_refused(&ok, &func_request, 0x05, "2620"));
     }
 
     #[test]
@@ -12602,5 +12872,68 @@ mod tests {
             parse_report(&table["motospeed-realtek"], &moto, false),
             (Some(55), false)
         );
+    }
+
+    #[test]
+    fn mchose_g7_reply_skips_report_id_prefix_and_reads_markers_level_charging() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["mchose-g7"];
+        assert_eq!(profile.request.out_len, Some(65));
+        assert_eq!(profile.request.in_len, Some(65));
+        assert!(profile.request.read_matching);
+        // 2026-12-25 用户日志 65B 回包：00(report ID) AA 30 A5 0B 0A 01 01 01 2E 00 ...
+        let mut report = [0u8; 65];
+        report[..11].copy_from_slice(&[
+            0x00, 0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 0x2E, 0x00,
+        ]);
+        assert_eq!(parse_report(profile, &report, false), (Some(46), false));
+        report[10] = 1;
+        assert_eq!(parse_report(profile, &report, false), (Some(46), true));
+        report[1] = 0;
+        assert_eq!(parse_report(profile, &report, false), (None, false));
+    }
+
+    #[test]
+    fn lamzu_aurora_reports_parse_with_report_id_prefix() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // 65B 原始回包：00(report ID) A1 00 02 02 00 83 充电 电量。
+        let mut report = [0u8; 65];
+        report[..9].copy_from_slice(&[
+            0x00, 0xA1, 0x00, 0x02, 0x02, 0x00, 0x83, 0x01, 0x5A,
+        ]);
+        for id in ["lamzu-maya-x", "lamzu-inca"] {
+            let profile = &table[id];
+            assert_eq!(profile.match_rule.usage_page, 0xFFFF, "{id}");
+            assert_eq!(profile.match_rule.usage, Some(0x0000), "{id}");
+            assert_eq!(profile.match_rule.interface, Some(2), "{id}");
+            assert_eq!(
+                parse_report(profile, &report, false),
+                (Some(90), true),
+                "{id}"
+            );
+            report[7] = 0;
+            assert_eq!(
+                parse_report(profile, &report, false),
+                (Some(90), false),
+                "{id}"
+            );
+            report[7] = 1;
+            report[1] = 0xA4;
+            assert_eq!(
+                parse_report(profile, &report, false),
+                (None, false),
+                "{id} 休眠状态不得发布电量"
+            );
+            report[1] = 0xA1;
+            report[6] = 0x00;
+            assert_eq!(
+                parse_report(profile, &report, false),
+                (None, false),
+                "{id} 缺 0x83 应答不得发布电量"
+            );
+            report[6] = 0x83;
+        }
     }
 }

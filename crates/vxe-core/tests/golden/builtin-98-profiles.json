@@ -6399,7 +6399,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "myfinder/artnway：FFFF Feature 65B，00 00 00 02 02 00 83；偏移两处来源差 1，当前取 level[8]/charging[7]。",
+  "notes": "myfinder/artnway/fan4Metal：FFFF:0000 iface2 Feature 65B（含 report ID 0），请求 00 00 00 02 02 00 83；回包 [1]=0xA1、[4]=0x02、[6]=0x83、[7] 充电、[8] 电量（raw[0] 为 report ID 0）。",
   "known_ids": [
     {
       "vid": "373E",
@@ -6439,16 +6439,6 @@
     {
       "vid": "37B0",
       "pid": "001F",
-      "wired_pid": ""
-    },
-    {
-      "vid": "37B0",
-      "pid": "0009",
-      "wired_pid": ""
-    },
-    {
-      "vid": "37B0",
-      "pid": "0010",
       "wired_pid": ""
     },
     {
@@ -6504,11 +6494,6 @@
     {
       "vid": "37B0",
       "pid": "001E",
-      "wired_pid": ""
-    },
-    {
-      "vid": "37B0",
-      "pid": "000F",
       "wired_pid": ""
     },
     {
@@ -6676,7 +6661,7 @@
   "response": {
     "markers": [
       [
-        2,
+        4,
         2
       ],
       [
@@ -6689,7 +6674,7 @@
     "transform": "none",
     "any_markers": [],
     "status": {
-      "offset": 0,
+      "offset": 1,
       "ok_values": [
         161
       ]
@@ -7106,11 +7091,6 @@
       "wired_pid": ""
     },
     {
-      "vid": "3837",
-      "pid": "1015",
-      "wired_pid": ""
-    },
-    {
       "vid": "0BDA",
       "pid": "4762",
       "wired_pid": ""
@@ -7202,7 +7182,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 myfinder-device-battery（@kek353 实机 46%）：A8A5:2255 / FF01:0010；65 字节 00 55 30 A5 0B 2E 01 01 01 + 零；回包 AA 30 开头，电量[8]、[9] 非零=充电。精确 PID 优先于 TAIDU 的 A8A5 通配，避免把 G7 认成钛度。",
+  "notes": "来源 myfinder-device-battery（@kek353 实机 46%）：A8A5:2255 / FF01:0010；65 字节 00 55 30 A5 0B 2E 01 01 01 + 零；回包 AA 30 开头，电量[8]、[9] 非零=充电。实包来源：用户日志 2026-12-25 迈从 G7 65B 回包 00 AA 30 A5 0B 0A 01 01 01 2E 00 ...（report ID 前缀 0x00 导致标记/电量/充电位在偏移 1/2/9/10），VXE 侧实机日志验证。精确 PID 优先于 TAIDU 的 A8A5 通配，避免把 G7 认成钛度。",
   "known_ids": [
     {
       "vid": "A8A5",
@@ -7254,28 +7234,37 @@
       1,
       1
     ],
-    "out_len": null,
-    "in_len": null,
+    "out_len": 65,
+    "in_len": 65,
     "report_id": null,
-    "read_matching": false,
+    "read_matching": true,
     "write_mode": "write_file",
     "transform": "none",
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        1,
+        170
+      ],
+      [
+        2,
+        48
+      ]
+    ],
     "exact_length": null,
-    "min_length": 10,
+    "min_length": 11,
     "transform": "none",
     "any_markers": [],
     "status": {
-      "offset": 0,
+      "offset": null,
       "ok_values": [
-        170
+        0
       ]
     },
     "level": {
-      "offset": 8,
+      "offset": 9,
       "encoding": "u8",
       "min": 0,
       "max": 100,
@@ -7285,7 +7274,7 @@
       "anchor": null
     },
     "charging": {
-      "offset": 9,
+      "offset": 10,
       "nonzero": true,
       "when_charging": null,
       "mask": null,

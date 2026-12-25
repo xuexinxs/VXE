@@ -315,14 +315,16 @@ pub struct DetectResult {
     pub text: String,
 }
 
-/// 公版接收器型号码缓存：成功 5 分钟、失败 10 秒，避免每次扫描都等 ACK。
-/// 键包含接收器实例，两个同 VID/PID 接收器不会串型号。
+/// 公版接收器/身份码缓存：成功 5 分钟、失败 10 秒，避免每次扫描都等应答。
+/// 键包含接收器实例，两个同 VID/PID 接收器不会串型号；主动扫描会清空全部条目。
 type ModelCodeCache = Mutex<HashMap<(String, String, String), (Option<u16>, Instant)>>;
 
 static MODEL_CODE_CACHE: LazyLock<ModelCodeCache> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn model_code_for(vid: &str, pid: &str, instance: &str) -> Option<u16> {
-    let key = (vid.to_uppercase(), pid.to_uppercase(), instance.to_string());
+    let vid_key = vid.trim().to_ascii_uppercase();
+    let pid_key = pid.trim().to_ascii_uppercase();
+    let key = (vid_key.clone(), pid_key.clone(), instance.to_string());
     if let Ok(mut cache) = MODEL_CODE_CACHE.lock() {
         // Drop expired entries on every lookup so the cache stays bounded.
         cache.retain(|_, (code, at)| {
@@ -337,11 +339,35 @@ fn model_code_for(vid: &str, pid: &str, instance: &str) -> Option<u16> {
             return *code;
         }
     }
-    let code = hid::read_model_code_for(vid, pid, instance);
+    let code = read_model_identity_for(&vid_key, &pid_key, instance);
     if let Ok(mut cache) = MODEL_CODE_CACHE.lock() {
         cache.insert(key, (code, Instant::now()));
     }
     code
+}
+
+/// 按设备类型选择身份码读取方式（不经过缓存，供扫描与诊断重试复用）。
+pub fn read_model_identity_for(vid: &str, pid: &str, instance: &str) -> Option<u16> {
+    match (
+        vid.trim().to_ascii_uppercase().as_str(),
+        pid.trim().to_ascii_uppercase().as_str(),
+    ) {
+        // VXE R1 / V3 NK 的接收器：CompX 0x10 ReadCIDMID。
+        ("373B", "10C9") => hid::read_compx_identity_for(vid, pid, instance),
+        // 迈从 G98 V3 / K87 V3 键盘：0x4D/0x0900 回包内的配对本体 PID。
+        ("3837", "1015") => hid::read_mchose_paired_pid_for(vid, pid, instance),
+        _ => hid::read_model_code_for(vid, pid, instance),
+    }
+}
+
+/// 候选型号靠协议身份码/型号码区分但尚未解析出唯一型号：不能套用默认第一个候选。
+fn unresolved_identity_pick(pick: &models::ModelPick<'_>) -> bool {
+    pick.selected.is_none()
+        && pick.candidates.len() > 1
+        && pick
+            .candidates
+            .iter()
+            .any(|model| model.model_code.is_some() || !model.identity_codes.is_empty())
 }
 
 /// 扫描阶段日志：写在 exe 同级 `scan.log`，与便携目录保持一致。
@@ -415,11 +441,11 @@ fn timed<T: Default + Send + 'static>(
     }
 }
 
-/// 用户主动扫描时清掉“没读到型号”的负缓存：设备刚唤醒时，上一次扫描的
-/// 失败结果不应继续挡住这次重试。
-fn clear_negative_model_codes() {
+/// 用户主动扫描时清空身份码/型号码缓存：重新配对或设备刚唤醒时，
+/// 上一次的结果（含成功）不应继续挡住这次重新读取。
+fn clear_model_codes() {
     if let Ok(mut cache) = MODEL_CODE_CACHE.lock() {
-        cache.retain(|_, (code, _)| code.is_some());
+        cache.clear();
     }
 }
 
@@ -431,7 +457,7 @@ pub struct ScanBatch {
 
 /// 每轮重新读取外置协议；不把目录或覆盖结果放进跨轮缓存。
 pub fn scan_batch(dirs: &[PathBuf], known: &[DeviceSpec]) -> ScanBatch {
-    clear_negative_model_codes();
+    clear_model_codes();
     let scan_start = Instant::now();
     let (table, model_table) = load_scan_tables(dirs);
     let devices = scan_with_tables(&table, &model_table, known, scan_start);
@@ -681,7 +707,7 @@ fn scan_with_tables(
             ));
         }
         let profile = pick.profile;
-        let model_pick = models::pick(
+        let mut model_pick = models::pick(
             &device.vid,
             &device.pid,
             "",
@@ -689,8 +715,22 @@ fn scan_with_tables(
             &device.product,
             model_table,
         );
+        if pick.model_code.is_none()
+            && unresolved_identity_pick(&model_pick)
+            && let Some(code) = model_code_for(&device.vid, &device.pid, &device.instance)
+        {
+            model_pick = models::pick(
+                &device.vid,
+                &device.pid,
+                "",
+                Some(code),
+                &device.product,
+                model_table,
+            );
+        }
         let auto_model = model_pick.selected;
-        let shared_conflict = protocol_conflict(&model_pick.candidates, table);
+        let shared_conflict = protocol_conflict(&model_pick.candidates, table)
+            || unresolved_identity_pick(&model_pick);
         let auto_model_id = auto_model.map(|model| model.id.clone()).unwrap_or_default();
         // 已配置设备：按实例优先复用；实例路径变化时回退 VID:PID + 型号/协议。
         let known_spec = if device.is_bluetooth {
@@ -1716,9 +1756,9 @@ fn target_snapshot_from(
         .first()
         .and_then(|info| pick_profile(&info.dev, table));
     let exact = profiles::exact_matches(&vid, &pid, &wired_pid, table);
-    let model_code_attempted = exact.len() > 1
+    let mut model_code_attempted = exact.len() > 1
         && (exact.iter().any(|profile| profile.model_code.is_some()) || cross_vendor(&exact));
-    let model_code = pick.as_ref().and_then(|pick| pick.model_code);
+    let mut model_code = pick.as_ref().and_then(|pick| pick.model_code);
     let pick_profile_ref = pick.as_ref().map(|pick| pick.profile);
     if let Some(profile) = pick_profile_ref {
         snapshot.matched_profile_id = Some(profile.id.clone());
@@ -1730,15 +1770,13 @@ fn target_snapshot_from(
             ));
         }
     }
-    snapshot.model_code = model_code;
-    snapshot.model_code_attempted = model_code_attempted;
 
     let product_for_pick = targets
         .iter()
         .map(|info| info.dev.product.as_str())
         .find(|text| !text.trim().is_empty() && !is_garbled(text.trim()))
         .unwrap_or("");
-    let model_pick = models::pick(
+    let mut model_pick = models::pick(
         &vid,
         &pid,
         &wired_pid,
@@ -1746,12 +1784,29 @@ fn target_snapshot_from(
         product_for_pick,
         model_table,
     );
+    if model_code.is_none() && unresolved_identity_pick(&model_pick) {
+        model_code_attempted = true;
+        if let Some(code) = model_code_for(&vid, &pid, &resolved_instance) {
+            model_code = Some(code);
+            model_pick = models::pick(
+                &vid,
+                &pid,
+                &wired_pid,
+                Some(code),
+                product_for_pick,
+                model_table,
+            );
+        }
+    }
+    snapshot.model_code = model_code;
+    snapshot.model_code_attempted = model_code_attempted;
     snapshot.candidates = model_pick
         .candidates
         .iter()
         .map(|model| models::choice(model))
         .collect();
-    snapshot.shared_conflict = protocol_conflict(&model_pick.candidates, table);
+    snapshot.shared_conflict = protocol_conflict(&model_pick.candidates, table)
+        || unresolved_identity_pick(&model_pick);
     let configured_model = if snapshot.configured_model.is_empty() {
         None
     } else {
@@ -1766,22 +1821,22 @@ fn target_snapshot_from(
             .candidates
             .iter()
             .copied()
-            .find(|model| model.model_code == Some(code))
+            .find(|model| model.matches_identity(code))
         {
             if let Some(configured) = configured_model
                 && !configured.id.eq_ignore_ascii_case(&expected.id)
             {
                 snapshot.mismatch_note = Some(format!(
-                    "显示型号与实际不符：会话型号码 0x{code:04X} 对应「{}」，当前配置型号为「{}」",
+                    "显示型号与实际不符：型号码/身份码 0x{code:04X} 对应「{}」，当前配置型号为「{}」",
                     expected.label, configured.label
                 ));
             }
         } else if let Some(configured) = configured_model
-            && let Some(configured_code) = configured.model_code
-            && configured_code != code
+            && (configured.model_code.is_some() || !configured.identity_codes.is_empty())
+            && !configured.matches_identity(code)
         {
             snapshot.mismatch_note = Some(format!(
-                "显示型号与实际不符：会话型号码 0x{code:04X}，当前配置型号「{}」记录型号码为 0x{configured_code:04X}",
+                "显示型号与实际不符：型号码/身份码 0x{code:04X}，当前配置型号「{}」未登记该码",
                 configured.label
             ));
         }
@@ -2324,6 +2379,44 @@ mod tests {
     }
 
     #[test]
+    fn identity_pick_stays_manual_until_the_reported_code_matches() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let model_table = models::load(&table);
+
+        // 373B:10C9：实测 2/72 归 VXE V3 NK，只选中 vxe-v3-nk-mouse，不冒选 R1；未知/ATK U2 身份保持手选。
+        let v3 = models::pick("373B", "10C9", "", Some(0x0248), "NK mouse NANO dongle", &model_table);
+        assert_eq!(v3.selected.map(|model| model.id.as_str()), Some("vxe-v3-nk-mouse"));
+        assert!(!unresolved_identity_pick(&v3));
+        for code in [None, Some(0x024E), Some(0x024F)] {
+            let pick = models::pick("373B", "10C9", "", code, "NK mouse NANO dongle", &model_table);
+            assert_eq!(pick.selected.map(|model| model.id.as_str()), None, "{code:?}");
+            assert!(unresolved_identity_pick(&pick), "{code:?}");
+        }
+        // R1 已知身份 2/57、2/67、2/11、2/12、2/127 → 直接选中 vxe-r1。
+        for code in [0x0239u16, 0x0243, 0x020B, 0x020C, 0x027F] {
+            let pick = models::pick("373B", "10C9", "", Some(code), "NK mouse NANO dongle", &model_table);
+            assert_eq!(pick.selected.map(|model| model.id.as_str()), Some("vxe-r1"), "{code:?}");
+            assert!(!unresolved_identity_pick(&pick), "{code:?}");
+        }
+
+        // 3837:1015：读到配对 PID 才自动选 G98 V3 / K87 V3；读不到必须手选。
+        let unknown = models::pick("3837", "1015", "", None, "", &model_table);
+        assert_eq!(unknown.selected.map(|model| model.id.as_str()), None);
+        assert!(unresolved_identity_pick(&unknown));
+        for (code, expected) in [
+            (0x2023u16, "mchose-k87-v3"),
+            (0x2024, "mchose-k87-v3"),
+            (0x2025, "mchose-g98-v3"),
+            (0x2026, "mchose-g98-v3"),
+        ] {
+            let pick = models::pick("3837", "1015", "", Some(code), "", &model_table);
+            assert_eq!(pick.selected.map(|model| model.id.as_str()), Some(expected), "{code:?}");
+            assert!(!unresolved_identity_pick(&pick), "{code:?}");
+        }
+    }
+
+    #[test]
     fn model_label_drops_the_parenthesised_link_hint() {
         assert_eq!(model_label("VXE V3 NK (2.4G)"), "VXE V3 NK");
         assert_eq!(model_label("ATK A9 Air（蓝牙）"), "ATK A9 Air");
@@ -2646,6 +2739,7 @@ mod tests {
                 wired_pid: String::new(),
             }],
             model_code: None,
+            identity_codes: Vec::new(),
             products: Vec::new(),
             keywords: String::new(),
             wired_vid: "20DD".into(),
