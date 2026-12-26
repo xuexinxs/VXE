@@ -179,11 +179,12 @@ impl ChannelLevels {
 /// 合并；充电优先，其次有线，连接方式随选中的读数来源切换。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HidppReading {
-    level: u8,
+    level: Option<u8>,
     charging: bool,
     link: &'static str,
     /// 运行时真名（固件自报/具名曲线）；默认「罗技设备 N」视为无。
     name: Option<String>,
+    blocked: Option<hidpp::BlockedReason>,
 }
 
 /// 添加设备与旧配置生成的默认 HID++ 名称形态「罗技设备 N」。
@@ -208,7 +209,13 @@ impl ChannelLevels {
                 if candidate.unit != Some(unit) {
                     continue;
                 }
-                if (candidate.charging, candidate.wired) > (chosen.charging, chosen.wired) {
+                let candidate_rank = (
+                    candidate.blocked.is_none(),
+                    candidate.charging,
+                    candidate.wired,
+                );
+                let chosen_rank = (chosen.blocked.is_none(), chosen.charging, chosen.wired);
+                if candidate_rank > chosen_rank {
                     chosen = candidate;
                 }
                 if name.is_none() {
@@ -216,11 +223,21 @@ impl ChannelLevels {
                 }
             }
         }
+        if let Some(blocked) = chosen.blocked {
+            return Some(HidppReading {
+                level: None,
+                charging: false,
+                link: if chosen.wired { "有线" } else { "2.4G" },
+                name,
+                blocked: Some(blocked),
+            });
+        }
         Some(HidppReading {
             level: chosen.level,
             charging: chosen.charging,
             link: if chosen.wired { "有线" } else { "2.4G" },
             name,
+            blocked: None,
         })
     }
 }
@@ -467,11 +484,15 @@ fn read_one(
         }
     }
     if dev.profile.eq_ignore_ascii_case(hidpp::PROFILE_ID) {
-        return from_lookup(
-            channels
-                .hidpp_reading(dev)
-                .map(|reading| (reading.level, reading.charging)),
-        );
+        return match channels.hidpp_reading(dev) {
+            Some(reading) if reading.blocked.is_some() && reading.level.is_none() => ReadResult {
+                state: BatteryState::Error,
+                level: None,
+                charging: false,
+            },
+            Some(reading) => from_lookup(reading.level.map(|level| (level, reading.charging))),
+            None => from_lookup(None),
+        };
     }
     // GATT / BLE 广播 / RFCOMM 都按归一化后的 MAC 认领后台轮询缓存。
     if dev.profile.eq_ignore_ascii_case(gatt::PROFILE_ID) {
@@ -1018,8 +1039,11 @@ mod tests {
             kind: None,
             unit,
             wired,
-            level,
+            level: Some(level),
             charging,
+            blocked: None,
+            vid: "046D".to_owned(),
+            pid: "C54D".to_owned(),
         }
     }
 
@@ -1105,7 +1129,7 @@ mod tests {
         ]);
         let wireless = hidpp_spec("receiver#1", "罗技设备 1");
         let resolved = channels.hidpp_reading(&wireless).expect("merged reading");
-        assert_eq!(resolved.level, 77, "有线优先于无线");
+        assert_eq!(resolved.level, Some(77), "有线优先于无线");
         assert_eq!(resolved.link, "有线");
         let info = read_one(&wireless, &HashMap::new(), &channels, None);
         assert_eq!((info.state, info.level), (BatteryState::Ok, Some(77)));
@@ -1123,7 +1147,7 @@ mod tests {
             hidpp_runtime("wired#255", "PRO X2 SUPERSTRIKE", unit, true, 77, false),
         ]);
         let resolved = charging.hidpp_reading(&wireless).expect("merged reading");
-        assert_eq!(resolved.level, 60);
+        assert_eq!(resolved.level, Some(60));
         assert!(resolved.charging);
         assert_eq!(resolved.link, "2.4G");
 
@@ -1131,6 +1155,45 @@ mod tests {
         assert_eq!(channels.hidpp_reading(&wired).unwrap().link, "有线");
         let other = hidpp_spec("other#2", "G305");
         let other = channels.hidpp_reading(&other).unwrap();
-        assert_eq!((other.level, other.link), (40, "2.4G"));
+        assert_eq!((other.level, other.link), (Some(40), "2.4G"));
+    }
+
+    #[test]
+    fn blocked_hidpp_entry_keeps_device_present_with_error_state() {
+        let mut blocked =
+            hidpp_runtime("p#1", "罗技 Logitech GPW5 雪豹 鼠标", None, false, 0, false);
+        blocked.level = None;
+        blocked.blocked = Some(hidpp::BlockedReason::OpenFailed { win32: 32 });
+        let channels = hidpp_channels(vec![blocked]);
+        let dev = hidpp_spec("p#1", "罗技 Logitech GPW5 雪豹 鼠标");
+        let info = read_one(&dev, &HashMap::new(), &channels, None);
+        assert_eq!(info.state, BatteryState::Error);
+        assert_eq!(info.level, None);
+        let status = status_of(
+            &dev,
+            info,
+            hidpp::PROFILE_ID.to_owned(),
+            channels.hidpp_reading(&dev),
+        );
+        assert_eq!(status.state, BatteryState::Error);
+        assert_eq!(status.level, None);
+        assert_eq!(status.label, "罗技 Logitech GPW5 雪豹 鼠标");
+        let reading = channels.hidpp_reading(&dev).expect("blocked reading");
+        assert_eq!(
+            reading.blocked,
+            Some(hidpp::BlockedReason::OpenFailed { win32: 32 })
+        );
+        // 驱动退出后下一次扫描恢复读数，不被阻塞条目或冷却掩盖。
+        let recovered = hidpp_channels(vec![hidpp_runtime(
+            "p#1",
+            "PRO X2 SUPERSTRIKE",
+            None,
+            false,
+            62,
+            false,
+        )]);
+        let info = read_one(&dev, &HashMap::new(), &recovered, None);
+        assert_eq!((info.state, info.level), (BatteryState::Ok, Some(62)));
+        assert_eq!(recovered.hidpp_reading(&dev).unwrap().blocked, None);
     }
 }

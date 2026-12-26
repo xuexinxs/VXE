@@ -61,6 +61,16 @@ impl Model {
     pub fn matches_identity(&self, code: u16) -> bool {
         self.model_code == Some(code) || self.identity_codes.contains(&code)
     }
+
+    #[must_use]
+    pub fn matches_product(&self, product: &str) -> bool {
+        let product = product.trim().to_ascii_lowercase();
+        !product.is_empty()
+            && self.products.iter().any(|pattern| {
+                let pattern = pattern.trim();
+                !pattern.is_empty() && product.contains(&pattern.to_ascii_lowercase())
+            })
+    }
 }
 
 /// 添加窗下拉用的轻量选项。
@@ -156,6 +166,11 @@ const MODELS_JSON: &str = r#"{
       {
         "vid": "320F",
         "pid": "5088",
+        "wired_pid": ""
+      },
+      {
+        "vid": "320F",
+        "pid": "5055",
         "wired_pid": ""
       }
     ],
@@ -1049,6 +1064,43 @@ const MODELS_JSON: &str = r#"{
       "S1-V2"
     ],
     "keywords": "S1-V2 HJSDZHI"
+  },
+  "xbox-elite-series-1": {
+    "label": "微软 Xbox 精英手柄 1 代",
+    "vendor": "微软 Microsoft",
+    "icon": "gamepad",
+    "link": "手柄",
+    "profile": "wgi",
+    "known_ids": [
+      {
+        "vid": "045E",
+        "pid": "02E3",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "微软 Microsoft Xbox 精英手柄 1 代 Elite Wireless Controller Series 1 One Elite 045E 02E3 手柄"
+  },
+  "xbox-elite-series-2": {
+    "label": "微软 Xbox 精英手柄 2 代",
+    "vendor": "微软 Microsoft",
+    "icon": "gamepad",
+    "link": "手柄",
+    "profile": "wgi",
+    "known_ids": [
+      {
+        "vid": "045E",
+        "pid": "0B00",
+        "wired_pid": ""
+      },
+      {
+        "vid": "045E",
+        "pid": "0B05",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "微软 Microsoft Xbox 精英手柄 2 代 青春版 Core Elite Wireless Controller Series 2 045E 0B00 0B05 手柄"
   }
 }"#;
 
@@ -1153,6 +1205,26 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "烈空 U2 Plus NK 星闪 Nearlink ATK",
     "id": "atk-u2-plus"
+  },
+  "atk-a9-nk": {
+    "label": "艾泰克 ATK A9 NK 鼠标",
+    "vendor": "艾泰克 ATK",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "vxe-v3-nk",
+    "known_ids": [
+      {
+        "vid": "373B",
+        "pid": "10C9",
+        "wired_pid": ""
+      }
+    ],
+    "identity_codes": [
+      596
+    ],
+    "products": [],
+    "keywords": "A9 NK 蜻蜓 星闪 Nearlink 艾泰克 ATK 鼠标 373B 10C9",
+    "id": "atk-a9-nk"
   },
   "atk-u2-ultra": {
     "label": "艾泰克 ATK 烈空 U2 Ultra 鼠标",
@@ -1262,7 +1334,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "迈从 MCHOSE",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "mchose-qhw-keyboard",
+    "profile": "mchose-glw-keyboard",
     "known_ids": [
       {
         "vid": "3837",
@@ -2429,6 +2501,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "320F",
         "pid": "5088",
         "wired_pid": ""
+      },
+      {
+        "vid": "320F",
+        "pid": "5055",
+        "wired_pid": ""
       }
     ],
     "products": [
@@ -2591,6 +2668,40 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "XIBERIA 西伯利亚 K03S 耳机",
     "id": "xiberia-k03s"
   },
+  "xiberia-ds-receiver": {
+    "label": "西伯利亚 XIBERIA DS 接收器（36F9:AA22）",
+    "vendor": "西伯利亚 XIBERIA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "x7-crociris",
+    "known_ids": [
+      {
+        "vid": "36F9",
+        "pid": "AA22",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "西伯利亚 XIBERIA DS 接收器 X7 X7 Pro Max X7 Ultra Max X7S 36F9 AA22 鼠标",
+    "id": "xiberia-ds-receiver"
+  },
+  "xiberia-m7": {
+    "label": "西伯利亚 XIBERIA M7 鼠标",
+    "vendor": "西伯利亚 XIBERIA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "x7-crociris",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "1111",
+        "wired_pid": "1112"
+      }
+    ],
+    "products": [],
+    "keywords": "西伯利亚 XIBERIA M7 鼠标 3554 1111 1112",
+    "id": "xiberia-m7"
+  },
   "wob-zen65": {
     "label": "WOB Zen65 RGB 键盘",
     "vendor": "WOB / PMO",
@@ -2717,8 +2828,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "known_ids": [
       {
         "vid": "1532",
-        "pid": "00A5",
-        "wired_pid": "00A6"
+        "pid": "00A6",
+        "wired_pid": "00A5"
       }
     ],
     "products": [
@@ -4296,6 +4407,8 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "atk-n9v2-ultimate",
     "label": "艾泰克 ATK N9V2 ULTIMATE 耳机",
     "vendor": "艾泰克 ATK",
+    "icon": "headset",
+    "link": "2.4G",
     "profile": "atk-n9v2-ultimate",
     "known_ids": [
       {
@@ -4305,12 +4418,34 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       },
       {
         "vid": "373B",
-        "pid": "12D6",
+        "pid": "1261",
         "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "N9 V2 ULTRA ULTIMATE 海王星 耳机 ATK N9V2"
+    "keywords": "N9 V2 ULTIMATE 海王星 耳机 ATK N9V2 373B 1261 1262"
+  },
+  "atk-n9v2-ultra": {
+    "id": "atk-n9v2-ultra",
+    "label": "艾泰克 ATK N9 V2 ULTRA 耳机",
+    "vendor": "艾泰克 ATK",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "atk-n9v2-ultimate",
+    "known_ids": [
+      {
+        "vid": "373B",
+        "pid": "12D6",
+        "wired_pid": ""
+      },
+      {
+        "vid": "373B",
+        "pid": "12D5",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "N9 V2 ULTRA 耳机 ATK N9V2 373B 12D5 12D6"
   },
   "jbl-quantum-600": {
     "id": "jbl-quantum-600",
@@ -7512,12 +7647,22 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "38A6",
         "pid": "2F1A",
         "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2F0C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
       }
     ],
     "products": [
       "l5"
     ],
-    "keywords": "AULA 昆仑 L5 Ultra 2F1A"
+    "keywords": "狼蛛 AULA 昆仑 L5 Ultra 鼠标 AULA 昆仑 L5 Ultra 2F0C 28F9 2F1A"
   },
   "aula-x5": {
     "id": "aula-x5",
@@ -7529,10 +7674,15 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "38A6",
         "pid": "28F9",
         "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2F20",
+        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "AULA 狼蛛 昆仑 X5 Kunlun X5 鼠标"
+    "keywords": "AULA 狼蛛 昆仑 X5 Kunlun X5 鼠标 2F20 28F9"
   },
   "eweadn-s7": {
     "id": "eweadn-s7",
@@ -7841,7 +7991,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "logitech-g522",
     "label": "罗技 Logitech G522 LIGHTSPEED 耳机",
     "vendor": "罗技 Logitech",
-    "profile": "logitech-g325",
+    "profile": "logitech-centurion",
     "known_ids": [
       {
         "vid": "046D",
@@ -9753,12 +9903,22 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "260D",
         "pid": "1148",
         "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1130",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1166",
+        "wired_pid": ""
       }
     ],
     "products": [
       "a980"
     ],
-    "keywords": "DAREU 达尔优 A980 Pro 260D 1131 1148 鼠标"
+    "keywords": "DAREU 达尔优 A980 Pro 260D 1131 1130 1148 1166 鼠标"
   },
   "keychron-nape": {
     "id": "keychron-nape",
@@ -9965,7 +10125,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
   },
   "hyperx-pulsefire-haste-wireless": {
     "id": "hyperx-pulsefire-haste-wireless",
-    "label": "极度未知 HyperX Pulsefire Haste Wireless 鼠标",
+    "label": "极度未知 HyperX Pulsefire Haste / Haste Wireless 鼠标",
     "vendor": "极度未知 HyperX",
     "icon": "mouse",
     "link": "2.4G",
@@ -9980,12 +10140,22 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "03F0",
         "pid": "048E",
         "wired_pid": ""
+      },
+      {
+        "vid": "03F0",
+        "pid": "0F8F",
+        "wired_pid": ""
+      },
+      {
+        "vid": "0951",
+        "pid": "1727",
+        "wired_pid": ""
       }
     ],
     "products": [
       "pulsefire haste"
     ],
-    "keywords": "HyperX Pulsefire Haste Wireless 03F0 028E 048E 鼠标"
+    "keywords": "HyperX Pulsefire Haste Haste Wireless 03F0 028E 048E 0F8F 0951 1727 鼠标"
   },
   "hyperx-pulsefire-dart": {
     "id": "hyperx-pulsefire-dart",
@@ -9998,13 +10168,13 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       {
         "vid": "0951",
         "pid": "16E1",
-        "wired_pid": ""
+        "wired_pid": "16E2"
       }
     ],
     "products": [
       "pulsefire dart"
     ],
-    "keywords": "HyperX Pulsefire Dart 0951 16E1 鼠标"
+    "keywords": "HyperX Pulsefire Dart 0951 16E1 16E2 鼠标"
   },
   "astro-a30": {
     "id": "astro-a30",
@@ -11166,6 +11336,30 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "Razer Viper V3 Pro 毒蝰 00C0 00C1 鼠标",
     "id": "razer-viper-v3-pro"
+  },
+  "razer-viper-v3-pro-se": {
+    "label": "雷蛇 Razer Viper V3 Pro SE 鼠标",
+    "vendor": "雷蛇 Razer",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "razer-90b-feature",
+    "known_ids": [
+      {
+        "vid": "1532",
+        "pid": "00DE",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1532",
+        "pid": "00DF",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "viper v3 pro se"
+    ],
+    "keywords": "Razer 雷蛇 Viper V3 Pro SE 毒蝰 V3 专业版 SE 1532 00DE 00DF 鼠标",
+    "id": "razer-viper-v3-pro-se"
   },
   "ajazz-mk87-screen": {
     "label": "黑爵 AJAZZ MK87 带屏版 键盘",
@@ -12683,6 +12877,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "known_ids": [
       {
         "vid": "1532",
+        "pid": "00E5",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1532",
         "pid": "00E6",
         "wired_pid": ""
       }
@@ -12690,7 +12889,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [
       "viper v4 pro"
     ],
-    "keywords": "Razer 雷蛇 Viper V4 Pro 毒蝰 00E6 鼠标",
+    "keywords": "Razer 雷蛇 Viper V4 Pro 毒蝰 00E5 00E6 鼠标",
     "id": "razer-viper-v4-pro"
   },
   "hecate-g5m-pro-dual8k": {
@@ -13378,6 +13577,25 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "IO by Red Square Graphite 2 Pro Wireless 4C4A 4155 耳机",
     "id": "io-graphite-2-pro"
   },
+  "aula-g7-pro": {
+    "label": "狼蛛 AULA G7 Pro 耳机",
+    "vendor": "狼蛛 AULA",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "io-graphite-2-pro",
+    "known_ids": [
+      {
+        "vid": "4C4A",
+        "pid": "4155",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "aula-g7pro"
+    ],
+    "keywords": "狼蛛 AULA G7 Pro G7Pro 4C4A 4155 耳机 不支持电量",
+    "id": "aula-g7-pro"
+  },
   "pulsar-es-xlite": {
     "id": "pulsar-es-xlite",
     "label": "派世 Pulsar eS Xlite 鼠标",
@@ -13455,7 +13673,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "迈从 MCHOSE",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "mchose-qhw-keyboard",
+    "profile": "mchose-glw-keyboard",
     "known_ids": [
       {
         "vid": "3837",
@@ -13475,7 +13693,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "迈从 MCHOSE",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "mchose-qhw-keyboard",
+    "profile": "mchose-glw-keyboard",
     "known_ids": [
       {
         "vid": "3837",
@@ -14156,23 +14374,6 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "NuPhy Air75 V2 键盘 19F5 3245",
     "id": "p12-19f5-3245"
-  },
-  "p12-362d-d101": {
-    "label": "SONiX 方案 2.4G 键盘（Wireless Link，362D:D101）",
-    "vendor": "SONiX 方案",
-    "icon": "keyboard",
-    "link": "2.4G",
-    "profile": "sonix-keyboard",
-    "known_ids": [
-      {
-        "vid": "362D",
-        "pid": "D101",
-        "wired_pid": ""
-      }
-    ],
-    "products": [],
-    "keywords": "SONiX 方案 2.4G 键盘（Wireless Link，362D:D101） 362D D101",
-    "id": "p12-362d-d101"
   },
   "p12-342d-e49f": {
     "label": "Spade65 QMK 键盘",
@@ -16010,7 +16211,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16027,7 +16228,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16044,7 +16245,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16061,7 +16262,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16078,7 +16279,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "SKN",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16095,7 +16296,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "贱驴 JamesDonkey",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "sonix-keyboard",
+    "profile": "skn-qmk-via",
     "known_ids": [
       {
         "vid": "362D",
@@ -16905,23 +17106,6 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "雷神 THUNDEROBOT G04 Ultra 8K 鼠标 363C FF9D",
     "id": "p12-363c-ff9d"
-  },
-  "p12-363c-ed00": {
-    "label": "黑爵 AJAZZ 鼠标（363C:ED00）",
-    "vendor": "黑爵 AJAZZ",
-    "icon": "mouse",
-    "link": "2.4G",
-    "profile": "thunderobot-ml903",
-    "known_ids": [
-      {
-        "vid": "363C",
-        "pid": "ED00",
-        "wired_pid": ""
-      }
-    ],
-    "products": [],
-    "keywords": "黑爵 AJAZZ 鼠标（363C:ED00） 363C ED00",
-    "id": "p12-363c-ed00"
   },
   "p12-a8a9-2222": {
     "label": "无线鼠标（A8A9:2222）",
@@ -19109,11 +19293,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       {
         "vid": "373B",
         "pid": "12D4",
-        "wired_pid": ""
+        "wired_pid": "12D3"
       }
     ],
     "products": [],
-    "keywords": "艾泰克 ATK N9 V2 PRO 耳机 373B 12D4",
+    "keywords": "艾泰克 ATK N9 V2 PRO 耳机 373B 12D3 12D4",
     "id": "p12b-atk-n9v2-ultimate-373b-12d4"
   },
   "p12b-atk-n9v2-ultimate-10d6-0016": {
@@ -20513,6 +20697,23 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "捷波朗 Jabra Evolve2 65 Flex 耳机 0B0E 2517",
     "id": "jabra-evolve2-65-flex"
+  },
+  "jabra-evolve2-65-flex-usb": {
+    "label": "捷波朗 Jabra Evolve2 65 Flex 耳机（USB 直连）",
+    "vendor": "捷波朗 Jabra",
+    "icon": "headset",
+    "link": "USB",
+    "profile": "jabra-gnp-headset",
+    "known_ids": [
+      {
+        "vid": "0B0E",
+        "pid": "2519",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "捷波朗 Jabra Evolve2 65 Flex 耳机 USB 直连 0B0E 2519",
+    "id": "jabra-evolve2-65-flex-usb"
   },
   "jabra-evolve3-75": {
     "label": "捷波朗 Jabra Evolve3 75 耳机",
@@ -22349,7 +22550,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "EPOS",
     "icon": "headset",
     "link": "2.4G",
-    "profile": "epos-h3pro",
+    "profile": "epos-capricorn",
     "known_ids": [
       {
         "vid": "1395",
@@ -22357,9 +22558,92 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "wired_pid": "0101"
       }
     ],
-    "products": [],
-    "keywords": "EPOS H3PRO Hybrid 耳机 EPOS H3PRO Hybrid 耳机",
+    "products": [
+      "h3pro"
+    ],
+    "keywords": "EPOS 音珀 H3PRO Hybrid 耳机 1395 0303 0101",
     "id": "epos-h3pro"
+  },
+  "epos-gsp670": {
+    "label": "EPOS GSP 670 耳机",
+    "vendor": "EPOS",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "epos-capricorn",
+    "known_ids": [
+      {
+        "vid": "1395",
+        "pid": "0089",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1395",
+        "pid": "0300",
+        "wired_pid": "008A"
+      }
+    ],
+    "products": [
+      "gsp 670"
+    ],
+    "keywords": "EPOS 音珀 Sennheiser 森海塞尔 GSP 670 耳机 1395 0089 0300 008A",
+    "id": "epos-gsp670"
+  },
+  "epos-gsa70s": {
+    "label": "EPOS GSA 70S 耳机",
+    "vendor": "EPOS",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "epos-capricorn",
+    "known_ids": [
+      {
+        "vid": "1395",
+        "pid": "0301",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "gsa 70s"
+    ],
+    "keywords": "EPOS 音珀 GSA 70S 耳机 1395 0301",
+    "id": "epos-gsa70s"
+  },
+  "epos-gtw270": {
+    "label": "EPOS GTW 270 Hybrid 耳机",
+    "vendor": "EPOS",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "epos-capricorn",
+    "known_ids": [
+      {
+        "vid": "1395",
+        "pid": "009E",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "gtw 270"
+    ],
+    "keywords": "EPOS 音珀 GTW 270 Hybrid 耳机 1395 009E",
+    "id": "epos-gtw270"
+  },
+  "epos-h3-hybrid": {
+    "label": "EPOS H3 Hybrid 耳机",
+    "vendor": "EPOS",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "epos-capricorn",
+    "known_ids": [
+      {
+        "vid": "1395",
+        "pid": "0102",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "h3 hybrid"
+    ],
+    "keywords": "EPOS 音珀 H3 Hybrid 耳机 1395 0102",
+    "id": "epos-h3-hybrid"
   },
   "cherry-pixiu75": {
     "label": "樱桃 CHERRY PIXIU75 键盘",
@@ -22399,6 +22683,28 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "WOB Rainy75 V2 键盘 WOB / PMO 36B0 3071 3075",
     "id": "rainy75-v2"
+  },
+  "wob-rainy98": {
+    "label": "WOBKEY Rainy98 键盘",
+    "vendor": "WOB / PMO",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rainy75-v2",
+    "known_ids": [
+      {
+        "vid": "36B0",
+        "pid": "3091",
+        "wired_pid": ""
+      },
+      {
+        "vid": "36B0",
+        "pid": "3098",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "WOBKEY Rainy98 键盘 WOB / PMO 36B0 3091 3098",
+    "id": "wob-rainy98"
   },
   "wlmouse-gen1-4k": {
     "label": "万灵竞记 WLmouse Beast X 4K（Gen.1）鼠标",
@@ -22473,6 +22779,44 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "Logitech 罗技 G PRO X 2 LIGHTSPEED 0AF7 Centurion FFA0 耳机 罗技 Logitech G PRO X 2 LIGHTSPEED 耳机",
     "id": "logitech-pro-x2-lightspeed"
   },
+  "logitech-pro-x3-lightspeed": {
+    "label": "罗技 Logitech G PRO X 3 LIGHTSPEED 耳机",
+    "vendor": "罗技 Logitech",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "logitech-centurion",
+    "known_ids": [
+      {
+        "vid": "046D",
+        "pid": "0B45",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "g pro x 3"
+    ],
+    "keywords": "Logitech 罗技 G PRO X 3 LIGHTSPEED 0B45 Centurion FFA0 耳机",
+    "id": "logitech-pro-x3-lightspeed"
+  },
+  "logitech-astro-a20-x": {
+    "label": "罗技 Logitech ASTRO A20 X 耳机",
+    "vendor": "罗技 Logitech",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "logitech-centurion",
+    "known_ids": [
+      {
+        "vid": "046D",
+        "pid": "0B35",
+        "wired_pid": "0B2E"
+      }
+    ],
+    "products": [
+      "a20 x"
+    ],
+    "keywords": "Logitech 罗技 ASTRO A20 X 0B35 0B2E Centurion FFA0 耳机",
+    "id": "logitech-astro-a20-x"
+  },
   "sony-inzone-h5": {
     "label": "索尼 Sony INZONE H5 耳机（054C:0EBF）",
     "vendor": "索尼 Sony",
@@ -22507,6 +22851,63 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "Sony 索尼 INZONE H9 II 耳机 索尼 Sony INZONE H9 II 耳机",
     "id": "sony-inzone-h9-ii"
   },
+  "sony-pulse-explore": {
+    "label": "索尼 Sony PULSE Explore 耳机",
+    "vendor": "索尼 Sony",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "sony-pulse-explore",
+    "known_ids": [
+      {
+        "vid": "054C",
+        "pid": "0ECC",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "pulse explore"
+    ],
+    "keywords": "Sony 索尼 PULSE Explore 耳机 054C 0ECC PlayStation Link 2.4G",
+    "id": "sony-pulse-explore"
+  },
+  "sony-pulse-explore-usb": {
+    "label": "索尼 Sony PULSE Explore 耳机（USB 充电盒）",
+    "vendor": "索尼 Sony",
+    "icon": "headset",
+    "link": "USB",
+    "profile": "sony-pulse-explore",
+    "known_ids": [
+      {
+        "vid": "054C",
+        "pid": "0ED0",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "pulse explore"
+    ],
+    "keywords": "Sony 索尼 PULSE Explore 耳机 USB 充电盒 054C 0ED0",
+    "id": "sony-pulse-explore-usb"
+  },
+  "sony-inzone-buds": {
+    "label": "索尼 Sony INZONE Buds 耳机",
+    "vendor": "索尼 Sony",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "sony-inzone-buds",
+    "known_ids": [
+      {
+        "vid": "054C",
+        "pid": "0EC2",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "inzone buds"
+    ],
+    "keywords": "Sony 索尼 INZONE Buds 耳机 054C 0EC2 2.4G",
+    "id": "sony-inzone-buds"
+  },
   "eweadn-s9-089d": {
     "label": "前行者 EWEADN S9 鼠标",
     "vendor": "前行者 EWEADN",
@@ -22535,10 +22936,15 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "38A6",
         "pid": "28FD",
         "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28FB",
+        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "AULA L9 Ultra 鼠标 狼蛛 AULA L9 Ultra 鼠标",
+    "keywords": "AULA L9 Ultra 鼠标 狼蛛 AULA L9 Ultra 鼠标 28FB 28FD",
     "id": "aula-l9"
   },
   "ajazz-ak870": {
@@ -23480,16 +23886,43 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "迈从 MCHOSE",
     "icon": "mouse",
     "link": "2.4G",
-    "profile": "mchose-v2-protocol",
+    "profile": "mchose-a7-v3",
     "known_ids": [
       {
         "vid": "3837",
-        "pid": "100B",
+        "pid": "1014",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "1018",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4035",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4042",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4026",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4034",
         "wired_pid": ""
       }
     ],
-    "products": [],
-    "keywords": "迈从 MCHOSE A5 V3 鼠标 3837 100B",
+    "products": [
+      "a5 v3"
+    ],
+    "keywords": "迈从 MCHOSE A5 V3 鼠标 3837 1014 1018 4035 4042 4026 4034",
     "id": "mchose-a5-v3"
   },
   "mchose-k7-v2": {
@@ -23497,16 +23930,43 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "迈从 MCHOSE",
     "icon": "mouse",
     "link": "2.4G",
-    "profile": "mchose-v2-protocol",
+    "profile": "mchose-a7-v3",
     "known_ids": [
       {
         "vid": "3837",
         "pid": "1014",
         "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "1018",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "403B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4027",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "403C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3837",
+        "pid": "4028",
+        "wired_pid": ""
       }
     ],
-    "products": [],
-    "keywords": "迈从 MCHOSE K7 V2 鼠标 3837 1014",
+    "products": [
+      "k7 v2"
+    ],
+    "keywords": "迈从 MCHOSE K7 V2 鼠标 3837 1014 1018 403B 4027 403C 4028",
     "id": "mchose-k7-v2"
   },
   "steelseries-arctis-7plus": {
@@ -23751,15 +24211,10 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "1038",
         "pid": "1260",
         "wired_pid": ""
-      },
-      {
-        "vid": "1038",
-        "pid": "12AD",
-        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "SteelSeries Arctis 7 耳机 1260 12AD",
+    "keywords": "SteelSeries Arctis 7 耳机 1260",
     "id": "steelseries-arctis7"
   },
   "steelseries-arctis-pro-gamedac": {
@@ -23795,6 +24250,96 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "products": [],
     "keywords": "SteelSeries Arctis GameBuds 耳机 230A",
     "id": "steelseries-gamebuds"
+  },
+  "steelseries-gamebuds-x": {
+    "label": "赛睿 SteelSeries Arctis GameBuds X 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-gamebuds",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "2317",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "SteelSeries Arctis GameBuds X 耳机 1038 2317",
+    "id": "steelseries-gamebuds-x"
+  },
+  "steelseries-arctis9": {
+    "label": "赛睿 SteelSeries Arctis 9 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-arctis9",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "12C2",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1038",
+        "pid": "12C4",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "SteelSeries Arctis 9 耳机 1038 12C2 12C4",
+    "id": "steelseries-arctis9"
+  },
+  "steelseries-arctis-pro-wireless": {
+    "label": "赛睿 SteelSeries Arctis Pro Wireless 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-arctis-pro-wireless",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "1290",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "SteelSeries Arctis Pro Wireless 耳机 1038 1290",
+    "id": "steelseries-arctis-pro-wireless"
+  },
+  "steelseries-nova-elite": {
+    "label": "赛睿 SteelSeries Arctis Nova Elite 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-nova-elite",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "2244",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "SteelSeries Arctis Nova Elite 耳机 1038 2244",
+    "id": "steelseries-nova-elite"
+  },
+  "steelseries-nova-pro-omni": {
+    "label": "赛睿 SteelSeries Arctis Nova Pro Omni 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-nova-pro-omni",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "2290",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "SteelSeries Arctis Nova Pro Omni 耳机 1038 2290",
+    "id": "steelseries-nova-pro-omni"
   },
   "steelseries-aerox-wireless": {
     "label": "赛睿 SteelSeries Aerox 3 Wireless 鼠标",
@@ -24114,10 +24659,15 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "258A",
         "pid": "201A",
         "wired_pid": ""
+      },
+      {
+        "vid": "258A",
+        "pid": "201C",
+        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "Glorious Model D 2 PRO 鼠标 258A:2034 258A:2036 258A:201A",
+    "keywords": "Glorious Model D 2 PRO 鼠标 258A:2034 258A:2036 258A:201A 258A:201C",
     "id": "glorious-model-d2-pro-258a"
   },
   "g-wolves-htm-plus": {
@@ -25929,10 +26479,15 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "19F5",
         "pid": "8F01",
         "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "6139",
+        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "NuPhy WH80 键盘 19F5 A011 8F01",
+    "keywords": "NuPhy WH80 键盘 19F5 A011 8F01 6139",
     "id": "nuphy-wh80"
   },
   "nuphy-node-100-lp": {
@@ -25951,12 +26506,37 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "19F5",
         "pid": "2620",
         "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1036",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1038",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "103A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "103B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "103C",
+        "wired_pid": ""
       }
     ],
     "products": [
       "node 100"
     ],
-    "keywords": "NuPhy Node 100 LP 键盘 19F5 1037 2620",
+    "keywords": "NuPhy Node 100 LP / Node 100 键盘 19F5 1036 1037 1038 103A 103B 103C 2620",
     "id": "nuphy-node-100-lp"
   },
   "nuphy-air65-v3": {
@@ -25970,12 +26550,27 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "19F5",
         "pid": "2620",
         "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "102B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1040",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1042",
+        "wired_pid": ""
       }
     ],
     "products": [
       "air65 v3"
     ],
-    "keywords": "NuPhy Air65 V3 键盘 19F5 2620 不支持电量",
+    "keywords": "NuPhy Air65 V3 键盘 19F5 2620 102B 1040 1042 不支持电量",
     "id": "nuphy-air65-v3"
   },
   "rk-t98-wireless": {
@@ -25983,16 +26578,21 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "vendor": "Royal Kludge / Bytech",
     "icon": "keyboard",
     "link": "2.4G",
-    "profile": "nuphy-io",
+    "profile": "rk-gcome",
     "known_ids": [
       {
         "vid": "19F5",
         "pid": "8F0B",
         "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A023",
+        "wired_pid": ""
       }
     ],
     "products": [],
-    "keywords": "Royal Kludge RK T98 2.4G 键盘 19F5 8F0B",
+    "keywords": "Royal Kludge RK T98 G-COME 键盘 19F5 8F0B A023",
     "id": "rk-t98-wireless"
   },
   "nuphy-evo75s": {
@@ -27615,12 +28215,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "keywords": "赛洛斯 Scyrox V12M Ultra 鼠标 395A 000A",
     "id": "scyrox-v12m-ultra"
   },
-  "alienware-aw920h": {
-    "label": "外星人 Alienware AW920H 耳机",
+  "alienware-pro-wireless": {
+    "label": "外星人 Alienware Pro Wireless 键盘",
     "vendor": "外星人 Alienware",
-    "icon": "headset",
+    "icon": "keyboard",
     "link": "2.4G",
-    "profile": "alienware-aw920h",
+    "profile": "alienware-pro-wireless",
     "known_ids": [
       {
         "vid": "413C",
@@ -27628,9 +28228,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "wired_pid": ""
       }
     ],
-    "products": [],
-    "keywords": "外星人 Alienware AW920H 耳机 413C 211D",
-    "id": "alienware-aw920h"
+    "products": [
+      "alienware pro kb"
+    ],
+    "keywords": "外星人 Alienware Pro Wireless 键盘 413C 211D Alienware Pro KB Gaming Receiver",
+    "id": "alienware-pro-wireless"
   },
   "redragon-m602-ks": {
     "label": "红龙 Redragon M602-KS 鼠标",
@@ -28959,6 +29561,2227 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "v8s"
     ],
     "keywords": "Scyrox V8S 有线鼠标"
+  },
+  "ajazz-ahub-t520": {
+    "label": "黑爵 AJAZZ T520 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED01",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED02",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED50",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED51",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ T520 鼠标 363C ED01 ED02 ED50 ED51",
+    "id": "ajazz-ahub-t520"
+  },
+  "ajazz-ahub-aj200": {
+    "label": "黑爵 AJAZZ AJ200 / AJ200P 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED03",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED05",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED07",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED08",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC08",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED09",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED0A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC0A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED0B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED0C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC0C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED1B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED1C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC1C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED1D",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED1E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC1E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED25",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED26",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "FC26",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ200 AJ200P 鼠标 363C ED03 ED05 ED07 ED08 FC08 ED09 ED0A FC0A ED0B ED0C FC0C ED1B ED1C FC1C ED1D ED1E FC1E ED25 ED26 FC26",
+    "id": "ajazz-ahub-aj200"
+  },
+  "ajazz-ahub-aj200p-nl-ai-mc": {
+    "label": "黑爵 AJAZZ AJ200P NL AI MC 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED06",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED00",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ200P NL AI MC 鼠标 363C ED00 ED06",
+    "id": "ajazz-ahub-aj200p-nl-ai-mc"
+  },
+  "ajazz-ahub-aj139-v4": {
+    "label": "黑爵 AJAZZ AJ139 V4 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED52",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED53",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED54",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED55",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED56",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED57",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED58",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED59",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5D",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED5F",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ139 V4 鼠标 363C ED52 ED53 ED54 ED55 ED56 ED57 ED58 ED59 ED5A ED5B ED5C ED5D ED5E ED5F",
+    "id": "ajazz-ahub-aj139-v4"
+  },
+  "ajazz-ahub-aj139p": {
+    "label": "黑爵 AJAZZ AJ139P 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED0E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED0F",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED10",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED11",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED27",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED28",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED29",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED2A",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ139P 鼠标 363C ED0E ED0F ED10 ED11 ED27 ED28 ED29 ED2A",
+    "id": "ajazz-ahub-aj139p"
+  },
+  "ajazz-ahub-aj159-v3": {
+    "label": "黑爵 AJAZZ AJ159 V3 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED21",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED22",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED12",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED13",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED15",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED16",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED17",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED18",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ159 V3 鼠标 363C ED12 ED13 ED15 ED16 ED17 ED18 ED21 ED22",
+    "id": "ajazz-ahub-aj159-v3"
+  },
+  "ajazz-ahub-aj135-v2-ultra": {
+    "label": "黑爵 AJAZZ AJ135 V2 Ultra 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "ED2B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "ED2C",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AJ135 V2 Ultra 鼠标 363C ED2B ED2C",
+    "id": "ajazz-ahub-aj135-v2-ultra"
+  },
+  "bow-mb163p": {
+    "label": "BOW MB163P 鼠标",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "ajazz-ahub",
+    "known_ids": [
+      {
+        "vid": "363C",
+        "pid": "EF01",
+        "wired_pid": ""
+      },
+      {
+        "vid": "363C",
+        "pid": "EF02",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "BOW MB163P 鼠标 363C EF01 EF02",
+    "id": "bow-mb163p"
+  },
+  "nuphy-kick75": {
+    "label": "NuPhy Kick75 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "1026",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1027",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "kick75"
+    ],
+    "keywords": "NuPhy Kick75 键盘 19F5 1026 19F5 1027",
+    "id": "nuphy-kick75"
+  },
+  "nuphy-air75-v3": {
+    "label": "NuPhy Air75 V3 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "1028",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1029",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "102A",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "air75 v3"
+    ],
+    "keywords": "NuPhy Air75 V3 键盘 19F5 1028 19F5 1029 19F5 102A",
+    "id": "nuphy-air75-v3"
+  },
+  "nuphy-halo75-lite": {
+    "label": "NuPhy Halo75 Lite 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "102C",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "halo75 lite"
+    ],
+    "keywords": "NuPhy Halo75 Lite 键盘 19F5 102C",
+    "id": "nuphy-halo75-lite"
+  },
+  "nuphy-halo96-lite": {
+    "label": "NuPhy Halo96 Lite 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "102E",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "halo96 lite"
+    ],
+    "keywords": "NuPhy Halo96 Lite 键盘 19F5 102E",
+    "id": "nuphy-halo96-lite"
+  },
+  "nuphy-halo65-lite": {
+    "label": "NuPhy Halo65 Lite 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "102F",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "halo65 lite"
+    ],
+    "keywords": "NuPhy Halo65 Lite 键盘 19F5 102F",
+    "id": "nuphy-halo65-lite"
+  },
+  "nuphy-air100-v3": {
+    "label": "NuPhy Air100 V3 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "102D",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1039",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "103F",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "air100 v3"
+    ],
+    "keywords": "NuPhy Air100 V3 键盘 19F5 102D 19F5 1039 19F5 103F",
+    "id": "nuphy-air100-v3"
+  },
+  "nuphy-node75": {
+    "label": "NuPhy Node75 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "1030",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1031",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1032",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1033",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1034",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "1035",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "node75"
+    ],
+    "keywords": "NuPhy Node75 键盘 19F5 1030 19F5 1031 19F5 1032 19F5 1033 19F5 1034 19F5 1035",
+    "id": "nuphy-node75"
+  },
+  "nuphy-halo75-v2": {
+    "label": "NuPhy Halo75 V2 键盘（19F5:1043）",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "1043",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "halo75 v2"
+    ],
+    "keywords": "NuPhy Halo75 V2 键盘（19F5:1043） 19F5 1043",
+    "id": "nuphy-halo75-v2"
+  },
+  "nuphy-halo96-v2": {
+    "label": "NuPhy Halo96 V2 键盘",
+    "vendor": "NuPhy",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "nuphy-io",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "1044",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "halo96 v2"
+    ],
+    "keywords": "NuPhy Halo96 V2 键盘 19F5 1044",
+    "id": "nuphy-halo96-v2"
+  },
+  "rk-r99": {
+    "label": "Royal Kludge RK R99 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "8F1F",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "8F21",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A02C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A043",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A045",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK R99 键盘 19F5 8F1F 19F5 8F21 19F5 A02C 19F5 A043 19F5 A045",
+    "id": "rk-r99"
+  },
+  "rk-k99": {
+    "label": "Royal Kludge RK K99 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "8F22",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A01C",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "A049",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK K99 键盘 19F5 8F22 19F5 A01C 19F5 A049",
+    "id": "rk-k99"
+  },
+  "rk-r87-pro-v2": {
+    "label": "Royal Kludge RK R87 Pro V2 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "A021",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK R87 Pro V2 键盘 19F5 A021",
+    "id": "rk-r87-pro-v2"
+  },
+  "rk-r98-pro-gt": {
+    "label": "Royal Kludge RK R98 Pro GT 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "A042",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK R98 Pro GT 键盘 19F5 A042",
+    "id": "rk-r98-pro-gt"
+  },
+  "rk-t87": {
+    "label": "Royal Kludge RK T87 键盘",
+    "vendor": "Royal Kludge",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "A024",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Royal Kludge RK T87 键盘 19F5 A024",
+    "id": "rk-t87"
+  },
+  "aula-l9-base": {
+    "label": "狼蛛 AULA L9 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "28F7",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA L9 鼠标 38A6 28F7 28F9",
+    "id": "aula-l9-base"
+  },
+  "aula-l9-ultra-plus": {
+    "label": "狼蛛 AULA L9 Ultra+ 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-l9",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F1E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28FD",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA L9 Ultra+ 鼠标 38A6 2F1E 28FD",
+    "id": "aula-l9-ultra-plus"
+  },
+  "aula-sc800-max": {
+    "label": "狼蛛 AULA SC800 Max 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EE0",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28E9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC800 Max 鼠标 38A6 2EE0 28E9",
+    "id": "aula-sc800-max"
+  },
+  "aula-sc880-max": {
+    "label": "狼蛛 AULA SC880 Max 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "28E7",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC880 Max 鼠标 38A6 28E7 28F9",
+    "id": "aula-sc880-max"
+  },
+  "aula-sc880-ultra": {
+    "label": "狼蛛 AULA SC880 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "28FF",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC880 Ultra 鼠标 38A6 28FF 28F9",
+    "id": "aula-sc880-ultra"
+  },
+  "aula-x5-max": {
+    "label": "狼蛛 AULA X5 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "28E8",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X5 MAX 鼠标 38A6 28E8 28F9",
+    "id": "aula-x5-max"
+  },
+  "aula-x5-ultra": {
+    "label": "狼蛛 AULA X5 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F08",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X5 Ultra 鼠标 38A6 2F08 28F9",
+    "id": "aula-x5-ultra"
+  },
+  "aula-x5-mini": {
+    "label": "狼蛛 AULA X5 mini 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F10",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X5 mini 鼠标 38A6 2F10",
+    "id": "aula-x5-mini"
+  },
+  "aula-x6-max": {
+    "label": "狼蛛 AULA X6 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F0A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X6 MAX 鼠标 38A6 2F0A 28F9",
+    "id": "aula-x6-max"
+  },
+  "aula-x7-max": {
+    "label": "狼蛛 AULA X7 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F0E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X7 MAX 鼠标 38A6 2F0E 28F9",
+    "id": "aula-x7-max"
+  },
+  "aula-x9-ultra": {
+    "label": "狼蛛 AULA X9 Ultra 鼠标（38A6）",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F14",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA X9 Ultra 鼠标（38A6） 38A6 2F14 28F9",
+    "id": "aula-x9-ultra"
+  },
+  "aula-v3-max": {
+    "label": "狼蛛 AULA V3 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F18",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA V3 MAX 鼠标 38A6 2F18 28F9",
+    "id": "aula-v3-max"
+  },
+  "aula-v5-ultra": {
+    "label": "狼蛛 AULA V5 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EF8",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA V5 Ultra 鼠标 38A6 2EF8 28F9",
+    "id": "aula-v5-ultra"
+  },
+  "aula-v5-max": {
+    "label": "狼蛛 AULA V5 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EFA",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA V5 MAX 鼠标 38A6 2EFA 28F9",
+    "id": "aula-v5-max"
+  },
+  "aula-v9-ultra": {
+    "label": "狼蛛 AULA V9 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EF2",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA V9 Ultra 鼠标 38A6 2EF2 28F9",
+    "id": "aula-v9-ultra"
+  },
+  "aula-v9-ultra-plus": {
+    "label": "狼蛛 AULA V9 Ultra+ 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EEE",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA V9 Ultra+ 鼠标 38A6 2EEE 28F9",
+    "id": "aula-v9-ultra-plus"
+  },
+  "aula-sc900-v2": {
+    "label": "狼蛛 AULA SC900 V2 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EFC",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC900 V2 鼠标 38A6 2EFC 28F9",
+    "id": "aula-sc900-v2"
+  },
+  "aula-sc900-v2-pro": {
+    "label": "狼蛛 AULA SC900 V2 Pro 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EFE",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC900 V2 Pro 鼠标 38A6 2EFE 28F9",
+    "id": "aula-sc900-v2-pro"
+  },
+  "aula-sc900-v2-ultra": {
+    "label": "狼蛛 AULA SC900 V2 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EF4",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC900 V2 Ultra 鼠标 38A6 2EF4 28F9",
+    "id": "aula-sc900-v2-ultra"
+  },
+  "aula-sc900-v2-master": {
+    "label": "狼蛛 AULA SC900 V2 Master 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EF6",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SC900 V2 Master 鼠标 38A6 2EF6 28F9",
+    "id": "aula-sc900-v2-master"
+  },
+  "aula-gt330b-max": {
+    "label": "狼蛛 AULA GT330B MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EEC",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT330B MAX 鼠标 38A6 2EEC 28F9",
+    "id": "aula-gt330b-max"
+  },
+  "aula-gt330b-ultra": {
+    "label": "狼蛛 AULA GT330B Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F12",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT330B Ultra 鼠标 38A6 2F12 28F9",
+    "id": "aula-gt330b-ultra"
+  },
+  "aula-gt340b-max": {
+    "label": "狼蛛 AULA GT340B MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EF0",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT340B MAX 鼠标 38A6 2EF0 28F9",
+    "id": "aula-gt340b-max"
+  },
+  "aula-gt340b-ultra": {
+    "label": "狼蛛 AULA GT340B Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F16",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT340B Ultra 鼠标 38A6 2F16 28F9",
+    "id": "aula-gt340b-ultra"
+  },
+  "aula-m9-pro-ultra": {
+    "label": "狼蛛 AULA M9 Pro Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EE2",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2EE4",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA M9 Pro Ultra 鼠标 38A6 2EE2 2EE4",
+    "id": "aula-m9-pro-ultra"
+  },
+  "aula-m9-pro-max": {
+    "label": "狼蛛 AULA M9 Pro Max 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EE6",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2EE4",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA M9 Pro Max 鼠标 38A6 2EE6 2EE4",
+    "id": "aula-m9-pro-max"
+  },
+  "aula-gt310-ultra": {
+    "label": "狼蛛 AULA GT310 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EE8",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2EE4",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT310 Ultra 鼠标 38A6 2EE8 2EE4",
+    "id": "aula-gt310-ultra"
+  },
+  "aula-gt310-max": {
+    "label": "狼蛛 AULA GT310 MAX 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2EEA",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2EE4",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA GT310 MAX 鼠标 38A6 2EEA 2EE4",
+    "id": "aula-gt310-max"
+  },
+  "aula-g508": {
+    "label": "狼蛛 AULA G508 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F00",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2F04",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA G508 鼠标 38A6 2F00 2F04",
+    "id": "aula-g508"
+  },
+  "aula-g298": {
+    "label": "狼蛛 AULA G298 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F02",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "2F04",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA G298 鼠标 38A6 2F02 2F04",
+    "id": "aula-g298"
+  },
+  "aula-si-a01": {
+    "label": "狼蛛 AULA SI-A01 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F06",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SI-A01 鼠标 38A6 2F06 28F9",
+    "id": "aula-si-a01"
+  },
+  "aula-si-a05": {
+    "label": "狼蛛 AULA SI-A05 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "28EA",
+        "wired_pid": ""
+      },
+      {
+        "vid": "38A6",
+        "pid": "28F9",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SI-A05 鼠标 38A6 28EA 28F9",
+    "id": "aula-si-a05"
+  },
+  "aula-si-a15": {
+    "label": "狼蛛 AULA SI-A15 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F1C",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SI-A15 鼠标 38A6 2F1C",
+    "id": "aula-si-a15"
+  },
+  "aula-si-a15-ultra": {
+    "label": "狼蛛 AULA SI-A15 Ultra 鼠标",
+    "vendor": "狼蛛 AULA",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "aula-x5",
+    "known_ids": [
+      {
+        "vid": "38A6",
+        "pid": "2F22",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼蛛 AULA SI-A15 Ultra 鼠标 38A6 2F22",
+    "id": "aula-si-a15-ultra"
+  },
+  "dareu-ek75": {
+    "label": "达尔优 DAREU EK75 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0045",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "0101",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU EK75 键盘 260D 0045 260D 0101",
+    "id": "dareu-ek75"
+  },
+  "dareu-z82": {
+    "label": "达尔优 DAREU Z82 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0030",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU Z82 键盘 260D 0030",
+    "id": "dareu-z82"
+  },
+  "dareu-a104": {
+    "label": "达尔优 DAREU A104 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0043",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A104 键盘 260D 0043",
+    "id": "dareu-a104"
+  },
+  "dareu-a98": {
+    "label": "达尔优 DAREU A98 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0051",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A98 键盘 260D 0051",
+    "id": "dareu-a98"
+  },
+  "dareu-a87-pro": {
+    "label": "达尔优 DAREU A87 PRO 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0056",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A87 PRO 键盘 260D 0056",
+    "id": "dareu-a87-pro"
+  },
+  "dareu-ek87-pro": {
+    "label": "达尔优 DAREU EK87 PRO 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0060",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU EK87 PRO 键盘 260D 0060",
+    "id": "dareu-ek87-pro"
+  },
+  "dareu-z82-pro": {
+    "label": "达尔优 DAREU Z82 PRO 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0070",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU Z82 PRO 键盘 260D 0070",
+    "id": "dareu-z82-pro"
+  },
+  "dareu-a75-pro": {
+    "label": "达尔优 DAREU A75 PRO 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0112",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A75 PRO 键盘 260D 0112",
+    "id": "dareu-a75-pro"
+  },
+  "dareu-a98-rt": {
+    "label": "达尔优 DAREU A98 RT 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0136",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A98 RT 键盘 260D 0136",
+    "id": "dareu-a98-rt"
+  },
+  "dareu-cool98": {
+    "label": "达尔优 DAREU COOL 98 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0161",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU COOL 98 键盘 260D 0161",
+    "id": "dareu-cool98"
+  },
+  "dareu-fk98": {
+    "label": "达尔优 DAREU FK98 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0178",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU FK98 键盘 260D 0178",
+    "id": "dareu-fk98"
+  },
+  "dareu-a104-pro-8k-v2": {
+    "label": "达尔优 DAREU A104 PRO 8K V2 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0206",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A104 PRO 8K V2 键盘 260D 0206",
+    "id": "dareu-a104-pro-8k-v2"
+  },
+  "dareu-flex87": {
+    "label": "达尔优 DAREU FLEX 87 键盘",
+    "vendor": "达尔优 DAREU",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0210",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU FLEX 87 键盘 260D 0210",
+    "id": "dareu-flex87"
+  },
+  "dareu-cm610-pro": {
+    "label": "达尔优 DAREU CM610 PRO 鼠标",
+    "vendor": "达尔优 DAREU",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "1082",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU CM610 PRO 鼠标 260D 1082",
+    "id": "dareu-cm610-pro"
+  },
+  "dareu-a980-pro-max": {
+    "label": "达尔优 DAREU A980 PRO MAX 鼠标",
+    "vendor": "达尔优 DAREU",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "1129",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1150",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1151",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A980 PRO MAX 鼠标 260D 1129 260D 1150 260D 1151",
+    "id": "dareu-a980-pro-max"
+  },
+  "dareu-a950-air-togran": {
+    "label": "达尔优 DAREU A950 AIR 鼠标",
+    "vendor": "达尔优 DAREU",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "1147",
+        "wired_pid": ""
+      },
+      {
+        "vid": "260D",
+        "pid": "1169",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU A950 AIR 鼠标 260D 1147 260D 1169",
+    "id": "dareu-a950-air-togran"
+  },
+  "dareu-togran-receiver-0037": {
+    "label": "达尔优 DAREU 2.4G 接收器（260D:0037）",
+    "vendor": "达尔优 DAREU",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0037",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU 2.4G 接收器（260D:0037） 260D 0037",
+    "id": "dareu-togran-receiver-0037"
+  },
+  "dareu-togran-receiver-0211": {
+    "label": "达尔优 DAREU 2.4G 接收器（260D:0211）",
+    "vendor": "达尔优 DAREU",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "dareu-togran",
+    "known_ids": [
+      {
+        "vid": "260D",
+        "pid": "0211",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "达尔优 DAREU 2.4G 接收器（260D:0211） 260D 0211",
+    "id": "dareu-togran-receiver-0211"
+  },
+  "langtu-t75": {
+    "label": "狼途 LANGTU T75 键盘",
+    "vendor": "狼途 Langtu",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "ajazz-ak820-max-plus",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "A071",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "8FFF",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "狼途 LANGTU T75 键盘 1A2C A071 1A2C 8FFF",
+    "id": "langtu-t75"
+  },
+  "ajazz-ak108-v2": {
+    "label": "黑爵 AJAZZ AK108 V2 键盘",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "ajazz-ak820-max-plus",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "A143",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "8FFF",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AK108 V2 键盘 1A2C A143 1A2C 8FFF",
+    "id": "ajazz-ak108-v2"
+  },
+  "ajazz-ak820": {
+    "label": "黑爵 AJAZZ AK820 键盘",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "ajazz-ak820-max-plus",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "A128",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "8FFF",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AK820 键盘 1A2C A128 1A2C 8FFF",
+    "id": "ajazz-ak820"
+  },
+  "ajazz-ak820-max": {
+    "label": "黑爵 AJAZZ AK820 MAX 键盘",
+    "vendor": "黑爵 AJAZZ",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "ajazz-ak820-max-plus",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "A206",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "A207",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "A208",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "8FFF",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "黑爵 AJAZZ AK820 MAX 键盘 1A2C A206 1A2C A207 1A2C A208 1A2C 8FFF",
+    "id": "ajazz-ak820-max"
+  },
+  "machenike-m7-pro": {
+    "label": "机械师 MACHENIKE M7 Pro 鼠标",
+    "vendor": "机械师 MACHENIKE",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "shinetek-mouse",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "9015",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1A2C",
+        "pid": "9016",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "机械师 MACHENIKE M7 Pro 鼠标 1A2C 9015 1A2C 9016",
+    "id": "machenike-m7-pro"
+  },
+  "machenike-m721": {
+    "label": "机械师 MACHENIKE M721 鼠标",
+    "vendor": "机械师 MACHENIKE",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "shinetek-mouse",
+    "known_ids": [
+      {
+        "vid": "1A2C",
+        "pid": "9018",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "机械师 MACHENIKE M721 鼠标 1A2C 9018",
+    "id": "machenike-m721"
+  },
+  "iqunix-itx-pro": {
+    "label": "IQUNIX ITX Pro 耳机",
+    "vendor": "IQUNIX",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "iqunix-itx-pro",
+    "known_ids": [
+      {
+        "vid": "3869",
+        "pid": "60EA",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3869",
+        "pid": "771A",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "IQUNIX ITX Pro 耳机 3869 60EA 3869 771A",
+    "id": "iqunix-itx-pro"
+  },
+  "iqunix-q101": {
+    "label": "IQUNIX Q101 鼠标",
+    "vendor": "IQUNIX",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "atk-holtek",
+    "known_ids": [
+      {
+        "vid": "3869",
+        "pid": "6CBE",
+        "wired_pid": ""
+      },
+      {
+        "vid": "3869",
+        "pid": "7D68",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "IQUNIX Q101 鼠标 3869 6CBE 3869 7D68",
+    "id": "iqunix-q101"
+  },
+  "gravastar-mercury-v75-ultra": {
+    "label": "GravaStar Mercury V75 Ultra 键盘",
+    "vendor": "GravaStar",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "rk-gcome",
+    "known_ids": [
+      {
+        "vid": "19F5",
+        "pid": "FB8E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "FB96",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "FB97",
+        "wired_pid": ""
+      },
+      {
+        "vid": "19F5",
+        "pid": "FB98",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "GravaStar Mercury V75 Ultra 键盘 19F5 FB8E 19F5 FB96 19F5 FB97 19F5 FB98",
+    "id": "gravastar-mercury-v75-ultra"
+  },
+  "gravastar-s1": {
+    "label": "GravaStar S1 鼠标",
+    "vendor": "GravaStar",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "gravastar-kc",
+    "known_ids": [
+      {
+        "vid": "362D",
+        "pid": "FF1E",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "GravaStar S1 鼠标 362D FF1E",
+    "id": "gravastar-s1"
+  },
+  "gravastar-s1-pro": {
+    "label": "GravaStar S1 Pro 鼠标",
+    "vendor": "GravaStar",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "gravastar-kc",
+    "known_ids": [
+      {
+        "vid": "362D",
+        "pid": "FF08",
+        "wired_pid": ""
+      },
+      {
+        "vid": "362D",
+        "pid": "FF1A",
+        "wired_pid": ""
+      },
+      {
+        "vid": "362D",
+        "pid": "FF1C",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "GravaStar S1 Pro 鼠标 362D FF08 362D FF1A 362D FF1C",
+    "id": "gravastar-s1-pro"
+  },
+  "gravastar-r1": {
+    "label": "GravaStar R1 鼠标",
+    "vendor": "GravaStar",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "gravastar-kc",
+    "known_ids": [
+      {
+        "vid": "362D",
+        "pid": "FF1B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "362D",
+        "pid": "FF1D",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "GravaStar R1 鼠标 362D FF1B 362D FF1D",
+    "id": "gravastar-r1"
+  },
+  "glorious-model-o2-pro-258a": {
+    "label": "Glorious Model O 2 PRO 4K/8K 鼠标",
+    "vendor": "奥丁 Glorious",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "glorious-model-o2",
+    "known_ids": [
+      {
+        "vid": "258A",
+        "pid": "201B",
+        "wired_pid": ""
+      },
+      {
+        "vid": "258A",
+        "pid": "2035",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "Glorious Model O 2 PRO 4K/8K 鼠标 258A 201B 258A 2035",
+    "id": "glorious-model-o2-pro-258a"
+  },
+  "mchose-a7x-ultra": {
+    "label": "迈从 MCHOSE A7X Ultra 鼠标",
+    "vendor": "迈从 MCHOSE",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "mchose-inverted-ff01",
+    "known_ids": [
+      {
+        "vid": "3837",
+        "pid": "1009",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "迈从 MCHOSE A7X Ultra 鼠标 3837 1009",
+    "id": "mchose-a7x-ultra"
+  },
+  "corsair-sabre-v3-pro": {
+    "label": "海盗船 Corsair SABRE v3 PRO 鼠标",
+    "vendor": "海盗船 Corsair",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "corsair-slipstream-v2",
+    "known_ids": [
+      {
+        "vid": "1B1C",
+        "pid": "2B42",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "海盗船 Corsair SABRE v3 PRO 鼠标 1B1C 2B42",
+    "id": "corsair-sabre-v3-pro"
+  },
+  "corsair-sabre-v3-pro-cable": {
+    "label": "海盗船 Corsair SABRE v3 PRO 鼠标（有线）",
+    "vendor": "海盗船 Corsair",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "corsair-slipstream-v2",
+    "known_ids": [
+      {
+        "vid": "1B1C",
+        "pid": "2B43",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "海盗船 Corsair SABRE v3 PRO 鼠标（有线） 1B1C 2B43",
+    "id": "corsair-sabre-v3-pro-cable"
+  },
+  "steelseries-rival3-wireless": {
+    "label": "赛睿 SteelSeries Rival 3 Wireless 鼠标",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "steelseries-rival3-wireless",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "1830",
+        "wired_pid": ""
+      },
+      {
+        "vid": "1038",
+        "pid": "1872",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "赛睿 SteelSeries Rival 3 Wireless 鼠标 1038 1830 1872",
+    "id": "steelseries-rival3-wireless"
+  },
+  "steelseries-rival650-wireless": {
+    "label": "赛睿 SteelSeries Rival 650 Wireless 鼠标",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "steelseries-rival650-wireless",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "1726",
+        "wired_pid": "172B"
+      }
+    ],
+    "products": [],
+    "keywords": "赛睿 SteelSeries Rival 650 Wireless 鼠标 1038 1726 172B",
+    "id": "steelseries-rival650-wireless"
+  },
+  "delux-m800-pro": {
+    "label": "多彩 DELUX M800 Pro 鼠标",
+    "vendor": "多彩 DELUX",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "inphic-in9",
+    "known_ids": [
+      {
+        "vid": "248A",
+        "pid": "5B2E",
+        "wired_pid": ""
+      },
+      {
+        "vid": "248A",
+        "pid": "5B2F",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "多彩 DELUX M800 Pro 鼠标 248A 5B2E 5B2F",
+    "id": "delux-m800-pro"
+  },
+  "steelseries-arctis7-2018": {
+    "label": "赛睿 SteelSeries Arctis 7 (2018) 耳机",
+    "vendor": "赛睿 SteelSeries",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "steelseries-arctis7-2018",
+    "known_ids": [
+      {
+        "vid": "1038",
+        "pid": "12AD",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "赛睿 SteelSeries Arctis 7 (2018) 耳机 1038 12AD",
+    "id": "steelseries-arctis7-2018"
   }
 }
 "#;
@@ -29063,7 +31886,7 @@ pub fn load(profiles: &HashMap<String, Profile>) -> HashMap<String, Model> {
         }
     }
     for profile in profiles.values() {
-        if covered.contains(&profile.id) {
+        if covered.contains(&profile.id) || profile.known_ids.is_empty() {
             continue;
         }
         let model = synthetic(profile);
@@ -29283,6 +32106,74 @@ mod tests {
     }
 
     #[test]
+    fn razer_viper_v3_pro_se_and_v4_pro_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+
+        let se = models
+            .get("razer-viper-v3-pro-se")
+            .expect("缺少 Viper V3 Pro SE 型号");
+        assert_eq!(se.profile, "razer-90b-feature");
+        let v4 = models
+            .get("razer-viper-v4-pro")
+            .expect("缺少 Viper V4 Pro 型号");
+        assert_eq!(v4.profile, "razer-90b-feature");
+
+        for pid in ["00DE", "00DF"] {
+            assert!(
+                for_ids("1532", pid, "", &models)
+                    .iter()
+                    .any(|model| model.id == "razer-viper-v3-pro-se"),
+                "1532:{pid} 应扫到 Viper V3 Pro SE 候选"
+            );
+            let picked = pick("1532", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("razer-viper-v3-pro-se"),
+                "1532:{pid}"
+            );
+        }
+        for pid in ["00E5", "00E6"] {
+            assert!(
+                for_ids("1532", pid, "", &models)
+                    .iter()
+                    .any(|model| model.id == "razer-viper-v4-pro"),
+                "1532:{pid} 应扫到 Viper V4 Pro 候选"
+            );
+            let picked = pick("1532", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("razer-viper-v4-pro"),
+                "1532:{pid}"
+            );
+        }
+    }
+
+    #[test]
+    fn razer_viper_v2_pro_model_maps_wireless_and_wired_pids() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let v2 = models
+            .get("razer-viper-v2-pro")
+            .expect("缺少 Viper V2 Pro 型号");
+        assert_eq!(v2.profile, "razer-90b-feature");
+        assert_eq!(v2.known_ids.len(), 1);
+        assert_eq!(v2.known_ids[0].vid, "1532");
+        assert_eq!(v2.known_ids[0].pid, "00A6");
+        assert_eq!(v2.known_ids[0].wired_pid, "00A5");
+        for pid in ["00A5", "00A6"] {
+            let picked = pick("1532", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("razer-viper-v2-pro"),
+                "1532:{pid}"
+            );
+        }
+    }
+
+    #[test]
     fn loads_community_models() {
         let (profiles, errors) = crate::battery::profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
@@ -29293,7 +32184,11 @@ mod tests {
         assert!(models.contains_key("mchose-v9-pro2"));
         assert!(models.contains_key("mchose-r9"));
         assert!(models.contains_key("vxe-mad-r"));
-        assert_eq!(models["mchose-g87-v2"].profile, "mchose-qhw-keyboard");
+        assert_eq!(models["mchose-g87-v2"].profile, "mchose-glw-keyboard");
+        assert_eq!(models["mchose-k99-v3"].profile, "mchose-glw-keyboard");
+        assert_eq!(models["mchose-k87s"].profile, "mchose-glw-keyboard");
+        let k99 = pick("3837", "3033", "", None, "MCHOSE K99 V3 2.4G", &models);
+        assert_eq!(k99.selected.map(|model| model.id.as_str()), Some("mchose-k99-v3"));
         assert_eq!(models["mchose-x9"].profile, "mchose-v9-headset");
         assert_eq!(models["mchose-v9-pro2"].profile, "mchose-v9-pro2-headset");
         assert_eq!(models["vxe-mad-r"].profile, "compx-ff02-17b");
@@ -29409,6 +32304,14 @@ mod tests {
         // 否则添加页扫到的设备会按另一套协议读取（复用批次的两张表漂移）。
         let mut gaps = Vec::new();
         for model in models.values() {
+            if matches!(model.profile.as_str(), "wgi" | "xinput") {
+                assert!(
+                    !model.known_ids.is_empty(),
+                    "系统通道型号 {} 缺少 known_ids",
+                    model.id
+                );
+                continue;
+            }
             let profile = profiles
                 .get(&model.profile)
                 .unwrap_or_else(|| panic!("型号 {} 的协议 {} 不存在", model.id, model.profile));
@@ -29501,7 +32404,7 @@ mod tests {
                 pairs += 1;
             }
         }
-        assert_eq!(pairs, 158);
+        assert_eq!(pairs, 185);
         // 产品串挑选：单候选直接选定，多候选按产品名分流。
         let picked = pick("36BC", "0001", "", None, "Fractal Design Scape", &models);
         assert_eq!(
@@ -29589,6 +32492,22 @@ mod tests {
         }
         assert_eq!(ids("373B", "111A", ""), vec!["atk-u2-ultra".to_owned()]);
         assert_eq!(ids("373B", "126C", ""), vec!["atk-u2-plus".to_owned()]);
+    }
+
+    #[test]
+    fn aula_g7_pro_splits_shared_4c4a_4155_by_product() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let aula = pick("4C4A", "4155", "", None, "AULA-G7Pro", &models);
+        assert_eq!(aula.selected.map(|model| model.id.as_str()), Some("aula-g7-pro"));
+        let graphite = pick("4C4A", "4155", "", None, "Graphite 2 Pro Wireless", &models);
+        assert_eq!(graphite.selected.map(|model| model.id.as_str()), Some("io-graphite-2-pro"));
+        let unknown = pick("4C4A", "4155", "", None, "Other Headset", &models);
+        assert_eq!(unknown.selected.map(|model| model.id.as_str()), None);
+        assert_eq!(unknown.candidates.len(), 2);
+        assert_eq!(models["aula-g7-pro"].profile, "io-graphite-2-pro");
+        assert!(models["aula-g7-pro"].keywords.contains("不支持电量"));
     }
 
     #[test]
@@ -29775,6 +32694,7 @@ mod tests {
             ("3837", "4010", "mchose-inverted-ff01"),
             ("41E4", "1102", "mchose-inverted-ff01"),
             ("0B0E", "2517", "jabra-gnp-headset"),
+            ("0B0E", "2519", "jabra-gnp-headset"),
             ("0B0E", "2546", "jabra-gnp-headset"),
             ("374A", "A334", "rongyuan-mouse"),
             ("0BDA", "FFE6", "motospeed-realtek"),
@@ -29792,12 +32712,29 @@ mod tests {
         for (vid, pid, id) in [
             ("3837", "4010", "mchose-ax5-v2-cable"),
             ("0B0E", "2517", "jabra-evolve2-65-flex"),
+            ("0B0E", "2519", "jabra-evolve2-65-flex-usb"),
             ("374A", "A334", "valkyrie-vk-m5-evo"),
             ("0BDA", "FFE6", "motospeed-l7-mix-8k"),
         ] {
             let picked = pick(vid, pid, "", None, "", &models);
             assert_eq!(picked.selected.map(|model| model.id.as_str()), Some(id), "{vid}:{pid}");
         }
+        let jabra_usb = models
+            .get("jabra-evolve2-65-flex-usb")
+            .expect("缺少 Jabra Evolve2 65 Flex USB 直连型号");
+        assert_eq!(jabra_usb.label, "捷波朗 Jabra Evolve2 65 Flex 耳机（USB 直连）");
+        assert_eq!(jabra_usb.vendor, "捷波朗 Jabra");
+        assert_eq!(jabra_usb.icon, "headset");
+        assert_eq!(jabra_usb.link, "USB");
+        assert_eq!(jabra_usb.profile, "jabra-gnp-headset");
+        assert!(jabra_usb.keywords.contains("Jabra"));
+        assert!(jabra_usb.keywords.contains("2519"));
+        assert!(
+            jabra_usb
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "0B0E" && known.pid == "2519")
+        );
     }
 
     #[test]
@@ -29877,11 +32814,16 @@ mod tests {
         assert_eq!(models["vxe-v3-nk-mouse"].identity_codes, vec![0x0248]);
         let v3 = pick("373B", "10C9", "", Some(0x0248), "NK mouse NANO dongle", &models);
         assert_eq!(v3.selected.map(|model| model.id.as_str()), Some("vxe-v3-nk-mouse"));
+        // 反馈日志 373B:10C9：CompX CID 2 / MID 84（0x0254）→ ATK HUB 归 ATK A9 NK。
+        assert_eq!(models["atk-a9-nk"].identity_codes, vec![0x0254]);
+        let a9 = pick("373B", "10C9", "", Some(0x0254), "NK mouse NANO dongle", &models);
+        assert_eq!(a9.selected.map(|model| model.id.as_str()), Some("atk-a9-nk"));
+        assert!(!a9.ambiguous());
         // 其他未知/同协议身份（ATK U2 2/78/79/92/109）不得冒选 VXE R1 或 V3 NK。
         for code in [0x024Eu16, 0x024Fu16, 0x025Cu16, 0x026Du16, 0x0000] {
             let picked = pick("373B", "10C9", "", Some(code), "NK mouse NANO dongle", &models);
             assert_eq!(picked.selected.map(|model| model.id.as_str()), None, "0x{code:04X}");
-            assert_eq!(picked.candidates.len(), 5);
+            assert_eq!(picked.candidates.len(), 6);
         }
 
         // MCHOSE 3837:1015：配对本体 PID 0x2023/2024 → K87 V3，0x2025/2026 → G98 V3。
@@ -30008,6 +32950,134 @@ mod tests {
     }
 
     #[test]
+    fn epos_models_claim_every_capricorn_pid_and_share_capricorn_profile() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for (id, label, pairs) in [
+            ("epos-h3pro", "EPOS H3PRO Hybrid 耳机", vec![("0303", "0101")]),
+            (
+                "epos-gsp670",
+                "EPOS GSP 670 耳机",
+                vec![("0089", ""), ("0300", "008A")],
+            ),
+            ("epos-gsa70s", "EPOS GSA 70S 耳机", vec![("0301", "")]),
+            ("epos-gtw270", "EPOS GTW 270 Hybrid 耳机", vec![("009E", "")]),
+            ("epos-h3-hybrid", "EPOS H3 Hybrid 耳机", vec![("0102", "")]),
+        ] {
+            let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
+            assert_eq!(model.profile, "epos-capricorn", "{id}");
+            assert_eq!(model.label, label, "{id}");
+            assert_eq!(model.vendor, "EPOS", "{id}");
+            assert_eq!(model.icon, "headset", "{id}");
+            assert_eq!(model.link, "2.4G", "{id}");
+            assert!(model.keywords.contains("EPOS"), "{id}");
+            for (pid, wired) in pairs {
+                assert!(
+                    model
+                        .known_ids
+                        .iter()
+                        .any(|known| known.vid == "1395" && known.pid == pid && known.wired_pid == wired),
+                    "{id} 应认领 1395:{pid} (wired {wired})"
+                );
+                for probe_pid in [pid, wired].into_iter().filter(|value| !value.is_empty()) {
+                    let picked = pick("1395", probe_pid, "", None, "", &models);
+                    assert_eq!(
+                        picked.selected.map(|model| model.id.as_str()),
+                        Some(id),
+                        "1395:{probe_pid}"
+                    );
+                    assert_eq!(
+                        crate::battery::profiles::for_ids("1395", probe_pid, "", &profiles)
+                            .map(|profile| profile.id.as_str()),
+                        Some("epos-capricorn"),
+                        "1395:{probe_pid}"
+                    );
+                }
+            }
+        }
+        // 型号标签全局唯一，1395 的每个 Capricorn PID 只落到唯一型号。
+        let mut labels = HashSet::new();
+        for model in models.values() {
+            assert!(labels.insert(model.label.as_str()), "重复型号标签 {}", model.label);
+        }
+        for pid in ["0303", "0101", "0089", "0300", "008A", "0301", "009E", "0102"] {
+            let candidates = for_ids("1395", pid, "", &models);
+            assert_eq!(candidates.len(), 1, "1395:{pid} 候选应唯一");
+            assert_eq!(candidates[0].profile, "epos-capricorn", "1395:{pid}");
+        }
+    }
+
+    #[test]
+    fn sony_pulse_explore_and_inzone_buds_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for (id, label, link, profile, vid, pid) in [
+            (
+                "sony-pulse-explore",
+                "索尼 Sony PULSE Explore 耳机",
+                "2.4G",
+                "sony-pulse-explore",
+                "054C",
+                "0ECC",
+            ),
+            (
+                "sony-pulse-explore-usb",
+                "索尼 Sony PULSE Explore 耳机（USB 充电盒）",
+                "USB",
+                "sony-pulse-explore",
+                "054C",
+                "0ED0",
+            ),
+            (
+                "sony-inzone-buds",
+                "索尼 Sony INZONE Buds 耳机",
+                "2.4G",
+                "sony-inzone-buds",
+                "054C",
+                "0EC2",
+            ),
+        ] {
+            let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
+            assert_eq!(model.label, label, "{id}");
+            assert_eq!(model.vendor, "索尼 Sony", "{id}");
+            assert_eq!(model.icon, "headset", "{id}");
+            assert_eq!(model.link, link, "{id}");
+            assert_eq!(model.profile, profile, "{id}");
+            assert!(
+                model.keywords.contains(vid) && model.keywords.contains(pid),
+                "{id} keywords 应含 {vid} {pid}"
+            );
+            assert!(
+                model.keywords.contains("PULSE Explore") || model.keywords.contains("INZONE Buds"),
+                "{id}"
+            );
+            assert_eq!(
+                models.values().filter(|item| item.label == label).count(),
+                1,
+                "重复型号标签 {label}"
+            );
+            let picked = pick(vid, pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|item| item.id.as_str()),
+                Some(id),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids(vid, pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some(profile),
+                "{vid}:{pid}"
+            );
+        }
+        // 接收器、USB 盒与 INZONE Buds 各自只落到一个型号。
+        for pid in ["0ECC", "0ED0", "0EC2"] {
+            assert_eq!(for_ids("054C", pid, "", &models).len(), 1, "054C:{pid}");
+        }
+    }
+
+    #[test]
     fn vgn_f503_models_share_moba_profile_and_candidates() {
         let (profiles, errors) = crate::battery::profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
@@ -30039,5 +33109,1438 @@ mod tests {
                 "{id} 应认领 3554:F503"
             );
         }
+    }
+
+    #[test]
+    fn steelseries_new_headset_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for (id, label, profile, pids) in [
+            (
+                "steelseries-arctis9",
+                "赛睿 SteelSeries Arctis 9 耳机",
+                "steelseries-arctis9",
+                vec!["12C2", "12C4"],
+            ),
+            (
+                "steelseries-arctis-pro-wireless",
+                "赛睿 SteelSeries Arctis Pro Wireless 耳机",
+                "steelseries-arctis-pro-wireless",
+                vec!["1290"],
+            ),
+            (
+                "steelseries-nova-elite",
+                "赛睿 SteelSeries Arctis Nova Elite 耳机",
+                "steelseries-nova-elite",
+                vec!["2244"],
+            ),
+            (
+                "steelseries-nova-pro-omni",
+                "赛睿 SteelSeries Arctis Nova Pro Omni 耳机",
+                "steelseries-nova-pro-omni",
+                vec!["2290"],
+            ),
+            (
+                "steelseries-gamebuds-x",
+                "赛睿 SteelSeries Arctis GameBuds X 耳机",
+                "steelseries-gamebuds",
+                vec!["2317"],
+            ),
+        ] {
+            let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
+            assert_eq!(model.label, label, "{id}");
+            assert_eq!(model.vendor, "赛睿 SteelSeries", "{id}");
+            assert_eq!(model.icon, "headset", "{id}");
+            assert_eq!(model.link, "2.4G", "{id}");
+            assert_eq!(model.profile, profile, "{id}");
+            assert!(
+                model.keywords.contains("1038"),
+                "{id} keywords 应含 VID 1038"
+            );
+            assert!(
+                models
+                    .values()
+                    .filter(|item| item.label == label)
+                    .count()
+                    == 1,
+                "重复型号标签 {label}"
+            );
+            for pid in &pids {
+                assert!(
+                    model
+                        .known_ids
+                        .iter()
+                        .any(|known| known.vid == "1038" && known.pid == *pid),
+                    "{id} 应认领 1038:{pid}"
+                );
+                assert!(
+                    model.keywords.contains(pid),
+                    "{id} keywords 应含 PID {pid}"
+                );
+                let picked = pick("1038", pid, "", None, "", &models);
+                assert_eq!(
+                    picked.selected.map(|item| item.id.as_str()),
+                    Some(id),
+                    "1038:{pid}"
+                );
+                assert_eq!(
+                    crate::battery::profiles::for_ids("1038", pid, "", &profiles)
+                        .map(|item| item.id.as_str()),
+                    Some(profile),
+                    "1038:{pid}"
+                );
+                assert_eq!(for_ids("1038", pid, "", &models).len(), 1, "1038:{pid}");
+            }
+        }
+        // GameBuds X 复用现有 GameBuds 协议，原有 230A 型号保持不变。
+        assert_eq!(models["steelseries-gamebuds"].profile, "steelseries-gamebuds");
+        assert!(
+            models["steelseries-gamebuds"]
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "1038" && known.pid == "230A")
+        );
+        assert_eq!(
+            pick("1038", "230A", "", None, "", &models)
+                .selected
+                .map(|item| item.id.as_str()),
+            Some("steelseries-gamebuds")
+        );
+    }
+
+    #[test]
+    fn logitech_centurion_models_resolve_and_g522_migrates() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for (id, label, pid, wired) in [
+            (
+                "logitech-g522",
+                "罗技 Logitech G522 LIGHTSPEED 耳机",
+                "0B18",
+                "",
+            ),
+            (
+                "logitech-pro-x3-lightspeed",
+                "罗技 Logitech G PRO X 3 LIGHTSPEED 耳机",
+                "0B45",
+                "",
+            ),
+            (
+                "logitech-astro-a20-x",
+                "罗技 Logitech ASTRO A20 X 耳机",
+                "0B35",
+                "0B2E",
+            ),
+        ] {
+            let model = models.get(id).unwrap_or_else(|| panic!("缺少型号 {id}"));
+            assert_eq!(model.label, label, "{id}");
+            assert_eq!(model.vendor, "罗技 Logitech", "{id}");
+            assert_eq!(model.icon, "headset", "{id}");
+            assert_eq!(model.link, "2.4G", "{id}");
+            assert_eq!(model.profile, "logitech-centurion", "{id}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "046D" && known.pid == pid && known.wired_pid == wired),
+                "{id} 应认领 046D:{pid} (wired {wired})"
+            );
+            assert_eq!(
+                models.values().filter(|item| item.label == label).count(),
+                1,
+                "重复型号标签 {label}"
+            );
+            for probe in [pid, wired].into_iter().filter(|value| !value.is_empty()) {
+                let picked = pick("046D", probe, "", None, "", &models);
+                assert_eq!(
+                    picked.selected.map(|item| item.id.as_str()),
+                    Some(id),
+                    "046D:{probe}"
+                );
+                assert_eq!(
+                    crate::battery::profiles::for_ids("046D", probe, "", &profiles)
+                        .map(|item| item.id.as_str()),
+                    Some("logitech-centurion"),
+                    "046D:{probe}"
+                );
+            }
+        }
+        // G522 模型只更新协议，保留 ID / label；G325 与旧 PRO X 2 不受影响。
+        assert_eq!(models["logitech-g522"].id, "logitech-g522");
+        assert_eq!(models["logitech-g325"].profile, "logitech-g325");
+        assert_eq!(
+            pick("046D", "0B21", "", None, "", &models)
+                .selected
+                .map(|item| item.id.as_str()),
+            Some("logitech-g325")
+        );
+        assert_eq!(
+            models["logitech-pro-x2-lightspeed"].profile,
+            "logitech-pro-x2-lightspeed"
+        );
+        assert_eq!(
+            pick("046D", "0AF7", "", None, "", &models)
+                .selected
+                .map(|item| item.id.as_str()),
+            Some("logitech-pro-x2-lightspeed")
+        );
+        // 新 profile 的每个 VID:PID 只落到唯一型号。
+        for pid in ["0B18", "0B45", "0B35", "0B2E"] {
+            assert_eq!(for_ids("046D", pid, "", &models).len(), 1, "046D:{pid}");
+        }
+    }
+
+    #[test]
+    fn ajazz_ahub_models_cover_all_pids_and_migrate_ed00() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let profile = &profiles["ajazz-ahub"];
+        assert_eq!(profile.known_ids.len(), 60);
+        assert!(!models.contains_key("p12-363c-ed00"));
+        assert!(
+            models
+                .values()
+                .all(|model| !model.label.contains("363C:ED00"))
+        );
+
+        let ed00 = pick("363C", "ED00", "", None, "", &models);
+        assert_eq!(
+            ed00.selected.map(|model| model.id.as_str()),
+            Some("ajazz-ahub-aj200p-nl-ai-mc")
+        );
+        assert_eq!(
+            ed00.selected.map(|model| model.label.as_str()),
+            Some("黑爵 AJAZZ AJ200P NL AI MC 鼠标")
+        );
+        // 60 个 PID 全部唯一落到 ajazz-ahub 的型号（含线材/接收器）。
+        for known in &profile.known_ids {
+            let candidates = for_ids(&known.vid, &known.pid, "", &models);
+            assert_eq!(candidates.len(), 1, "363C:{} 候选应唯一", known.pid);
+            let model = candidates[0];
+            assert_eq!(model.profile, "ajazz-ahub", "{}", known.pid);
+            assert_eq!(model.vendor, "黑爵 AJAZZ");
+            assert_eq!(model.icon, "mouse");
+            assert_eq!(model.link, "2.4G");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|item| item.vid == "363C" && item.pid == known.pid),
+                "型号 {} 缺 363C:{}",
+                model.id,
+                known.pid
+            );
+        }
+        // 标签唯一，K203（ED20）不收录。
+        for model in models.values().filter(|model| model.profile == "ajazz-ahub") {
+            assert_eq!(
+                models.values().filter(|item| item.label == model.label).count(),
+                1,
+                "重复型号标签 {}",
+                model.label
+            );
+        }
+        assert!(for_ids("363C", "ED20", "", &models).is_empty());
+        // 雷神 NearLink 363C PID 仍留在 thunderobot-ml903。
+        for pid in ["FF93", "FF99", "FF9B", "FF9D", "FF9F"] {
+            assert_eq!(
+                crate::battery::profiles::for_ids("363C", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("thunderobot-ml903"),
+                "363C:{pid}"
+            );
+            assert!(for_ids("363C", pid, "", &models)
+                .iter()
+                .any(|model| model.profile == "thunderobot-ml903"));
+        }
+    }
+
+    #[test]
+    fn batch_alienware_atk_hyperx_xiberia_rainy98_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+
+        // Alienware 413C:211D 改为键盘身份，不再出现 AW920H。
+        let alienware = models
+            .get("alienware-pro-wireless")
+            .expect("缺少 alienware-pro-wireless 型号");
+        assert_eq!(alienware.label, "外星人 Alienware Pro Wireless 键盘");
+        assert_eq!(alienware.vendor, "外星人 Alienware");
+        assert_eq!(alienware.icon, "keyboard");
+        assert_eq!(alienware.link, "2.4G");
+        assert_eq!(alienware.profile, "alienware-pro-wireless");
+        assert!(alienware.keywords.contains("413C") && alienware.keywords.contains("211D"));
+        assert!(!models.contains_key("alienware-aw920h"));
+        assert!(models.values().all(|model| !model.label.contains("AW920H")));
+        assert_eq!(
+            pick("413C", "211D", "", None, "", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("alienware-pro-wireless")
+        );
+
+        // ATK N9 V2 线材/接收器分型号（1261 Ultimate 线材、12D3 PRO 线材、12D5 ULTRA 线材）。
+        for (vid, pid, id) in [
+            ("373B", "1261", "atk-n9v2-ultimate"),
+            ("373B", "1262", "atk-n9v2-ultimate"),
+            ("373B", "12D3", "p12b-atk-n9v2-ultimate-373b-12d4"),
+            ("373B", "12D4", "p12b-atk-n9v2-ultimate-373b-12d4"),
+            ("373B", "12D5", "atk-n9v2-ultra"),
+            ("373B", "12D6", "atk-n9v2-ultra"),
+        ] {
+            let picked = pick(vid, pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some(id),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids(vid, pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("atk-n9v2-ultimate"),
+                "{vid}:{pid}"
+            );
+        }
+        assert_eq!(models["atk-n9v2-ultra"].label, "艾泰克 ATK N9 V2 ULTRA 耳机");
+        assert_eq!(models["atk-n9v2-ultra"].icon, "headset");
+
+        // HyperX Pulsefire Haste / Dart 线材与接收器。
+        for (vid, pid, id) in [
+            ("0951", "1727", "hyperx-pulsefire-haste-wireless"),
+            ("03F0", "0F8F", "hyperx-pulsefire-haste-wireless"),
+            ("03F0", "048E", "hyperx-pulsefire-haste-wireless"),
+            ("03F0", "028E", "hyperx-pulsefire-haste-wireless"),
+            ("0951", "16E2", "hyperx-pulsefire-dart"),
+            ("0951", "16E1", "hyperx-pulsefire-dart"),
+        ] {
+            let picked = pick(vid, pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some(id),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids(vid, pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("hyperx-pulsefire-wireless"),
+                "{vid}:{pid}"
+            );
+        }
+
+        // XIBERIA DS 接收器（36F9:AA22）与 M7（3554:1111/1112）。
+        for (vid, pid, id) in [
+            ("36F9", "AA22", "xiberia-ds-receiver"),
+            ("3554", "1111", "xiberia-m7"),
+            ("3554", "1112", "xiberia-m7"),
+        ] {
+            let picked = pick(vid, pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some(id),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids(vid, pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("x7-crociris"),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                models[id].profile, "x7-crociris",
+                "{id}"
+            );
+        }
+
+        // WOBKEY Rainy98（36B0:3091 接收器 / 3098 线材）复用 Rainy75 V2 被动协议。
+        let rainy = models
+            .get("wob-rainy98")
+            .expect("缺少 wob-rainy98 型号");
+        assert_eq!(rainy.label, "WOBKEY Rainy98 键盘");
+        assert_eq!(rainy.icon, "keyboard");
+        assert_eq!(rainy.profile, "rainy75-v2");
+        for pid in ["3091", "3098"] {
+            let picked = pick("36B0", pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some("wob-rainy98"),
+                "36B0:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("36B0", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("rainy75-v2"),
+                "36B0:{pid}"
+            );
+        }
+        assert_eq!(models["rainy75-v2"].profile, "rainy75-v2");
+        assert!(
+            models["rainy75-v2"]
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "36B0" && known.pid == "3071")
+        );
+    }
+    #[test]
+    fn brimdeck_nuphy_models_cover_known_names_and_non_wh80_way() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let nuphy = &profiles["nuphy-io"];
+        assert_eq!(nuphy.known_ids.len(), 33);
+        assert!(nuphy.request.read_matching);
+        for (pid, expected) in [
+            ("1026", "nuphy-kick75"),
+            ("1027", "nuphy-kick75"),
+            ("1028", "nuphy-air75-v3"),
+            ("1029", "nuphy-air75-v3"),
+            ("102A", "nuphy-air75-v3"),
+            ("102B", "nuphy-air65-v3"),
+            ("1040", "nuphy-air65-v3"),
+            ("1042", "nuphy-air65-v3"),
+            ("102C", "nuphy-halo75-lite"),
+            ("102D", "nuphy-air100-v3"),
+            ("1039", "nuphy-air100-v3"),
+            ("103F", "nuphy-air100-v3"),
+            ("102E", "nuphy-halo96-lite"),
+            ("102F", "nuphy-halo65-lite"),
+            ("1030", "nuphy-node75"),
+            ("1031", "nuphy-node75"),
+            ("1032", "nuphy-node75"),
+            ("1033", "nuphy-node75"),
+            ("1034", "nuphy-node75"),
+            ("1035", "nuphy-node75"),
+            ("1036", "nuphy-node-100-lp"),
+            ("1037", "nuphy-node-100-lp"),
+            ("1038", "nuphy-node-100-lp"),
+            ("103A", "nuphy-node-100-lp"),
+            ("103B", "nuphy-node-100-lp"),
+            ("103C", "nuphy-node-100-lp"),
+            ("1043", "nuphy-halo75-v2"),
+            ("1044", "nuphy-halo96-v2"),
+            ("6139", "nuphy-wh80"),
+            ("8F01", "nuphy-wh80"),
+            ("A011", "nuphy-wh80"),
+            ("8F17", "nuphy-evo75s"),
+        ] {
+            assert!(
+                nuphy
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "19F5" && known.pid == pid),
+                "nuphy-io 缺少 19F5:{pid}"
+            );
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 NuPhy 型号 {expected}"));
+            assert_eq!(model.profile, "nuphy-io", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "19F5" && known.pid == pid),
+                "{expected} 应认领 19F5:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("19F5", pid, "", &profiles)
+                    .map(|profile| profile.id.as_str()),
+                Some("nuphy-io"),
+                "19F5:{pid}"
+            );
+            assert_eq!(
+                for_ids("19F5", pid, "", &models).len(),
+                1,
+                "19F5:{pid} 当前应只落到 {expected}"
+            );
+            assert_eq!(
+                pick("19F5", pid, "", None, "", &models)
+                    .selected
+                    .map(|model| model.id.as_str()),
+                Some(expected),
+                "19F5:{pid}"
+            );
+        }
+        for pid in ["1026", "1027", "1028", "1029", "102A", "102B", "1040"] {
+            assert!(
+                models["nuphy-air65-v3"].known_ids.iter().any(|known| known.pid == pid)
+                    || models["nuphy-kick75"].known_ids.iter().any(|known| known.pid == pid)
+                    || models["nuphy-air75-v3"].known_ids.iter().any(|known| known.pid == pid),
+                "已知型号应覆盖 19F5:{pid}"
+            );
+        }
+        // U1 2620 仍由 Air65 V3 / Node 100 LP 按产品名分流；8F0B 不再归 NuPhy。
+        for expected in ["nuphy-air65-v3", "nuphy-node-100-lp"] {
+            assert!(for_ids("19F5", "2620", "", &models)
+                .iter()
+                .any(|model| model.id == expected));
+        }
+        assert!(!nuphy
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "19F5" && known.pid == "8F0B"));
+        // BrimDeck WiredOnly / 排除项不应混入 nuphy-io。
+        for pid in [
+            "1021", "1022", "1023", "1024", "1025", "103D", "103E", "1041", "1045", "32F5",
+            "6100", "6112", "6113", "6120", "6130", "6131", "6132", "6135", "6136", "6138",
+            "FE70", "FE71", "FEE0", "904D", "9042", "9052", "904A", "FEBD", "9041", "9040",
+            "FD70", "FD20", "FB89", "AF2E", "A00C", "AF36", "AF17", "FF90", "A00B", "FF72",
+            "FF36", "FF23", "AF6F", "8F0B",
+        ] {
+            assert!(
+                !nuphy
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "19F5" && known.pid == pid),
+                "WiredOnly/排除 PID 19F5:{pid} 不应进入 nuphy-io"
+            );
+        }
+        assert!(!profiles.contains_key("nuphy-s1-lite"));
+    }
+
+    #[test]
+    fn brimdeck_rk_gcome_and_gravastar_v75_ultra_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let profile = &profiles["rk-gcome"];
+        assert_eq!(profile.known_ids.len(), 17);
+        assert_eq!(
+            profile.request.payload,
+            vec![0x00, 0x55, 0x05, 0x00, 0x21, 0x01, 0x20, 0x00, 0x00]
+        );
+        assert_eq!(profile.request.out_len, Some(65));
+        assert_eq!(profile.request.in_len, Some(65));
+        assert!(profile.request.read_matching);
+        assert_eq!(models["rk-t98-wireless"].profile, "rk-gcome");
+        for (pid, expected) in [
+            ("8F0B", "rk-t98-wireless"),
+            ("A023", "rk-t98-wireless"),
+            ("8F1F", "rk-r99"),
+            ("8F21", "rk-r99"),
+            ("A02C", "rk-r99"),
+            ("A043", "rk-r99"),
+            ("A045", "rk-r99"),
+            ("8F22", "rk-k99"),
+            ("A01C", "rk-k99"),
+            ("A049", "rk-k99"),
+            ("A021", "rk-r87-pro-v2"),
+            ("A042", "rk-r98-pro-gt"),
+            ("A024", "rk-t87"),
+            ("FB8E", "gravastar-mercury-v75-ultra"),
+            ("FB96", "gravastar-mercury-v75-ultra"),
+            ("FB97", "gravastar-mercury-v75-ultra"),
+            ("FB98", "gravastar-mercury-v75-ultra"),
+        ] {
+            assert!(
+                profile
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "19F5" && known.pid == pid),
+                "rk-gcome 缺少 19F5:{pid}"
+            );
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 G-COME 型号 {expected}"));
+            assert_eq!(model.profile, "rk-gcome", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "19F5" && known.pid == pid),
+                "{expected} 应认领 19F5:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("19F5", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("rk-gcome"),
+                "19F5:{pid}"
+            );
+            assert_eq!(
+                pick("19F5", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "19F5:{pid}"
+            );
+        }
+        // 固定偏移 0x20 的 G-COME 型号全部归属 rk-gcome，且 8F0B 已从 nuphy-io 迁出。
+        assert!(!profiles["nuphy-io"]
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "19F5" && known.pid == "8F0B"));
+        for model_id in [
+            "rk-r99",
+            "rk-k99",
+            "rk-r87-pro-v2",
+            "rk-r98-pro-gt",
+            "rk-t87",
+            "rk-t98-wireless",
+            "gravastar-mercury-v75-ultra",
+        ] {
+            assert_eq!(models[model_id].profile, "rk-gcome", "{model_id}");
+        }
+    }
+
+    #[test]
+    fn brimdeck_aula_38a6_models_and_shared_receivers_stay_ambiguous() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let x5 = &profiles["aula-x5"];
+        let l9 = &profiles["aula-l9"];
+        assert_eq!(x5.known_ids.len(), 40);
+        assert_eq!(l9.known_ids.len(), 3);
+        for pid in ["28FD", "28FB", "2F1E"] {
+            assert!(
+                l9.known_ids
+                    .iter()
+                    .any(|known| known.vid == "38A6" && known.pid == pid),
+                "aula-l9 应认领 38A6:{pid}"
+            );
+            assert!(
+                !x5.known_ids
+                    .iter()
+                    .any(|known| known.vid == "38A6" && known.pid == pid),
+                "aula-x5 不应抢占 L9 专属 38A6:{pid}"
+            );
+        }
+        for (pid, model_id, profile_id) in [
+            ("2F20", "aula-x5", "aula-x5"),
+            ("2F18", "aula-v3-max", "aula-x5"),
+            ("28F7", "aula-l9-base", "aula-x5"),
+            ("2F1E", "aula-l9-ultra-plus", "aula-l9"),
+            ("2EE0", "aula-sc800-max", "aula-x5"),
+            ("28E7", "aula-sc880-max", "aula-x5"),
+            ("28FF", "aula-sc880-ultra", "aula-x5"),
+            ("28E8", "aula-x5-max", "aula-x5"),
+            ("2F08", "aula-x5-ultra", "aula-x5"),
+            ("2F10", "aula-x5-mini", "aula-x5"),
+            ("2F0A", "aula-x6-max", "aula-x5"),
+            ("2F0E", "aula-x7-max", "aula-x5"),
+            ("2F14", "aula-x9-ultra", "aula-x5"),
+            ("2EF8", "aula-v5-ultra", "aula-x5"),
+            ("2EFA", "aula-v5-max", "aula-x5"),
+            ("2EF2", "aula-v9-ultra", "aula-x5"),
+            ("2EEE", "aula-v9-ultra-plus", "aula-x5"),
+            ("2EFC", "aula-sc900-v2", "aula-x5"),
+            ("2EFE", "aula-sc900-v2-pro", "aula-x5"),
+            ("2EF4", "aula-sc900-v2-ultra", "aula-x5"),
+            ("2EF6", "aula-sc900-v2-master", "aula-x5"),
+            ("2EEC", "aula-gt330b-max", "aula-x5"),
+            ("2F12", "aula-gt330b-ultra", "aula-x5"),
+            ("2EF0", "aula-gt340b-max", "aula-x5"),
+            ("2F16", "aula-gt340b-ultra", "aula-x5"),
+            ("2EE2", "aula-m9-pro-ultra", "aula-x5"),
+            ("2EE6", "aula-m9-pro-max", "aula-x5"),
+            ("2EE8", "aula-gt310-ultra", "aula-x5"),
+            ("2EEA", "aula-gt310-max", "aula-x5"),
+            ("2F00", "aula-g508", "aula-x5"),
+            ("2F02", "aula-g298", "aula-x5"),
+            ("2F06", "aula-si-a01", "aula-x5"),
+            ("28EA", "aula-si-a05", "aula-x5"),
+            ("2F1C", "aula-si-a15", "aula-x5"),
+            ("2F22", "aula-si-a15-ultra", "aula-x5"),
+            ("28FB", "aula-l9", "aula-l9"),
+        ] {
+            let model = models
+                .get(model_id)
+                .unwrap_or_else(|| panic!("缺少 AULA 型号 {model_id}"));
+            assert_eq!(model.profile, profile_id, "{model_id}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "38A6" && known.pid == pid),
+                "{model_id} 应认领 38A6:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("38A6", pid, "", &profiles)
+                    .map(|profile| profile.id.as_str()),
+                Some(profile_id),
+                "38A6:{pid}"
+            );
+            assert_eq!(
+                pick("38A6", pid, "", None, "", &models)
+                    .selected
+                    .map(|model| model.id.as_str()),
+                Some(model_id),
+                "38A6:{pid}"
+            );
+        }
+        // 共享接收器必须保留多型号候选，不能由 PID 唯一断言型号。
+        for (pid, expected_profile, min_candidates) in [
+            ("28F9", "aula-x5", 20usize),
+            ("28FD", "aula-l9", 2),
+            ("2EE4", "aula-x5", 4),
+            ("2F04", "aula-x5", 2),
+        ] {
+            let candidates = for_ids("38A6", pid, "", &models);
+            assert!(
+                candidates.len() >= min_candidates,
+                "38A6:{pid} 候选应保持共享歧义，实际 {candidates:?}"
+            );
+            assert!(
+                candidates.iter().all(|model| model.profile == expected_profile),
+                "38A6:{pid} 候选协议不符: {candidates:?}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("38A6", pid, "", &profiles)
+                    .map(|profile| profile.id.as_str()),
+                Some(expected_profile),
+                "38A6:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::exact_matches("38A6", pid, "", &profiles).len(),
+                1,
+                "38A6:{pid} 协议归属应唯一"
+            );
+            assert!(
+                pick("38A6", pid, "", None, "", &models).selected.is_none(),
+                "38A6:{pid} 共享接收器不应凭空产品串自动选型"
+            );
+        }
+        assert!(crate::battery::profiles::for_ids("38A6", "28E9", "", &profiles)
+            .is_some_and(|profile| profile.id == "aula-x5"));
+        assert_eq!(
+            for_ids("38A6", "28E9", "", &models)
+                .into_iter()
+                .map(|model| model.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["aula-sc800-max"]
+        );
+        assert!(for_ids("38A6", "2F1A", "", &models)
+            .iter()
+            .any(|model| model.id == "aula-kunlun-l5-ultra"));
+        // SC380 Pro（258A:0138 520B Feature）与 Neos75（VIA 51 16）不属于 38A6 FFA8。
+        for (vid, pid) in [("258A", "0138"), ("258A", "0136"), ("6D66", "8572"), ("1EA7", "4884")] {
+            assert!(
+                crate::battery::profiles::exact_matches(vid, pid, "", &profiles)
+                    .iter()
+                    .all(|profile| profile.id != "aula-x5" && profile.id != "aula-l9"),
+                "{vid}:{pid} 不应落入 AULA 38A6"
+            );
+            assert!(
+                for_ids(vid, pid, "", &models)
+                    .iter()
+                    .all(|model| model.profile != "aula-x5" && model.profile != "aula-l9"),
+                "{vid}:{pid} 不应扫到 AULA 38A6 型号"
+            );
+        }
+    }
+
+    #[test]
+    fn brimdeck_dareu_togran_models_and_receiver_ids_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let profile = &profiles["dareu-togran"];
+        assert_eq!(profile.known_ids.len(), 28);
+        assert!(profile.request.read_matching);
+        assert!(!profile
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "260D" && known.pid == "0078"));
+        assert_ne!(
+            crate::battery::profiles::for_ids("260D", "0078", "", &profiles)
+                .map(|item| item.id.as_str()),
+            Some("dareu-togran"),
+            "0078 A75 PRO 线材走另一套固件，不应由 dareu-togran 直接查询"
+        );
+        for (pid, expected) in [
+            ("0030", "dareu-z82"),
+            ("0037", "dareu-togran-receiver-0037"),
+            ("0042", "dareu-ek75pro"),
+            ("0043", "dareu-a104"),
+            ("0045", "dareu-ek75"),
+            ("0046", "dareu-ek75pro"),
+            ("0051", "dareu-a98"),
+            ("0056", "dareu-a87-pro"),
+            ("0060", "dareu-ek87-pro"),
+            ("0070", "dareu-z82-pro"),
+            ("0101", "dareu-ek75"),
+            ("0112", "dareu-a75-pro"),
+            ("0136", "dareu-a98-rt"),
+            ("0161", "dareu-cool98"),
+            ("0178", "dareu-fk98"),
+            ("0206", "dareu-a104-pro-8k-v2"),
+            ("0210", "dareu-flex87"),
+            ("0211", "dareu-togran-receiver-0211"),
+            ("1082", "dareu-cm610-pro"),
+            ("1129", "dareu-a980-pro-max"),
+            ("1130", "dareu-a980pro"),
+            ("1131", "dareu-a980pro"),
+            ("1147", "dareu-a950-air-togran"),
+            ("1148", "dareu-a980pro"),
+            ("1150", "dareu-a980-pro-max"),
+            ("1151", "dareu-a980-pro-max"),
+            ("1166", "dareu-a980pro"),
+            ("1169", "dareu-a950-air-togran"),
+        ] {
+            assert!(
+                profile
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "260D" && known.pid == pid),
+                "dareu-togran 缺少 260D:{pid}"
+            );
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 Dareu 型号 {expected}"));
+            assert_eq!(model.profile, "dareu-togran", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "260D" && known.pid == pid),
+                "{expected} 应认领 260D:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("260D", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("dareu-togran"),
+                "260D:{pid}"
+            );
+            let candidates = for_ids("260D", pid, "", &models);
+            assert_eq!(candidates.len(), 1, "260D:{pid} 应只落到 {expected}");
+            assert_eq!(
+                pick("260D", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "260D:{pid}"
+            );
+        }
+        assert!(models["dareu-a75-pro"]
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "260D" && known.pid == "0112"));
+        assert!(!models["dareu-a75-pro"]
+            .known_ids
+            .iter()
+            .any(|known| known.pid == "0078"));
+        assert!(models["dareu-togran-receiver-0037"].label.contains("接收器"));
+        assert!(models["dareu-togran-receiver-0211"].label.contains("接收器"));
+        assert!(for_ids("260D", "0078", "", &models).is_empty());
+    }
+
+    #[test]
+    fn brimdeck_shinetek_keyboard_and_mouse_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let keyboard = &profiles["ajazz-ak820-max-plus"];
+        assert_eq!(
+            keyboard.request.payload,
+            vec![0x00, 0xAA, 0x55, 0xCC, 0x33, 0x0E]
+        );
+        for pid in ["A071", "A143", "A128", "A206", "A207", "A208"] {
+            assert!(
+                keyboard
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "1A2C" && known.pid == pid),
+                "ajazz-ak820-max-plus 缺少 1A2C:{pid}"
+            );
+        }
+        for (pid, expected) in [
+            ("A071", "langtu-t75"),
+            ("A143", "ajazz-ak108-v2"),
+            ("A128", "ajazz-ak820"),
+            ("A206", "ajazz-ak820-max"),
+            ("A207", "ajazz-ak820-max"),
+            ("A208", "ajazz-ak820-max"),
+        ] {
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 Shinetek 键盘型号 {expected}"));
+            assert_eq!(model.profile, "ajazz-ak820-max-plus", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "1A2C" && known.pid == pid),
+                "{expected} 应认领 1A2C:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("1A2C", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("ajazz-ak820-max-plus"),
+                "1A2C:{pid}"
+            );
+            assert_eq!(
+                pick("1A2C", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "1A2C:{pid}"
+            );
+        }
+        // 共享 8FFF 接收器保留所有键盘型号候选；鼠标型号不抢占它。
+        let receiver_candidates = for_ids("1A2C", "8FFF", "", &models);
+        for expected in [
+            "langtu-t75",
+            "ajazz-ak108-v2",
+            "ajazz-ak820",
+            "ajazz-ak820-max",
+            "ajazz-ak820-max-plus",
+            "attack-shark-x98",
+        ] {
+            assert!(
+                receiver_candidates.iter().any(|model| model.id == expected),
+                "1A2C:8FFF 应包含 {expected}: {receiver_candidates:?}"
+            );
+        }
+        assert!(
+            receiver_candidates
+                .iter()
+                .all(|model| model.profile == "ajazz-ak820-max-plus"),
+            "1A2C:8FFF 共享接收器候选协议应统一"
+        );
+        assert_eq!(
+            crate::battery::profiles::for_ids("1A2C", "8FFF", "", &profiles)
+                .map(|item| item.id.as_str()),
+            Some("ajazz-ak820-max-plus")
+        );
+        assert!(
+            pick("1A2C", "8FFF", "", None, "", &models)
+                .selected
+                .is_none(),
+            "1A2C:8FFF 不应唯一断言某个键盘型号"
+        );
+        let mouse = &profiles["shinetek-mouse"];
+        assert_eq!(mouse.known_ids.len(), 3);
+        assert_eq!(mouse.request.payload, vec![0x00, 0x08, 0xFD]);
+        assert!(mouse.request.read_matching);
+        for (pid, expected) in [
+            ("9015", "machenike-m7-pro"),
+            ("9016", "machenike-m7-pro"),
+            ("9018", "machenike-m721"),
+        ] {
+            assert!(
+                mouse
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "1A2C" && known.pid == pid),
+                "shinetek-mouse 缺少 1A2C:{pid}"
+            );
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 Shinetek 鼠标型号 {expected}"));
+            assert_eq!(model.profile, "shinetek-mouse", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "1A2C" && known.pid == pid),
+                "{expected} 应认领 1A2C:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("1A2C", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("shinetek-mouse"),
+                "1A2C:{pid}"
+            );
+            assert_eq!(
+                pick("1A2C", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "1A2C:{pid}"
+            );
+        }
+        for model in [&models["machenike-m7-pro"], &models["machenike-m721"]] {
+            assert!(
+                !model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "1A2C" && known.pid == "8FFF"),
+                "{} 不应独占 1A2C:8FFF 共享接收器",
+                model.id
+            );
+        }
+    }
+
+    #[test]
+    fn brimdeck_iqunix_itx_pro_and_q101_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let itx = &profiles["iqunix-itx-pro"];
+        assert_eq!(itx.known_ids.len(), 2);
+        assert_eq!(itx.request.payload, vec![0x55, 0x65, 0x01]);
+        assert_eq!(itx.match_rule.usage_page, 0xFF90);
+        assert_eq!(itx.match_rule.usage, Some(0x0001));
+        assert!(itx.request.read_matching);
+        let holtek = &profiles["atk-holtek"];
+        assert_eq!(holtek.match_rule.usage_page, 0xFF10);
+        assert_eq!(holtek.match_rule.usage, Some(0x0001));
+        for (pid, expected, profile) in [
+            ("60EA", "iqunix-itx-pro", "iqunix-itx-pro"),
+            ("771A", "iqunix-itx-pro", "iqunix-itx-pro"),
+            ("6CBE", "iqunix-q101", "atk-holtek"),
+            ("7D68", "iqunix-q101", "atk-holtek"),
+        ] {
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 IQUNIX 型号 {expected}"));
+            assert_eq!(model.profile, profile, "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "3869" && known.pid == pid),
+                "{expected} 应认领 3869:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("3869", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some(profile),
+                "3869:{pid}"
+            );
+            assert_eq!(
+                for_ids("3869", pid, "", &models).len(),
+                1,
+                "3869:{pid} 应只落到 {expected}"
+            );
+            assert_eq!(
+                pick("3869", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "3869:{pid}"
+            );
+        }
+        assert!(holtek
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "3869" && known.pid == "6CBE"));
+        assert!(holtek
+            .known_ids
+            .iter()
+            .any(|known| known.vid == "3869" && known.pid == "7D68"));
+        // 原 EV63 键盘仍走 SONiX，不与新增耳机/鼠标冲突。
+        for (pid, expected) in [("63E1", "p12-3869-63e1"), ("7C18", "p12-3869-7c18")] {
+            assert_eq!(models[expected].profile, "sonix-keyboard");
+            assert_eq!(
+                crate::battery::profiles::for_ids("3869", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("sonix-keyboard"),
+                "3869:{pid}"
+            );
+        }
+    }
+
+    #[test]
+    fn brimdeck_gravastar_mice_and_skipped_k98_ids() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let kc = &profiles["gravastar-kc"];
+        assert_eq!(kc.known_ids.len(), 6);
+        assert_eq!(kc.request.payload, vec![0xB3, 0x06]);
+        assert!(kc.match_rule.ignore_usage_page);
+        assert!(kc.request.read_matching);
+        for (pid, expected) in [
+            ("FF1E", "gravastar-s1"),
+            ("FF08", "gravastar-s1-pro"),
+            ("FF1A", "gravastar-s1-pro"),
+            ("FF1C", "gravastar-s1-pro"),
+            ("FF1B", "gravastar-r1"),
+            ("FF1D", "gravastar-r1"),
+        ] {
+            assert!(
+                kc.known_ids
+                    .iter()
+                    .any(|known| known.vid == "362D" && known.pid == pid),
+                "gravastar-kc 缺少 362D:{pid}"
+            );
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 GravaStar 鼠标型号 {expected}"));
+            assert_eq!(model.profile, "gravastar-kc", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "362D" && known.pid == pid),
+                "{expected} 应认领 362D:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("362D", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("gravastar-kc"),
+                "362D:{pid}"
+            );
+            assert_eq!(
+                for_ids("362D", pid, "", &models).len(),
+                1,
+                "362D:{pid} 应只落到 {expected}"
+            );
+            assert_eq!(
+                pick("362D", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "362D:{pid}"
+            );
+        }
+        for pid in ["FB8E", "FB96", "FB97", "FB98"] {
+            assert_eq!(
+                pick("19F5", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some("gravastar-mercury-v75-ultra"),
+                "19F5:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("19F5", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("rk-gcome"),
+                "19F5:{pid}"
+            );
+        }
+        // BrimDeck 明确排除的 S1 Lite/升级设备与无法确认帧格式的 K98 Pro 不收录。
+        for (vid, pid) in [("19F5", "B016"), ("19F5", "AF78"), ("372E", "10E5"), ("372E", "10FE")] {
+            assert!(
+                crate::battery::profiles::exact_matches(vid, pid, "", &profiles).is_empty(),
+                "{vid}:{pid} 不应被任何协议认领"
+            );
+            assert!(for_ids(vid, pid, "", &models).is_empty(), "{vid}:{pid}");
+        }
+        // 372E:106C 已被 AULA/EWEADN HERO 68 Air 使用；GravaStar 8K 接收器不抢占。
+        assert!(
+            crate::battery::profiles::exact_matches("372E", "106C", "", &profiles)
+                .iter()
+                .all(|profile| !profile.id.starts_with("gravastar")),
+            "372E:106C 归属冲突时保留现有 AULA/EWEADN"
+        );
+        assert!(
+            for_ids("372E", "106C", "", &models)
+                .iter()
+                .all(|model| !model.profile.starts_with("gravastar")),
+            "372E:106C 不应扫到 GravaStar 型号"
+        );
+        assert!(for_ids("372E", "106C", "", &models)
+            .iter()
+            .any(|model| model.id == "aula-hero68-air" || model.id == "eweadn-x98-pro"));
+    }
+
+    #[test]
+    fn brimdeck_glorious_258a_pro_models_resolve() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let profile = &profiles["glorious-model-o2"];
+        assert_eq!(profile.match_rule.usage_page, 0xFFFF);
+        assert_eq!(profile.match_rule.usage, None);
+        assert_eq!(profile.match_rule.feature_len, Some(65));
+        assert_eq!(
+            profile.request.payload[..7],
+            [0x00, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83]
+        );
+        for (pid, expected) in [
+            ("201B", "glorious-model-o2-pro-258a"),
+            ("2035", "glorious-model-o2-pro-258a"),
+            ("201C", "glorious-model-d2-pro-258a"),
+            ("2034", "glorious-model-d2-pro-258a"),
+            ("2036", "glorious-model-d2-pro-258a"),
+            ("201A", "glorious-model-d2-pro-258a"),
+            ("2033", "glorious-model-o2-258a-wireless"),
+        ] {
+            let model = models
+                .get(expected)
+                .unwrap_or_else(|| panic!("缺少 Glorious 型号 {expected}"));
+            assert_eq!(model.profile, "glorious-model-o2", "{expected}");
+            assert!(
+                model
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "258A" && known.pid == pid),
+                "{expected} 应认领 258A:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids("258A", pid, "", &profiles)
+                    .map(|item| item.id.as_str()),
+                Some("glorious-model-o2"),
+                "258A:{pid}"
+            );
+            assert_eq!(
+                for_ids("258A", pid, "", &models).len(),
+                1,
+                "258A:{pid} 应只落到 {expected}"
+            );
+            assert_eq!(
+                pick("258A", pid, "", None, "", &models)
+                    .selected
+                    .map(|item| item.id.as_str()),
+                Some(expected),
+                "258A:{pid}"
+            );
+        }
+        for pid in ["201B", "201C", "2035"] {
+            assert_eq!(
+                crate::battery::profiles::exact_matches("258A", pid, "", &profiles).len(),
+                1,
+                "258A:{pid} 协议归属应唯一"
+            );
+            assert!(
+                !profiles["glorious-model-wireless"]
+                    .known_ids
+                    .iter()
+                    .any(|known| known.vid == "258A" && known.pid == pid),
+                "新 PID 不应再重复登记到 glorious-model-wireless"
+            );
+        }
+        assert_eq!(
+            models["glorious-model-o2-pro-258a"].label,
+            "Glorious Model O 2 PRO 4K/8K 鼠标"
+        );
+    }
+
+    #[test]
+    fn xbox_elite_channel_models_resolve_by_pid() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for (pid, id, label) in [
+            ("02E3", "xbox-elite-series-1", "微软 Xbox 精英手柄 1 代"),
+            ("0B00", "xbox-elite-series-2", "微软 Xbox 精英手柄 2 代"),
+            ("0B05", "xbox-elite-series-2", "微软 Xbox 精英手柄 2 代"),
+        ] {
+            let picked = pick("045E", pid, "", None, "", &models);
+            let selected = picked
+                .selected
+                .unwrap_or_else(|| panic!("045E:{pid} 应命中 {id}"));
+            assert_eq!(selected.id, id, "045E:{pid}");
+            assert_eq!(selected.label, label, "045E:{pid}");
+            assert_eq!(selected.profile, "wgi", "045E:{pid}");
+            assert!(
+                crate::battery::profiles::for_ids("045E", pid, "", &profiles).is_none(),
+                "045E:{pid} 应归 WGI 系统通道而非 HID 协议"
+            );
+        }
+        for pid in ["028E", "02EA", "02FD", "0B12", "0B13"] {
+            assert!(
+                pick("045E", pid, "", None, "", &models).selected.is_none(),
+                "普通 Xbox 手柄 045E:{pid} 不应套精英型号"
+            );
+        }
+    }
+
+    #[test]
+    fn brimdeck_batch_models_have_unique_labels_and_profiles() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let mut labels = HashSet::new();
+        for model in models.values() {
+            let channel_profile = matches!(model.profile.as_str(), "wgi" | "xinput");
+            assert!(
+                channel_profile || profiles.contains_key(&model.profile),
+                "型号 {} 的协议 {} 不存在",
+                model.id,
+                model.profile
+            );
+            assert!(
+                labels.insert(model.label.as_str()),
+                "重复型号标签 {}",
+                model.label
+            );
+            assert!(!model.known_ids.is_empty(), "型号 {} 缺少 known_ids", model.id);
+        }
+        for id in ["rk-gcome", "shinetek-mouse", "iqunix-itx-pro", "gravastar-kc"] {
+            let profile = profiles
+                .get(id)
+                .unwrap_or_else(|| panic!("缺少新协议 {id}"));
+            assert!(!profile.known_ids.is_empty(), "{id} 应有 known_ids");
+            let mut seen = HashSet::new();
+            for known in &profile.known_ids {
+                assert!(
+                    seen.insert((known.vid.as_str(), known.pid.as_str())),
+                    "{id} 重复登记 {}:{}",
+                    known.vid,
+                    known.pid
+                );
+                let owners = crate::battery::profiles::exact_matches(&known.vid, &known.pid, "", &profiles);
+                assert_eq!(
+                    owners.len(),
+                    1,
+                    "{}:{} 协议归属不唯一: {:?}",
+                    known.vid,
+                    known.pid,
+                    owners.iter().map(|item| item.id.as_str()).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skn_via_models_use_qmk_via_and_rainy75_claims_cable() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        for id in [
+            "p12-362d-1310",
+            "p12-362d-1313",
+            "p12-362d-1316",
+            "p12-362d-1329",
+            "p12-362d-132b",
+            "p12-362d-150c",
+        ] {
+            assert_eq!(models[id].profile, "skn-qmk-via", "{id}");
+        }
+        assert_eq!(
+            pick("362D", "1313", "", None, "QingLong 4.0", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("p12-362d-1313")
+        );
+        assert!(!models.contains_key("p12-362d-d101"));
+        assert!(crate::battery::profiles::for_ids("362D", "D101", "", &profiles).is_none());
+        for pid in ["5088", "5055"] {
+            assert!(
+                models["rainy75-keyboard"]
+                    .known_ids
+                    .iter()
+                    .any(|k| k.vid == "320F" && k.pid == pid)
+            );
+            assert!(
+                models["wob-wave75"]
+                    .known_ids
+                    .iter()
+                    .any(|k| k.vid == "320F" && k.pid == pid)
+            );
+        }
+        assert_eq!(
+            pick("320F", "5055", "", None, "Rainy 75", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("rainy75-keyboard")
+        );
+        assert_eq!(
+            pick("320F", "5055", "", None, "Wave75", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("wob-wave75")
+        );
+        assert_eq!(
+            pick("320F", "5088", "", None, "Wireless Gaming Keyboard", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("rainy75-keyboard")
+        );
+    }
+
+    #[test]
+    fn mchose_a5_v3_and_k7_v2_use_0x4d_profile_and_4042_stays_shared() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        assert!(profiles.contains_key("mchose-v2-protocol"));
+        assert!(!models.contains_key("mchose-v2-protocol"));
+
+        let a5 = &models["mchose-a5-v3"];
+        assert_eq!(a5.profile, "mchose-a7-v3");
+        for (vid, pid) in [
+            ("3837", "1014"),
+            ("3837", "1018"),
+            ("3837", "4035"),
+            ("3837", "4042"),
+            ("3837", "4026"),
+            ("3837", "4034"),
+        ] {
+            assert!(
+                a5.known_ids
+                    .iter()
+                    .any(|known| known.vid == vid && known.pid == pid),
+                "A5 V3 缺少 {vid}:{pid}"
+            );
+            assert_eq!(
+                crate::battery::profiles::for_ids(vid, pid, "", &profiles)
+                    .map(|profile| profile.id.as_str()),
+                Some("mchose-a7-v3"),
+                "{vid}:{pid}"
+            );
+        }
+
+        let k7 = &models["mchose-k7-v2"];
+        assert_eq!(k7.profile, "mchose-a7-v3");
+        for (vid, pid) in [
+            ("3837", "1014"),
+            ("3837", "1018"),
+            ("3837", "403B"),
+            ("3837", "4027"),
+            ("3837", "403C"),
+            ("3837", "4028"),
+        ] {
+            assert!(
+                k7.known_ids
+                    .iter()
+                    .any(|known| known.vid == vid && known.pid == pid),
+                "K7 V2 缺少 {vid}:{pid}"
+            );
+        }
+
+        for (pid, product, expected) in [
+            ("1014", "MCHOSE A5 V3", Some("mchose-a5-v3")),
+            ("1018", "MCHOSE A5 V3 Pro", Some("mchose-a5-v3")),
+            ("1014", "MCHOSE K7 V2", Some("mchose-k7-v2")),
+            ("1018", "MCHOSE A7 V3 Pro", Some("mchose-a7-v3-pro")),
+            ("1018", "MCHOSE A7 V3 Ultra+", Some("mchose-a7-v3-ultra")),
+            ("1018", "", None),
+        ] {
+            let picked = pick("3837", pid, "", None, product, &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                expected,
+                "3837:{pid} product {product:?}"
+            );
+        }
+        assert!(
+            for_ids("3837", "1018", "", &models)
+                .iter()
+                .any(|model| model.id == "mchose-a5-v3")
+        );
+        assert!(
+            for_ids("3837", "1018", "", &models)
+                .iter()
+                .any(|model| model.id == "mchose-k7-v2")
+        );
+
+        // 3837:4042 同时是 G3 V2 Pro 有线（FF01:0010）和 A5 V3 Ultra 本体（FF01:0001）：
+        // 两套型号都保留，按产品名/界面 usage 分流，互不抢占。
+        for product in ["MCHOSE A5 V3 Ultra", "MCHOSE A5 V3 Pro"] {
+            assert_eq!(
+                pick("3837", "4042", "", None, product, &models)
+                    .selected
+                    .map(|model| model.id.as_str()),
+                Some("mchose-a5-v3"),
+                "{product}"
+            );
+        }
+        assert_eq!(
+            pick("3837", "4042", "", None, "MCHOSE G3 V2 Pro", &models)
+                .selected
+                .map(|model| model.id.as_str()),
+            Some("mchose-g3-v2-pro")
+        );
+        assert!(
+            pick("3837", "4042", "", None, "", &models)
+                .selected
+                .is_none()
+        );
+        let candidates = for_ids("3837", "4042", "", &models);
+        assert!(candidates.iter().any(|model| model.id == "mchose-a5-v3"));
+        assert!(candidates.iter().any(|model| model.id == "mchose-g3-v2-pro"));
+        let owners = crate::battery::profiles::exact_matches("3837", "4042", "", &profiles);
+        assert!(owners.iter().any(|profile| profile.id == "mchose-a7-v3"));
+        assert!(owners.iter().any(|profile| profile.id == "mchose-gmouse"));
+        assert_eq!(
+            models["mchose-g3-v2-pro"].profile, "mchose-gmouse",
+            "既有 G3 V2 Pro 映射不得被抢"
+        );
     }
 }

@@ -1455,6 +1455,7 @@ fn run_inner(ctx: &Ctx<'_>) -> DiagResult {
     let channel = resolve_channel(spec);
     match channel {
         Channel::Hid => run_hid(ctx, spec, &channel, &start_stamp),
+        Channel::Hidpp => run_hidpp(ctx, spec, &start_stamp),
         other => run_system(ctx, spec, other, &start_stamp),
     }
 }
@@ -1616,8 +1617,24 @@ fn user_claim_matches(displayed: &str, product: &str, claim: &str) -> bool {
         return false;
     }
     let displayed = displayed.trim().to_lowercase();
-    (!displayed.is_empty() && (displayed.contains(&claim) || claim.contains(&displayed)))
-        || product.trim().to_lowercase().contains(&claim)
+    let product = product.trim().to_lowercase();
+    if (!displayed.is_empty() && (displayed.contains(&claim) || claim.contains(&displayed)))
+        || product.contains(&claim)
+    {
+        return true;
+    }
+    let normalize = |text: &str| -> String {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '-' | '_' | '/' | '·'))
+            .collect()
+    };
+    let haystack = format!("{} {}", normalize(&displayed), normalize(&product));
+    let tokens: Vec<String> = claim
+        .split_whitespace()
+        .map(normalize)
+        .filter(|token| !token.is_empty())
+        .collect();
+    !tokens.is_empty() && tokens.iter().all(|token| haystack.contains(token.as_str()))
 }
 
 fn log_hid_identity(ctx: &Ctx<'_>, spec: &DeviceSpec, snap: &discover::TargetSnapshot) {
@@ -2677,6 +2694,516 @@ fn run_hid_full(
 // System channel branch
 // ---------------------------------------------------------------------------
 
+fn win32_error_name(code: u32) -> &'static str {
+    match code {
+        2 => "ERROR_FILE_NOT_FOUND",
+        3 => "ERROR_PATH_NOT_FOUND",
+        5 => "ERROR_ACCESS_DENIED",
+        6 => "ERROR_INVALID_HANDLE",
+        32 => "ERROR_SHARING_VIOLATION",
+        33 => "ERROR_LOCK_VIOLATION",
+        87 => "ERROR_INVALID_PARAMETER",
+        _ => "",
+    }
+}
+
+fn hidpp_where_text(report_len: u16, slot: u8, collection: &str, masked_path: &str) -> String {
+    if collection.is_empty() {
+        format!("{masked_path} · 槽位 {slot}（{}B）", report_len)
+    } else {
+        format!("{masked_path}（{collection} · 槽位 {slot}）")
+    }
+}
+
+fn log_hidpp_probe(ctx: &Ctx<'_>, probe: &hidpp::HidppDiagProbe, label: &str) {
+    let masked = diag::mask_path(&probe.path);
+    let where_text = hidpp_where_text(
+        probe.report_len,
+        probe.slot,
+        &probe.collection,
+        &masked,
+    );
+    ctx.line(&format!("HID++ 探测（{label}）：目标接口在场 {where_text}"));
+    match &probe.outcome {
+        hidpp::HidppDiagOutcome::Reading { level, charging } => {
+            ctx.line(&format!(
+                "打开接口成功；写查询帧成功；收到匹配应答：电量 {level}%（充电={}）",
+                if *charging { "是" } else { "否" }
+            ));
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::OpenFailed { win32 }) => {
+            let name = win32_error_name(*win32);
+            let suffix = if name.is_empty() {
+                String::new()
+            } else {
+                format!(" {name}")
+            };
+            ctx.line(&format!(
+                "打开接口失败 · Win32 {win32}{suffix}（CreateFileW 读写失败，未发送任何查询帧）"
+            ));
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::WriteFailed) => {
+            ctx.line(&format!(
+                "打开接口成功；写入查询帧失败（WriteFile 未写满 {} 字节），未等待应答",
+                probe.report_len
+            ));
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::ReadTimeout) => {
+            ctx.line("打开接口成功；写查询帧成功；读应答超时（等待窗口内未收到匹配的 HID++ 应答）");
+        }
+        hidpp::HidppDiagOutcome::Unavailable { detail } => {
+            ctx.line(&format!("未读到电量：{detail}"));
+        }
+        hidpp::HidppDiagOutcome::Offline { detail } => {
+            ctx.line(&format!("离线：{detail}"));
+        }
+    }
+}
+
+fn hidpp_probe_stages(
+    ctx: &Ctx<'_>,
+    probe: &hidpp::HidppDiagProbe,
+    prefix: &str,
+    include_enum: bool,
+) -> AttemptOutcome {
+    let masked = diag::mask_path(&probe.path);
+    let where_text = hidpp_where_text(
+        probe.report_len,
+        probe.slot,
+        &probe.collection,
+        &masked,
+    );
+    if include_enum {
+        ctx.stage(
+            format!("{prefix}-enum"),
+            StageStatus::Ok,
+            "枚举目标接口",
+            format!("在场 · {where_text}"),
+        );
+    }
+    match &probe.outcome {
+        hidpp::HidppDiagOutcome::Offline { detail } => AttemptOutcome::fail(
+            "设备快照",
+            "目标未枚举到",
+            detail.clone(),
+            "请确认接收器/设备已连接并枚举到目标路径后重试。",
+        ),
+        hidpp::HidppDiagOutcome::Unavailable { detail } => {
+            ctx.stage(
+                format!("{prefix}-blocked"),
+                StageStatus::Fail,
+                "未读到电量",
+                detail.clone(),
+            );
+            AttemptOutcome::fail(
+                "目标接口",
+                "不可读取",
+                detail.clone(),
+                "请确认目标接口属于罗技 HID++ FF00/FF43 集合，且未被其他程序占用后重试。",
+            )
+        }
+        hidpp::HidppDiagOutcome::Reading { level, charging } => {
+            ctx.stage(
+                format!("{prefix}-open"),
+                StageStatus::Ok,
+                "打开接口（读写）",
+                "成功",
+            );
+            ctx.stage(
+                format!("{prefix}-write"),
+                StageStatus::Ok,
+                "写查询帧",
+                format!("查询帧已写入（{}B）", probe.report_len),
+            );
+            ctx.stage(
+                format!("{prefix}-read"),
+                StageStatus::Ok,
+                "读应答",
+                format!(
+                    "匹配应答 · 电量 {level}%{}",
+                    if *charging { "（充电中）" } else { "" }
+                ),
+            );
+            AttemptOutcome::ok(*level, *charging)
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::OpenFailed { win32 }) => {
+            let name = win32_error_name(*win32);
+            let suffix = if name.is_empty() {
+                String::new()
+            } else {
+                format!(" {name}")
+            };
+            let detail = format!("CreateFileW 失败 · Win32 {win32}{suffix}");
+            ctx.stage(
+                format!("{prefix}-open"),
+                StageStatus::Fail,
+                format!("打开接口失败 · Win32 {win32}"),
+                detail.clone(),
+            );
+            ctx.stage(
+                format!("{prefix}-stop"),
+                StageStatus::Info,
+                "未继续",
+                "打开失败，未发送任何查询帧（只读保护）",
+            );
+            AttemptOutcome::fail(
+                "打开接口",
+                format!("打开接口失败 · Win32 {win32}"),
+                detail,
+                "接口被其他程序占用，通常是罗技官方驱动（G HUB）。退出驱动后点「重新扫描」即可恢复电量显示。",
+            )
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::WriteFailed) => {
+            ctx.stage(
+                format!("{prefix}-open"),
+                StageStatus::Ok,
+                "打开接口（读写）",
+                "成功",
+            );
+            let detail = format!("WriteFile 未写满 {} 字节 · 已中止", probe.report_len);
+            ctx.stage(
+                format!("{prefix}-write"),
+                StageStatus::Fail,
+                "写查询帧失败",
+                detail.clone(),
+            );
+            ctx.stage(
+                format!("{prefix}-stop"),
+                StageStatus::Info,
+                "未继续",
+                "写帧失败，未等待应答（只读保护）",
+            );
+            AttemptOutcome::fail(
+                "写查询帧",
+                "写查询帧失败",
+                detail,
+                "接口能打开但查询帧没写出去，不属于共享冲突；先点「重新扫描」，仍失败再用全量测试取证。",
+            )
+        }
+        hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::ReadTimeout) => {
+            ctx.stage(
+                format!("{prefix}-open"),
+                StageStatus::Ok,
+                "打开接口（读写）",
+                "成功",
+            );
+            ctx.stage(
+                format!("{prefix}-write"),
+                StageStatus::Ok,
+                "写查询帧",
+                format!("查询帧已写入（{}B）", probe.report_len),
+            );
+            let detail =
+                "等待窗口内未收到匹配的 HID++ 应答（可能被官方驱动抢答，或该槽位没有设备）";
+            ctx.stage(
+                format!("{prefix}-read"),
+                StageStatus::Fail,
+                "读应答超时",
+                detail,
+            );
+            AttemptOutcome::fail(
+                "读应答",
+                "读超时",
+                detail,
+                "接口可打开但没有应答，可能被官方驱动抢答，或该槽位没有设备；退出官方驱动后重新扫描，仍失败再用全量测试取证。",
+            )
+        }
+    }
+}
+
+fn run_hidpp(ctx: &Ctx<'_>, spec: &DeviceSpec, start_stamp: &str) -> DiagResult {
+    let target_key = Channel::Hidpp.key_masked(spec);
+    let target_desc = format!("系统通道 {} 目标键 {}", Channel::Hidpp.label(), target_key);
+    log_system_identity(ctx, spec, &Channel::Hidpp);
+    let first = hidpp::diagnose_probe(&spec.instance);
+    let online = !matches!(
+        first.outcome,
+        hidpp::HidppDiagOutcome::Offline { .. }
+    );
+    ctx.shared.borrow().send(ProgressEvent::Online(online));
+    if let hidpp::HidppDiagOutcome::Offline { detail } = &first.outcome {
+        ctx.line(&format!(
+            "设备快照: 未枚举到目标（{detail}）；来源=仅配置记录/离线；未发送任何查询"
+        ));
+        ctx.stage(
+            "snap",
+            StageStatus::Fail,
+            "设备快照：本次未枚举到目标",
+            format!("{detail}；未发送查询"),
+        );
+        ctx.line("最终结论: 卡在设备快照（离线/仅配置记录），未发送查询");
+        ctx.stage(
+            "conclude",
+            StageStatus::Fail,
+            "最终结论：离线 / 仅配置记录",
+            "请确认接收器/设备已连接且路径在场后重试；诊断不会转去测试其他设备。",
+        );
+        return ctx.finalize(
+            start_stamp,
+            &target_desc,
+            FlowConclusion {
+                cancelled: false,
+                summary: "离线 / 仅配置记录".to_string(),
+                where_line: format!("设备快照 · 目标未枚举到/仅配置记录：{detail}"),
+                suggestion: "请确认接收器/设备已连接并枚举到目标路径#槽位后重试；诊断只匹配当前目标实例，不会测试其他设备。"
+                    .to_string(),
+            },
+        );
+    }
+    let masked = diag::mask_path(&first.path);
+    let where_text = hidpp_where_text(
+        first.report_len,
+        first.slot,
+        &first.collection,
+        &masked,
+    );
+    ctx.line(&format!(
+        "设备快照: 罗技 HID++ 目标接口在场（{where_text}）；本次枚举在线"
+    ));
+    ctx.stage(
+        "snap",
+        StageStatus::Ok,
+        "枚举目标接口",
+        format!("在场 · {where_text}"),
+    );
+    let flow = if ctx.req.mode == DiagMode::Normal {
+        run_hidpp_normal(ctx, spec, first)
+    } else {
+        run_hidpp_full(ctx, spec, first)
+    };
+    ctx.finalize(start_stamp, &target_desc, flow)
+}
+
+fn run_hidpp_normal(
+    ctx: &Ctx<'_>,
+    spec: &DeviceSpec,
+    first_probe: hidpp::HidppDiagProbe,
+) -> FlowConclusion {
+    ctx.line("--- 逐次尝试 ---");
+    let mut outcomes: Vec<AttemptOutcome> = Vec::new();
+    let mut cancelled = false;
+    let mut phase = "普通测试读取";
+    let mut next_probe = Some(first_probe);
+    for attempt_no in 1..=2 {
+        if attempt_no == 2 {
+            if ctx.budget_left() < Duration::from_millis(250) {
+                break;
+            }
+            if ctx.cancelled() {
+                cancelled = true;
+                break;
+            }
+            phase = "普通测试第二次读取";
+            if ctx.wait_for(Duration::from_millis(120)) != WaitEnd::Reached {
+                cancelled = ctx.cancelled();
+                break;
+            }
+        }
+        let label = if attempt_no == 1 {
+            "普通测试读取"
+        } else {
+            "普通测试第二次读取"
+        };
+        let probe = next_probe
+            .take()
+            .unwrap_or_else(|| hidpp::diagnose_probe(&spec.instance));
+        ctx.line(&format!(
+            "第 {attempt_no} 次尝试（{label}）：罗技 HID++，目标键 {}",
+            Channel::Hidpp.key_masked(spec)
+        ));
+        log_hidpp_probe(ctx, &probe, label);
+        let outcome = hidpp_probe_stages(
+            ctx,
+            &probe,
+            &format!("attempt-{attempt_no}"),
+            attempt_no > 1,
+        );
+        let ok = outcome.is_ok();
+        ctx.line(&format!(
+            "第 {attempt_no} 次结果：{}；{}",
+            outcome.summary(),
+            outcome.full_detail()
+        ));
+        ctx.stage(
+            format!("attempt-{attempt_no}-parse"),
+            if ok {
+                StageStatus::Ok
+            } else {
+                StageStatus::Fail
+            },
+            if ok { "解析成功" } else { "解析结论" },
+            outcome.full_detail(),
+        );
+        outcomes.push(outcome);
+        ctx.drain_marks();
+        if ctx.cancelled() {
+            cancelled = true;
+            break;
+        }
+        if ok {
+            break;
+        }
+    }
+    if cancelled || ctx.cancelled() {
+        let elapsed = ctx.elapsed_s();
+        ctx.line(&format!(
+            "[已取消] 用户在已用 {:.1} 秒取消测试（当前阶段：{phase}）",
+            elapsed
+        ));
+        ctx.stage(
+            "cancelled",
+            StageStatus::Wait,
+            "已取消测试",
+            format!("用户取消于 已用 {:.1} 秒（当前阶段：{phase}）；保留部分日志", elapsed),
+        );
+        return FlowConclusion {
+            cancelled: true,
+            summary: "已取消（部分日志）".to_string(),
+            where_line: format!("已取消于「{phase}」"),
+            suggestion: "可在方便时重新测试；已保留取消前的全部尝试记录。".to_string(),
+        };
+    }
+    let conclusion = conclusion_from_outcomes(&outcomes, false);
+    ctx.line(&format!("最终结论: {}", conclusion.summary));
+    ctx.stage(
+        "conclude",
+        if conclusion.is_ok() {
+            StageStatus::Ok
+        } else {
+            StageStatus::Fail
+        },
+        format!("最终结论：{}", conclusion.summary),
+        format!("{}；{}", conclusion.where_line, conclusion.suggestion),
+    );
+    conclusion
+}
+
+fn run_hidpp_full(
+    ctx: &Ctx<'_>,
+    spec: &DeviceSpec,
+    first_probe: hidpp::HidppDiagProbe,
+) -> FlowConclusion {
+    ctx.line("--- 逐次尝试（全量测试） ---");
+    ctx.line("节流: 罗技 HID++ 系统通道不走 HID 逐设备读取节流（跳过；不写配置）");
+    ctx.stage(
+        "throttle",
+        StageStatus::Info,
+        "清除读取节流（仅本次测试）",
+        "罗技 HID++ 通道无 HID 逐设备节流；无配置修改",
+    );
+    ctx.line(&format!(
+        "重枚举基线（罗技 HID++）: 测试前目标{}",
+        match &first_probe.outcome {
+            hidpp::HidppDiagOutcome::Reading { .. } | hidpp::HidppDiagOutcome::Blocked(_) => {
+                "接口在场，基线已记录"
+            }
+            _ => "未枚举到有效接口",
+        }
+    ));
+    ctx.stage(
+        "candidates",
+        StageStatus::Info,
+        "遍历候选接口",
+        format!(
+            "按目标稳定键 {} 定向查询（只读）",
+            Channel::Hidpp.key_masked(spec)
+        ),
+    );
+    let schedule = [300u64, 4200, 8200, 11800, 15200, 18600];
+    let mut outcomes: Vec<AttemptOutcome> = Vec::new();
+    let mut cancelled = false;
+    let mut budget_hit = false;
+    let mut phase = "多轮采样等待";
+    let mut next_probe = Some(first_probe);
+    for (round_index, offset_ms) in schedule.iter().enumerate() {
+        let round = round_index + 1;
+        phase = "多轮采样等待";
+        match ctx.wait_until(ctx.start + Duration::from_millis(*offset_ms)) {
+            WaitEnd::Cancelled => {
+                cancelled = true;
+                break;
+            }
+            WaitEnd::Deadline => {
+                budget_hit = true;
+                break;
+            }
+            WaitEnd::Reached => {}
+        }
+        if ctx.budget_left().is_zero() {
+            budget_hit = true;
+            break;
+        }
+        phase = "多轮采样";
+        let probe = next_probe
+            .take()
+            .unwrap_or_else(|| hidpp::diagnose_probe(&spec.instance));
+        ctx.line(&format!(
+            "第 {round} 次尝试（多轮采样 第 {round}/6 轮）：罗技 HID++，目标键 {}",
+            Channel::Hidpp.key_masked(spec)
+        ));
+        log_hidpp_probe(ctx, &probe, &format!("多轮采样 第 {round}/6 轮"));
+        let outcome = hidpp_probe_stages(ctx, &probe, &format!("round-{round}"), round > 1);
+        let ok = outcome.is_ok();
+        let elapsed = ctx.elapsed_s();
+        ctx.line(&format!(
+            "状态时间线 多轮采样 第 {round}/6 轮（已用 {:.1} 秒）：{}",
+            elapsed,
+            outcome.full_detail()
+        ));
+        ctx.stage(
+            format!("round-{round}-parse"),
+            if ok {
+                StageStatus::Ok
+            } else {
+                StageStatus::Fail
+            },
+            format!("第 {round}/6 轮结论"),
+            format!("{} · 已用 {:.1} 秒", outcome.full_detail(), elapsed),
+        );
+        outcomes.push(outcome);
+        ctx.drain_marks();
+        if ctx.cancelled() {
+            cancelled = true;
+            break;
+        }
+    }
+    if cancelled || ctx.cancelled() {
+        let elapsed = ctx.elapsed_s();
+        ctx.line(&format!(
+            "[已取消] 用户在已用 {:.1} 秒取消测试（当前阶段：{phase}）",
+            elapsed
+        ));
+        ctx.stage(
+            "cancelled",
+            StageStatus::Wait,
+            "已取消测试",
+            format!("用户取消于 已用 {:.1} 秒（当前阶段：{phase}）；保留部分日志", elapsed),
+        );
+        return FlowConclusion {
+            cancelled: true,
+            summary: "已取消（部分日志）".to_string(),
+            where_line: format!("已取消于「{phase}」"),
+            suggestion: "可在方便时重新测试；已保留取消前的全部尝试记录。".to_string(),
+        };
+    }
+    if budget_hit {
+        ctx.line("时间预算用尽：停止后续采样，按已收集轮次给出结论");
+    }
+    let conclusion = conclusion_from_outcomes(&outcomes, true);
+    ctx.line(&format!("最终结论: {}", conclusion.summary));
+    ctx.stage(
+        "conclude",
+        if conclusion.is_ok() {
+            StageStatus::Ok
+        } else {
+            StageStatus::Fail
+        },
+        format!("最终结论：{}", conclusion.summary),
+        format!("{}；{}", conclusion.where_line, conclusion.suggestion),
+    );
+    conclusion
+}
+
 fn log_system_identity(
     ctx: &Ctx<'_>,
     spec: &DeviceSpec,
@@ -3335,6 +3862,16 @@ mod tests {
             "X98",
             "前行者 EWEADN X98 Pro"
         ));
+        assert!(user_claim_matches(
+            "狼蛛 AULA G7 Pro 耳机",
+            "AULA-G7Pro",
+            "狼蛛 G7pro"
+        ));
+        assert!(user_claim_matches(
+            "艾泰克 ATK A9 NK 鼠标",
+            "NK mouse NANO dongle",
+            "ATK A9"
+        ));
     }
 
     #[test]
@@ -3477,6 +4014,66 @@ mod tests {
         );
         assert_eq!(log_file_name(DiagMode::Normal, "???"), "diag-normal.txt");
         assert_eq!(log_file_name(DiagMode::Full, ""), "diag-full.txt");
+    }
+
+    #[test]
+    fn hidpp_open_failure_stages_and_log_show_win32_code() {
+        let (tx, rx) = mpsc::channel();
+        let shared = Rc::new(RefCell::new(Shared {
+            body: BoundedBody::new(),
+            attempt_no: 0,
+            attempt: AttemptStats::default(),
+            marks_seen: 0,
+            observed_frames: 0,
+            emit_io_stages: true,
+            tx,
+        }));
+        let req = DiagRequest {
+            spec: spec_serial_offline(),
+            label: "罗技 Logitech GPW5 雪豹 鼠标".to_string(),
+            mode: DiagMode::Normal,
+            actual_model: String::new(),
+            log_dir: std::env::temp_dir(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            marks: Arc::new(Mutex::new(DiagMarks::default())),
+            tx: mpsc::channel().0,
+        };
+        let ctx = Ctx {
+            req: &req,
+            start: Instant::now(),
+            op_deadline: Instant::now() + Duration::from_secs(3),
+            shared: shared.clone(),
+        };
+        let probe = hidpp::HidppDiagProbe {
+            path: r"\\?\hid#vid_046d&pid_c54d&mi_02&col02#8&1a2b3c&0&0000".to_string(),
+            collection: "FF00:0002 · 20B".to_string(),
+            report_len: 20,
+            slot: 1,
+            outcome: hidpp::HidppDiagOutcome::Blocked(hidpp::BlockedReason::OpenFailed {
+                win32: 32,
+            }),
+        };
+        log_hidpp_probe(&ctx, &probe, "普通测试读取");
+        let outcome = hidpp_probe_stages(&ctx, &probe, "attempt-1", false);
+        assert_eq!(outcome.summary(), "卡在打开接口（打开接口失败 · Win32 32）");
+        assert!(outcome.full_detail().contains("CreateFileW 失败 · Win32 32 ERROR_SHARING_VIOLATION"));
+        let failure = outcome.failure.expect("failure");
+        assert!(failure.suggestion.contains("G HUB"));
+        let log = shared.borrow().body.text.clone();
+        assert!(log.contains("打开接口失败 · Win32 32 ERROR_SHARING_VIOLATION"), "{log}");
+        assert!(log.contains("未发送任何查询帧"), "{log}");
+        let stages: Vec<DiagStage> = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                ProgressEvent::Stage(stage) => Some(stage),
+                _ => None,
+            })
+            .collect();
+        let open = stages.iter().find(|stage| stage.id == "attempt-1-open").expect("open stage");
+        assert_eq!(open.status, StageStatus::Fail);
+        assert_eq!(open.title, "打开接口失败 · Win32 32");
+        assert!(open.detail.contains("CreateFileW 失败 · Win32 32 ERROR_SHARING_VIOLATION"));
+        assert!(stages.iter().any(|stage| stage.id == "attempt-1-stop" && stage.title == "未继续"));
     }
 
     #[test]

@@ -7,6 +7,10 @@
 //!
 //! 雷蛇 Kraken V3 Pro（`1532:052C`）同样走 CDC，但使用 HCI 厂商命令：
 //! 发 28B `01 F3 FF 18 02 20 24` + 零，回 31B 命令完成事件；10% 档位电量在载荷第 3 字节。
+//!
+//! 音珀 EPOS / 森海塞尔 GSP 370 耳机（`1395:009A` / `1395:00AB`）走 921600 8N1、
+//! DTR 与 RTS 同时置位的 CDC 串口：发 4B `01 9C FC 00`，在 2 秒字节流里扫描
+//! `04 0E <length> 01 9C FC <status> <percent>`；无充电位，status `0x0C` 表示关机/离联。
 
 use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
@@ -44,6 +48,17 @@ const KRAKEN_EVENT_PREFIX: [u8; 10] = [
     0x04, 0x0E, 0x1C, 0x01, 0xF3, 0xFF, 0x00, 0x02, 0x20, 0x24,
 ];
 
+/// GSP 370 的只读查询帧：H4 事件头 + opcode `FC9C` + `00`。
+const GSP370_QUERY: [u8; 4] = [0x01, 0x9C, 0xFC, 0x00];
+/// GSP 370 串口波特率。
+const GSP370_BAUD: u32 = 921_600;
+/// 打开后等接收器/串口稳定，再清空接收缓冲的时间。
+const GSP370_SETTLE_MS: u64 = 500;
+/// 等应答的最长时间。
+const GSP370_TIMEOUT_MS: u64 = 2000;
+/// 应答字节流缓存上限（对端持续推事件时避免无限增长）。
+const GSP370_MAX_STREAM: usize = 4096;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SerialDevice {
     /// 设备接口路径，作为稳定身份键。
@@ -64,6 +79,8 @@ pub const KNOWN: &[(&str, &str, &str)] = &[
     ("3206", "0861", "Havit Fuxi-H6 耳机"),
     ("3206", "0871", "Havit Edge Wireless 耳机"),
     ("3206", "0881", "Havit H898 Wireless 耳机"),
+    ("1395", "009A", "森海塞尔 Sennheiser GSP 370 耳机"),
+    ("1395", "00AB", "音珀 EPOS GSP 370 耳机"),
 ];
 
 /// 设备库用：把 [`KNOWN`] 导出为具名通用通道型号（USB 串口电量）。
@@ -94,6 +111,10 @@ pub fn named_models() -> Vec<vxe_core::library::NamedChannelModel> {
                 ),
                 "054C" => ("索尼 Sony", "Sony INZONE H9 H7 USB 串口 耳机".to_owned()),
                 "3206" => ("Havit", "Havit Fuxi EH496W Edge H898 USB 串口 耳机".to_owned()),
+                "1395" => (
+                    "EPOS",
+                    "EPOS 音珀 Sennheiser GSP 370 USB 串口 耳机".to_owned(),
+                ),
                 _ => ("其他", label.to_string()),
             };
             let display = if let Some(stem) = label.strip_suffix("（有线）") {
@@ -119,6 +140,7 @@ enum SerialProtocol {
     Atk,
     Kraken,
     InzoneH9,
+    Gsp370,
 }
 
 impl SerialProtocol {
@@ -128,6 +150,8 @@ impl SerialProtocol {
             ("373B", "11CB" | "11CA" | "1204" | "1203") => Some(Self::Atk),
             ("3206", "0861" | "0871" | "0881") => Some(Self::Atk),
             ("054C", "0E53") => Some(Self::InzoneH9),
+            // 1395 是森海塞尔/音珀共用厂商号，只按 GSP 370 的两个 PID 精确匹配。
+            ("1395", "009A" | "00AB") => Some(Self::Gsp370),
             _ => None,
         }
     }
@@ -137,12 +161,13 @@ impl SerialProtocol {
             Self::Atk => FRAME_LEN,
             Self::Kraken => KRAKEN_QUERY.len(),
             Self::InzoneH9 => 12,
+            Self::Gsp370 => GSP370_QUERY.len(),
         }
     }
 
-    /// Razer 的 CDC 通道要求 DTR 置位后才回应。
+    /// Razer 的 CDC 通道要求 DTR 置位后才回应；GSP 370 要求 DTR 与 RTS 同时置位。
     fn needs_dtr(self) -> bool {
-        self == Self::Kraken
+        matches!(self, Self::Kraken | Self::Gsp370)
     }
 }
 
@@ -174,6 +199,66 @@ fn parse_kraken_reply(stream: &[u8]) -> Option<(u8, bool)> {
         return None;
     }
     Some((level, flags & 0x04 != 0))
+}
+
+/// GSP 370 字节流扫描结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gsp370Scan {
+    /// 收全的合法电量帧（GSP 370 无充电位，充电固定 `false`）。
+    Reading(u8),
+    /// 收到完整应答但无有效读数：`status=0x0C`（关机/离联）或非法状态/长度/越界百分比。
+    NoReading,
+    /// 找到候选帧头但帧未收全，继续等更多字节（不是失败）。
+    Incomplete,
+    /// 已收字节里还没有候选帧。
+    NoFrame,
+}
+
+/// 在 GSP 370 已收字节流里扫描 `04 0E <length> 01 9C FC <status> [<percent>]`。
+///
+/// 流里可能夹着接收器自身事件（`04 E9 00`、`04 E8 00`）和其他命令应答，所以按字节
+/// 窗口扫描而不是固定偏移，也不假设固定包长；`length` 是帧头后剩余字节数
+/// （`01 9C FC <status> [<percent>]`）。
+fn scan_gsp370_reply(stream: &[u8]) -> Gsp370Scan {
+    let mut i = 0;
+    while i + 5 < stream.len() {
+        if stream[i] == 0x04
+            && stream[i + 1] == 0x0E
+            && stream[i + 3] == 0x01
+            && stream[i + 4] == 0x9C
+            && stream[i + 5] == 0xFC
+        {
+            let length = stream[i + 2] as usize;
+            if length < 4 {
+                // 长度不足 4 的候选帧不可能含 `01 9C FC <status>`，按噪声跳过继续找。
+                i += 1;
+                continue;
+            }
+            if i + 3 + length > stream.len() {
+                // 帧头匹配但载荷未收全：等待更多字节，不能当失败也不能提前读数。
+                return Gsp370Scan::Incomplete;
+            }
+            let status = stream[i + 6];
+            if status == 0x0C {
+                // 0x0C = 耳机关机或超出范围；不能把无电量当成 0%。
+                return Gsp370Scan::NoReading;
+            }
+            if status == 0x00 && length == 5 && stream[i + 7] <= 100 {
+                return Gsp370Scan::Reading(stream[i + 7]);
+            }
+            return Gsp370Scan::NoReading;
+        }
+        i += 1;
+    }
+    Gsp370Scan::NoFrame
+}
+
+/// 扫描结果 → 对外读数 `(电量, 充电)`；无充电位，充电固定 `false`。
+fn gsp370_reading(scan: Gsp370Scan) -> Option<(u8, bool)> {
+    match scan {
+        Gsp370Scan::Reading(level) => Some((level, false)),
+        _ => None,
+    }
 }
 
 #[repr(C)]
@@ -294,6 +379,83 @@ fn open_serial_with(path: &str, dcb: Dcb, limits: CommTimeouts) -> Option<HANDLE
 /// 打开一个串口设备接口并配好 9600 8N1；失败返回 `None`。
 fn open_serial(path: &str) -> Option<HANDLE> {
     open_serial_with(path, dcb_9600_8n1(), timeouts())
+}
+
+// ---- 音珀 EPOS / 森海塞尔 GSP 370（1395:009A / 00AB，921600 串口字节流） ----
+
+/// GSP 370：921600 8N1、无校验无流控、DTR 与 RTS 同时置位（复用 INZONE 的 DCB 布局）。
+fn dcb_gsp370() -> Dcb {
+    dcb_inzone(GSP370_BAUD)
+}
+
+/// 单次读最多等 100 ms（对应上游 `ReadTimeout=100`），写最多等 1 秒。
+fn timeouts_gsp370() -> CommTimeouts {
+    CommTimeouts {
+        read_interval_timeout: 50,
+        read_total_timeout_multiplier: 0,
+        read_total_timeout_constant: 100,
+        write_total_timeout_multiplier: 0,
+        write_total_timeout_constant: 1000,
+    }
+}
+
+fn gsp370_read_chunk(handle: HANDLE, stream: &mut Vec<u8>) -> bool {
+    let mut buffer = [0u8; 256];
+    let mut got = 0u32;
+    // SAFETY: `handle` 是有效串口句柄，`buffer` 是 256 字节可写缓冲；超时由 COMMTIMEOUTS 兜底。
+    let ok = unsafe { ReadFile(handle, Some(&mut buffer), Some(&mut got), None) };
+    if ok.is_err() {
+        return false;
+    }
+    if got > 0 {
+        let room = GSP370_MAX_STREAM.saturating_sub(stream.len());
+        let take = (got as usize).min(room);
+        stream.extend_from_slice(&buffer[..take]);
+    }
+    true
+}
+
+/// 打开串口 → 等 500 ms 稳定 → 清空接收缓冲 → 写 `01 9C FC 00` → 2 秒内流式读并扫描。
+///
+/// 端口被占用（如 EPOS Gaming Suite 正在运行）或应答无效时安静返回 `None`。
+fn query_gsp370(path: &str) -> Option<(u8, bool)> {
+    let handle = open_serial_with(path, dcb_gsp370(), timeouts_gsp370())?;
+    // 打开后等串口/接收器稳定，并丢弃这期间收到的杂字节。
+    std::thread::sleep(Duration::from_millis(GSP370_SETTLE_MS));
+    // SAFETY: `handle` 有效；PURGE_RXCLEAR(0x0008) 是文档化 kernel32 操作，清空接收缓冲。
+    let _ = unsafe { PurgeComm(handle, 0x0008) };
+
+    let mut written = 0u32;
+    // SAFETY: `handle` 有效，`GSP370_QUERY` 是完整可读的 4 字节缓冲。
+    let wrote = unsafe { WriteFile(handle, Some(&GSP370_QUERY), Some(&mut written), None) };
+    if wrote.is_err() || written as usize != GSP370_QUERY.len() {
+        // SAFETY: `handle` 有效且只在这里关闭一次。
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(GSP370_TIMEOUT_MS);
+    let mut stream = Vec::new();
+    let result = loop {
+        let scan = scan_gsp370_reply(&stream);
+        if let Some(reading) = gsp370_reading(scan) {
+            break Some(reading);
+        }
+        if scan == Gsp370Scan::NoReading {
+            // 完整应答但无读数（关机/离联或非法状态/长度/越界百分比），不用再等。
+            break None;
+        }
+        if Instant::now() >= deadline || stream.len() >= GSP370_MAX_STREAM {
+            break None;
+        }
+        // `gsp370_read_chunk` 失败表示串口读错误/设备掉线，按本次无读数处理。
+        if !gsp370_read_chunk(handle, &mut stream) {
+            break None;
+        }
+    };
+    // SAFETY: `handle` 有效且只在这里关闭一次。
+    unsafe { CloseHandle(handle) };
+    result
 }
 
 // ---- Sony INZONE H9 / H7 第一代接收器（054C:0E53，串口 HCI 事件） ----
@@ -473,6 +635,10 @@ fn query(path: &str, protocol: SerialProtocol) -> Option<(u8, bool)> {
     if protocol == SerialProtocol::InzoneH9 {
         return query_inzone(path);
     }
+    if protocol == SerialProtocol::Gsp370 {
+        // GSP 370 是变长字节流，不能走下面的单帧 64B 读取分支。
+        return query_gsp370(path);
+    }
     let handle = open_serial(path)?;
     if protocol.needs_dtr() {
         // SAFETY: `handle` 已成功打开；`SET_DTR` 是文档化的 kernel32 操作码。
@@ -487,7 +653,7 @@ fn query(path: &str, protocol: SerialProtocol) -> Option<(u8, bool)> {
     match protocol {
         SerialProtocol::Atk => frame[..QUERY_BATTERY.len()].copy_from_slice(&QUERY_BATTERY),
         SerialProtocol::Kraken => frame.copy_from_slice(&KRAKEN_QUERY),
-        // InzoneH9 已在函数开头提前返回。
+        // InzoneH9 / Gsp370 已在函数开头提前返回。
         _ => return None,
     }
 
@@ -595,8 +761,9 @@ pub fn diagnose_target(addr: &str) -> crate::diag::TargetProbe {
 #[cfg(test)]
 mod tests {
     use super::{
-        KRAKEN_EVENT_PREFIX, KRAKEN_QUERY, PROFILE_ID, SerialProtocol, inzone_find_event,
-        inzone_request, parse_kraken_reply, parse_level,
+        Dcb, GSP370_QUERY, Gsp370Scan, KRAKEN_EVENT_PREFIX, KRAKEN_QUERY, PROFILE_ID,
+        SerialProtocol, dcb_gsp370, gsp370_reading, inzone_find_event, inzone_request,
+        named_models, parse_kraken_reply, parse_level, scan_gsp370_reply, timeouts_gsp370,
     };
     use crate::util::ids_of;
 
@@ -703,5 +870,120 @@ mod tests {
         // 帧太短。
         assert_eq!(parse_level(&[0x02]), None);
         assert_eq!(parse_level(&[]), None);
+    }
+
+    #[test]
+    fn gsp370_scan_handles_reading_asleep_and_partial_frames() {
+        // 正常读数：04 0E 05 01 9C FC 00 50 → 80%，无充电位（固定 false）。
+        let battery = [0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00, 0x50];
+        let scan = scan_gsp370_reply(&battery);
+        assert_eq!(scan, Gsp370Scan::Reading(80));
+        assert_eq!(gsp370_reading(scan), Some((80, false)));
+
+        // 100% 边界合法。
+        let full = [0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00, 0x64];
+        assert_eq!(gsp370_reading(scan_gsp370_reply(&full)), Some((100, false)));
+
+        // 关机/离联：04 0E 04 01 9C FC 0C → 完整应答但无电量（不得伪造 0%）。
+        let asleep = [0x04, 0x0E, 0x04, 0x01, 0x9C, 0xFC, 0x0C];
+        assert_eq!(scan_gsp370_reply(&asleep), Gsp370Scan::NoReading);
+        assert_eq!(gsp370_reading(scan_gsp370_reply(&asleep)), None);
+
+        // 未收全：缺 percent 字节 → 继续等待，不能误判为 80%。
+        let partial = [0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00];
+        assert_eq!(scan_gsp370_reply(&partial), Gsp370Scan::Incomplete);
+        assert_eq!(gsp370_reading(scan_gsp370_reply(&partial)), None);
+
+        // 流式分段：先只有帧头 + 部分载荷，再补齐剩余字节。
+        let mut split = vec![0x04, 0xE9, 0x00];
+        split.extend_from_slice(&battery[..6]);
+        assert_eq!(scan_gsp370_reply(&split), Gsp370Scan::Incomplete);
+        split.extend_from_slice(&battery[6..]);
+        assert_eq!(gsp370_reading(scan_gsp370_reply(&split)), Some((80, false)));
+
+        // 非法 status / 越界 percent / 非法 length → 无有效读数。
+        let bad_status = [0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x01, 0x50];
+        assert_eq!(scan_gsp370_reply(&bad_status), Gsp370Scan::NoReading);
+        assert_eq!(gsp370_reading(scan_gsp370_reply(&bad_status)), None);
+        let over = [0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00, 101];
+        assert_eq!(scan_gsp370_reply(&over), Gsp370Scan::NoReading);
+        let bad_len = [0x04, 0x0E, 0x04, 0x01, 0x9C, 0xFC, 0x00];
+        assert_eq!(scan_gsp370_reply(&bad_len), Gsp370Scan::NoReading);
+
+        // 无候选帧 / 空流。
+        assert_eq!(
+            scan_gsp370_reply(&[0x04, 0xE9, 0x00, 0x04, 0xE8, 0x00]),
+            Gsp370Scan::NoFrame
+        );
+        assert_eq!(scan_gsp370_reply(&[]), Gsp370Scan::NoFrame);
+    }
+
+    #[test]
+    fn gsp370_skips_events_garbage_and_bad_length_before_reply() {
+        // 前置垃圾 + 接收器自身事件 04 E9 00 / 04 E8 00 + 长度不足 4 的伪候选帧，
+        // 仍应继续扫描并找到后面的真实电量帧。
+        let mut mixed = vec![0xFF, 0x04, 0xE9, 0x00, 0x12, 0x04, 0xE8, 0x00];
+        mixed.extend_from_slice(&[0x04, 0x0E, 0x03, 0x01, 0x9C, 0xFC, 0x00]);
+        mixed.extend_from_slice(&[0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00, 0x50]);
+        assert_eq!(scan_gsp370_reply(&mixed), Gsp370Scan::Reading(80));
+
+        // 正常应答前有 04 E9 00 / 04 E8 00 与另一命令的应答。
+        let mut with_other = vec![0x04, 0xE9, 0x00, 0x04, 0xE8, 0x00];
+        with_other.extend_from_slice(&[0x04, 0x0E, 0x05, 0x01, 0xAB, 0xCD, 0x00, 0x7F]);
+        with_other.extend_from_slice(&[0x04, 0x0E, 0x05, 0x01, 0x9C, 0xFC, 0x00, 0x3C]);
+        assert_eq!(scan_gsp370_reply(&with_other), Gsp370Scan::Reading(60));
+
+        // 只有事件与噪声时不会误报读数。
+        assert_eq!(
+            scan_gsp370_reply(&[0xFF, 0x04, 0xE9, 0x00, 0x04, 0xE8, 0x00, 0x00]),
+            Gsp370Scan::NoFrame
+        );
+    }
+
+    #[test]
+    fn gsp370_protocol_baud_dcb_and_named_models() {
+        // 1395 只按 GSP 370 的两个 PID 命中；其他 1395 设备（如 H3PRO/GSP 670）不走串口。
+        assert_eq!(
+            SerialProtocol::for_ids("1395", "009A"),
+            Some(SerialProtocol::Gsp370)
+        );
+        assert_eq!(
+            SerialProtocol::for_ids("1395", "00AB"),
+            Some(SerialProtocol::Gsp370)
+        );
+        assert_eq!(SerialProtocol::for_ids("1395", "0303"), None);
+        assert_eq!(SerialProtocol::for_ids("1395", "0101"), None);
+        assert_eq!(SerialProtocol::for_ids("1395", "0000"), None);
+        assert_eq!(SerialProtocol::Gsp370.frame_len(), 4);
+        assert!(SerialProtocol::Gsp370.needs_dtr());
+        assert_eq!(GSP370_QUERY, [0x01, 0x9C, 0xFC, 0x00]);
+
+        // 921600 8N1、无校验无流控、DTR 与 RTS 同时置位。
+        let dcb = dcb_gsp370();
+        assert_eq!(dcb.dcblength as usize, std::mem::size_of::<Dcb>());
+        assert_eq!(dcb.baudrate, 921_600);
+        assert_eq!(dcb.fflags, 0x1 | 0x10 | 0x1000);
+        assert_eq!(dcb.bytesize, 8);
+        assert_eq!(dcb.parity, 0);
+        assert_eq!(dcb.stopbits, 0);
+        let limits = timeouts_gsp370();
+        assert!(limits.read_total_timeout_constant <= 100);
+        assert_eq!(limits.write_total_timeout_constant, 1000);
+
+        // 具名通用通道：两个 GSP 370 条目都带（USB 串口）后缀，归入内置 EPOS 品牌。
+        let named = named_models();
+        let sennheiser = named
+            .iter()
+            .find(|model| model.label == "森海塞尔 Sennheiser GSP 370 耳机（USB 串口）")
+            .expect("Sennheiser GSP 370 named model");
+        assert_eq!(sennheiser.vendor, "EPOS");
+        assert_eq!(sennheiser.ids, vec!["1395:009A".to_owned()]);
+        assert_eq!(sennheiser.keywords, "EPOS 音珀 Sennheiser GSP 370 USB 串口 耳机");
+        let epos = named
+            .iter()
+            .find(|model| model.label == "音珀 EPOS GSP 370 耳机（USB 串口）")
+            .expect("EPOS GSP 370 named model");
+        assert_eq!(epos.vendor, "EPOS");
+        assert_eq!(epos.ids, vec!["1395:00AB".to_owned()]);
     }
 }

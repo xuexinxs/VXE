@@ -528,6 +528,37 @@ const DEVICE_GAMEPAD: &str = concat!(
     r#"<circle cx="10.75" cy="7.25" r="1.25"/></g>"#,
 );
 
+/// IconMCP (MIT) Devices `usb-lock`（Locked USB）：接口被占用/读不到时的行内标记。
+const DEVICE_USB_LOCK: &str = concat!(
+    r#"<g><path d="M5.75 6 L5.75 2.55 C5.75 2.108 6.108 1.75 6.55 1.75 L9.45 1.75 C9.892 1.75 10.25 2.108 10.25 2.55 L10.25 6"/>"#,
+    r#"<line x1="7.25" y1="3.75" x2="8.75" y2="3.75"/>"#,
+    r#"<rect x="4.25" y="6" width="7.5" height="8.25" rx="2"/>"#,
+    r#"<path d="M6.75 10 V9.25 A1.25 1.25 0 0 1 9.25 9.25 V10"/>"#,
+    r#"<rect x="6" y="10" width="4" height="2.25" rx="0.6"/></g>"#,
+);
+
+/// Locked USB 的完整 SVG 文档（与设备图标同一 16 单位/1.2 描边体系）。
+pub fn locked_usb_svg() -> String {
+    format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" "#,
+            r#"stroke="currentColor" stroke-width="{stroke}" stroke-linecap="round" "#,
+            r#"stroke-linejoin="round">{body}</svg>"#
+        ),
+        stroke = DEVICE_STROKE_WIDTH,
+        body = DEVICE_USB_LOCK,
+    )
+}
+
+/// 渲染 Locked USB 图标（阻塞/读不到设备专用）。
+pub fn locked_usb_icon(size_px: f32, color: impl Into<Hsla>) -> impl IntoElement {
+    let data = locked_usb_svg();
+    svg()
+        .data(data.as_bytes())
+        .size(px(clamp_size(size_px)))
+        .text_color(color)
+}
+
 /// The static geometry for a device icon.
 pub const fn device_body(name: DeviceIconName) -> &'static str {
     match name {

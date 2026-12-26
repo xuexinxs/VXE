@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(row.why, Some(WhyReason::Protocol("hidpp".to_owned())));
 
         let vid = catalog.layout("373B:10C9", LibraryTab::All, 24.8);
-        assert_eq!(vid.tab_counts[0], 5);
+        assert_eq!(vid.tab_counts[0], 6);
         let row = &vid.cards[0].rows[0];
         assert_eq!(row.why, Some(WhyReason::Vids("373B:10C9".to_owned())));
         assert_eq!(row.why.as_ref().unwrap().prefix(), "VID:PID ");

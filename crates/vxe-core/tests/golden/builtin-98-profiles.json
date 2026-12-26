@@ -315,7 +315,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "g-helper：0B05:1AD3，MI_03，FF00:0001，CC 12 07；level[6] 左耳（右耳/仓另字节）。",
+  "notes": "来源 g-helper 与 battery-hub 2.1.4（table.js）：0B05:1AD3，MI_03，FF00:0001，CC 12 07 电量（[6]/[7] 左/右耳，取 1..100 较低值）；CC 12 08 充电（[5]&0x03 非零，0xFF 视为未知）；FF AA 为 NAK/休眠，读取时跳过非目标帧。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
@@ -337,18 +337,80 @@
   },
   "request": {
     "transport": "write_read",
-    "payload": [
-      204,
-      18,
-      7
-    ],
+    "payload": [],
     "out_len": 64,
     "in_len": 64,
     "report_id": null,
     "read_matching": false,
     "write_mode": "set_output_report",
     "transform": "none",
-    "access": "write"
+    "access": "write",
+    "steps": [
+      {
+        "action": "write",
+        "payload": [
+          204,
+          18,
+          7
+        ],
+        "wait_ms": 60,
+        "expect": [],
+        "in_len": null
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            204
+          ],
+          [
+            1,
+            18
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "in_len": 64
+      },
+      {
+        "action": "write",
+        "payload": [
+          204,
+          18,
+          8
+        ],
+        "wait_ms": 60,
+        "expect": [],
+        "in_len": null,
+        "optional": true
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            204
+          ],
+          [
+            1,
+            18
+          ],
+          [
+            2,
+            8
+          ]
+        ],
+        "in_len": 64,
+        "optional": true
+      }
+    ]
   },
   "response": {
     "markers": [
@@ -378,19 +440,21 @@
     "level": {
       "offset": 6,
       "encoding": "u8",
-      "min": 0,
+      "min": 1,
       "max": 100,
       "scale": 1.0,
       "add": 0.0,
       "mask": null,
-      "anchor": null
+      "anchor": null,
+      "frame": 0
     },
     "charging": {
-      "offset": null,
+      "offset": 5,
       "nonzero": true,
       "when_charging": null,
-      "mask": null,
-      "anchor": null
+      "mask": 3,
+      "anchor": null,
+      "frame": 1
     }
   },
   "sampling": {
@@ -936,7 +1000,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 GearPower（g-helper 协议）：OUT CC 12 07，回包同前缀，电量 offset 6。Voltide 交叉确认（DELTA II 1AFA/1D41、PELTA 1B82/1B84，SpeedNova 一代共用帧）；quiet-battery/huaimuv1llain（仅取协议事实）：充电另发 CC 12 08，回包 [5] 0 未充 / 1 充电 / 其他未知。VXE 侧未实机验证。",
+  "notes": "来源 GearPower（g-helper 协议）、ferloom rog_pelta.rs、HaloBattery AsusProvider 与 vigil-watt asus-rog.md（仅取协议事实）：64B 输出 CC 12 07，回包 [6] 电量；CC 12 08 回包 [5] 1=充电、0=未充，充电查询失败只置未知不丢电量；Delta II 1AFA/1D41 部分固件 07 读不到电量时回退 CC 12 09（回包 [5] 电量）；回包 [1..2] 或 [5..6] 为 FF AA 表示休眠/NAK，读取时跳过 CC 12 0E/09 等推送事件帧。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "0B05",
@@ -1001,9 +1065,68 @@
           [
             0,
             204
+          ],
+          [
+            1,
+            18
+          ],
+          [
+            2,
+            7
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            4,
+            0
           ]
         ],
-        "in_len": 64
+        "in_len": 64,
+        "optional": true
+      },
+      {
+        "action": "write",
+        "payload": [
+          204,
+          18,
+          9
+        ],
+        "wait_ms": 60,
+        "expect": [],
+        "in_len": null,
+        "when": "level_missing"
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            204
+          ],
+          [
+            1,
+            18
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            4,
+            0
+          ]
+        ],
+        "in_len": 64,
+        "optional": true,
+        "when": "level_missing"
       },
       {
         "action": "write",
@@ -1014,7 +1137,9 @@
         ],
         "wait_ms": 60,
         "expect": [],
-        "in_len": null
+        "in_len": null,
+        "optional": true,
+        "when": "level_known"
       },
       {
         "action": "read",
@@ -1024,9 +1149,27 @@
           [
             0,
             204
+          ],
+          [
+            1,
+            18
+          ],
+          [
+            2,
+            8
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            4,
+            0
           ]
         ],
-        "in_len": 64
+        "in_len": 64,
+        "optional": true,
+        "when": "level_known"
       }
     ]
   },
@@ -1051,7 +1194,11 @@
       "add": 0.0,
       "mask": null,
       "anchor": null,
-      "frame": 0
+      "frame": 0,
+      "fallback": {
+        "offset": 5,
+        "frame": 1
+      }
     },
     "charging": {
       "offset": 5,
@@ -1059,7 +1206,7 @@
       "when_charging": 1,
       "mask": null,
       "anchor": null,
-      "frame": 1
+      "frame": 2
     }
   },
   "sampling": {
@@ -1490,7 +1637,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 Voltide（ATK HUB app.asar bolutek 协议逆向）：FF90 口 64 字节 55 65 01（命令 0x65，目标 0x01 耳机）；回包 55 65 PP SS…，电量 offset 2，offset 3 = 2 放电 / 3 充电 / 4 满。必须走 FF90（FF82 拒收），写入用 WriteFile 非 SetOutputReport。",
+  "notes": "来源 Voltide（ATK HUB app.asar bolutek 协议逆向）、BrimDeck AtkHeadsets.cs 与 wushuai myfinder atk_headset.py：FF90:0001 口 64 字节 55 65 01（命令 0x65，目标 0x01 耳机）；回包 55 65 PP SS…，电量 offset 2，offset 3 = 2 放电 / 3 充电 / 4 满 / 1A 离线；必须走 FF90（FF82 拒收），写入用 WriteFile 非 SetOutputReport。373B:1262 接收器 / 1261 线材为 N9 V2 Ultimate，12D4 / 12D3 为 N9 V2 PRO，12D6 / 12D5 为 N9 V2 ULTRA，线材与接收器同帧；同族 10D6:B011 / 10D6:0016。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "373B",
@@ -1499,7 +1646,17 @@
     },
     {
       "vid": "373B",
+      "pid": "1261",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
       "pid": "12D6",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "12D5",
       "wired_pid": ""
     },
     {
@@ -1510,6 +1667,11 @@
     {
       "vid": "373B",
       "pid": "12D4",
+      "wired_pid": ""
+    },
+    {
+      "vid": "373B",
+      "pid": "12D3",
       "wired_pid": ""
     },
     {
@@ -2228,6 +2390,16 @@
     {
       "vid": "38A6",
       "pid": "28FD",
+      "wired_pid": ""
+    },
+    {
+      "vid": "38A6",
+      "pid": "28FB",
+      "wired_pid": ""
+    },
+    {
+      "vid": "38A6",
+      "pid": "2F1E",
       "wired_pid": ""
     }
   ],
@@ -5210,7 +5382,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "协议事实来源 HyperBatteryMonitor 999d40bc1502d6e932c5c3df4e6a32d5f00c7158 Devices/Cloud3SAlternateReceiverDevice.cs；ferloom（GPL-3.0，仅取事实）补充 03F0:06BE/03C6 同一应答。精确03F0:02CC/06BE/03C6、01C0:0001；仅查询selector06电量。充电selector48未接入；本地尚未真实硬件验收。",
+  "notes": "协议事实来源 HyperBatteryMonitor 999d40bc1502d6e932c5c3df4e6a32d5f00c7158 Devices/Cloud3SAlternateReceiverDevice.cs；ferloom（GPL-3.0，仅取事实）补充 03F0:06BE/03C6 同一应答；battery-hub 2.1.4（table.js）补：selector 06 回包 [6..8] 全零视为无读数/休眠；新增充电查询 selector 48（0C 02 03 01 00 48，回包 [6]：1=充电，2=满/非充）。精确03F0:02CC/06BE/03C6、01C0:0001。仅查询，只读；VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "03F0",
@@ -5251,21 +5423,86 @@
   },
   "request": {
     "transport": "write_read",
-    "payload": [
-      12,
-      2,
-      3,
-      1,
-      0,
-      6
-    ],
+    "payload": [],
     "out_len": null,
     "in_len": null,
     "report_id": null,
     "read_matching": true,
     "write_mode": "write_file",
     "transform": "none",
-    "access": "write"
+    "access": "write",
+    "steps": [
+      {
+        "action": "write",
+        "payload": [
+          12,
+          2,
+          3,
+          1,
+          0,
+          6
+        ],
+        "wait_ms": 30,
+        "expect": [],
+        "in_len": null
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            12
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            5,
+            6
+          ]
+        ],
+        "in_len": null
+      },
+      {
+        "action": "write",
+        "payload": [
+          12,
+          2,
+          3,
+          1,
+          0,
+          72
+        ],
+        "wait_ms": 0,
+        "expect": [],
+        "in_len": null,
+        "optional": true
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            12
+          ],
+          [
+            5,
+            72
+          ]
+        ],
+        "in_len": null,
+        "optional": true
+      }
+    ]
   },
   "response": {
     "markers": [
@@ -5304,14 +5541,16 @@
       "scale": 1.0,
       "add": 0.0,
       "mask": null,
-      "anchor": null
+      "anchor": null,
+      "frame": 0
     },
     "charging": {
-      "offset": null,
+      "offset": 6,
       "nonzero": true,
-      "when_charging": null,
+      "when_charging": 1,
       "mask": null,
-      "anchor": null
+      "anchor": null,
+      "frame": 1
     }
   },
   "sampling": {
@@ -5333,7 +5572,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 myfinder-device-battery（HeadsetControl hyperx_cloud_2_wireless 同源）：FF90/0303 口 52 字节 06 FF BB 02（cmd 02=电量）；回包 06 FF BB 02…，电量 offset 7。充电需另发 cmd 03（单查询 schema 不含）。0x0696 旧款 / 0x018B 新款。",
+  "notes": "来源 myfinder-device-battery（HeadsetControl hyperx_cloud_2_wireless 同源）与 battery-hub 2.1.4（table.js）：FF90/0303 口 52 字节 06 FF BB 02（cmd 02=电量）；回包 06 FF BB 02…，电量 offset 7；回包 [5..7] 全零视为无读数（read_matching 跳过零帧）；充电需另发 cmd 03（单查询 schema 不含）。0x0696 旧款 / 0x018B 新款（HP 时期），0x0C8C Cloud Flight PS、0x0D93 Stinger 2 共用本协议。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "03F0",
@@ -5373,13 +5612,26 @@
     "out_len": null,
     "in_len": null,
     "report_id": null,
-    "read_matching": false,
+    "read_matching": true,
     "write_mode": "write_file",
     "transform": "none",
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        0,
+        6
+      ],
+      [
+        1,
+        255
+      ],
+      [
+        2,
+        187
+      ]
+    ],
     "exact_length": null,
     "min_length": 8,
     "transform": "none",
@@ -5427,7 +5679,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 myfinder-device-battery（HyperHeadset cloud_iii_wireless，NGENUITY USBPcap 对照）：FF13/0001 口 62 字节 66 89（cmd 089=电量）；回包 66 89 或 66 0D，电量 offset 4（[2]/[3] 全零为无读数）。充电需另发 66 8A。05B7/0C9D/0FCC=Cloud III，0995/0795=Cloud II Core。部分接收器只收 Feature 报文（write 报错 1 时读不到）。",
+  "notes": "来源 myfinder-device-battery（HyperHeadset cloud_iii_wireless，NGENUITY USBPcap 对照）与 battery-hub 2.1.4（table.js）：FF13/0001 口 62 字节 66 89（cmd 089=电量）；回包 66 89 或 66 0D，电量 [4]；[2..4] 全零为零帧/休眠；充电另发 66 8A（回包 66 8A 或 66 0C，[2] 1=充电 2=满/非充）。05B7/0C9D/0FCC=Cloud III，0995/0795=Cloud II Core。部分接收器只收 Feature 报文（write 报错 1 时读不到）。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "03F0",
@@ -5463,17 +5715,62 @@
   },
   "request": {
     "transport": "write_read",
-    "payload": [
-      102,
-      137
-    ],
+    "payload": [],
     "out_len": null,
     "in_len": null,
     "report_id": null,
     "read_matching": false,
     "write_mode": "write_file",
     "transform": "none",
-    "access": "write"
+    "access": "write",
+    "steps": [
+      {
+        "action": "write",
+        "payload": [
+          102,
+          137
+        ],
+        "wait_ms": 30,
+        "expect": [],
+        "in_len": null
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            102
+          ]
+        ],
+        "in_len": null
+      },
+      {
+        "action": "write",
+        "payload": [
+          102,
+          138
+        ],
+        "wait_ms": 0,
+        "expect": [],
+        "in_len": null,
+        "optional": true
+      },
+      {
+        "action": "read",
+        "payload": [],
+        "wait_ms": 0,
+        "expect": [
+          [
+            0,
+            102
+          ]
+        ],
+        "in_len": null,
+        "optional": true
+      }
+    ]
   },
   "response": {
     "markers": [],
@@ -5496,14 +5793,16 @@
       "scale": 1.0,
       "add": 0.0,
       "mask": null,
-      "anchor": null
+      "anchor": null,
+      "frame": 0
     },
     "charging": {
-      "offset": null,
+      "offset": 2,
       "nonzero": true,
-      "when_charging": null,
+      "when_charging": 1,
       "mask": null,
-      "anchor": null
+      "anchor": null,
+      "frame": 1
     }
   },
   "sampling": {
@@ -7057,13 +7356,13 @@
 # mchose-a7-v3
 {
   "id": "mchose-a7-v3",
-  "label": "迈从 A7 V3 Pro / Ultra+ 鼠标",
+  "label": "迈从 MCHOSE 0x4D 鼠标（A5 V3 / A7 V3 / K7 V2 等）",
   "vendor": "迈从 MCHOSE",
-  "keywords": "K7 V2 Ultra+ A7 V3 迈从 Pro",
+  "keywords": "K7 V2 A7 V3 A5 V3 迈从 Pro 鼠标",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 myfinder-device-battery（OpenMouse V3 codec，#535 实机 84%）：FF01/0001 口 64 字节 4D 01 01 00 00 09 00 00 08（cmd 0x0900 只读电源查询，带 XOR）；回包 4D 01 …，cmd 回显 [4:6]=00 09，data@8：VID 3837、link 非零、offset 19=充电非零、offset 20=电量 0-100。3837:1018/1014。",
+  "notes": "来源 myfinder-device-battery（OpenMouse V3 codec，#535 实机 84%）、battery-hub table.js:2426（productIds 1014…4041，f[8]==0xFF 未就绪跳过、f[20] 1..100、f[19]==1 充电）与 vigil-watt mchose.md §3.1–3.3（真机样本 4D 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 64 00 08 E4 EF）：FF01:0001 口 64 字节 4D 01 01 00 00 09 00 00 08（cmd 0x0900 只读电源查询，XOR 校验）；回包长度≥21、[0]=4D、[4]=0、[5]=9，[8]=配对 VID 低字节（0xFF 未就绪跳过），[19]=充电（0 正常 / 1 充电 / 2 满电，非零按充电），[20]=电量 1..100（0 视为尚未算出，拒绝回显）。通用 dongle 1014/1018 多型号共用；覆盖 A5 V3（本体 4035/4042/4026/4034）、A7 V3、K7 V2（本体 403B/4027/403C/4028）等。3837:4042 与 mchose-gmouse（G3 V2 Pro，FF01:0010）共用 PID，按界面 usage/型号分流。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "3837",
@@ -7104,6 +7403,41 @@
       "vid": "3837",
       "pid": "4031",
       "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4035",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4042",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4026",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4034",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "403B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "4027",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3837",
+      "pid": "403C",
+      "wired_pid": ""
     }
   ],
   "match": {
@@ -7125,30 +7459,43 @@
       0,
       8
     ],
-    "out_len": null,
-    "in_len": null,
+    "out_len": 64,
+    "in_len": 64,
     "report_id": null,
-    "read_matching": false,
+    "read_matching": true,
     "write_mode": "write_file",
     "transform": "none",
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        0,
+        77
+      ],
+      [
+        4,
+        0
+      ],
+      [
+        5,
+        9
+      ]
+    ],
     "exact_length": null,
     "min_length": 21,
     "transform": "none",
     "any_markers": [],
     "status": {
-      "offset": 5,
+      "offset": null,
       "ok_values": [
-        9
+        0
       ]
     },
     "level": {
       "offset": 20,
       "encoding": "u8",
-      "min": 0,
+      "min": 1,
       "max": 100,
       "scale": 1.0,
       "add": 0.0,
@@ -8387,11 +8734,16 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 Rainy75Desktop：320F:5088、FF1C:0092、Report ID 04；查询帧 04 20 00 1A 06，回包 [3]=1A、[8]=电量、[9]=充电状态。与 VGN V98 Pro 共用 VID/PID，添加时需由用户按型号选择。该协议源于网页驱动逆向。",
+  "notes": "来源 ferloom evision.rs（#1056/#1061 车主 frames、#1034 0% 误报、#1272 请求帧被当键击）：320F:5088 接收器 / 320F:5055 有线，FF1C:0092 64B 报告 04；慢协议请求固定 04 20 00 1A 06（seq/校验 0x0020、arg=6），20 秒窗口每 1.5 秒重发，每次发送前要求系统空闲 ≥500ms；回包长度≥10、[0]=04、[1..2]=20 00、[3]=1A、[5]=[6]=0；回显（[8]=0 且 [9]=0）丢弃；慢路径电量 [8] 必须 1..=100（0 不算有效），[9] 状态 ≤2（0 电池、1/2 充电）；慢读在后台线程缓存，成功非充电 10 分钟再问、充电或无应答 2 分钟重试、保留约 1 小时，连续失败 2 次本次运行停止再试。与 VGN V98 Pro 共用 VID/PID，添加时需由用户按型号选择。上游仅有车主帧、未实机验证；VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "320F",
       "pid": "5088",
+      "wired_pid": ""
+    },
+    {
+      "vid": "320F",
+      "pid": "5055",
       "wired_pid": ""
     }
   ],
@@ -8410,8 +8762,8 @@
       26,
       6
     ],
-    "out_len": null,
-    "in_len": null,
+    "out_len": 64,
+    "in_len": 64,
     "report_id": null,
     "read_matching": true,
     "write_mode": "write_file",
@@ -8419,21 +8771,46 @@
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        0,
+        4
+      ],
+      [
+        1,
+        32
+      ],
+      [
+        2,
+        0
+      ],
+      [
+        3,
+        26
+      ],
+      [
+        5,
+        0
+      ],
+      [
+        6,
+        0
+      ]
+    ],
     "exact_length": null,
     "min_length": 10,
     "transform": "none",
     "any_markers": [],
     "status": {
-      "offset": 3,
+      "offset": null,
       "ok_values": [
-        26
+        0
       ]
     },
     "level": {
       "offset": 8,
       "encoding": "u8",
-      "min": 0,
+      "min": 1,
       "max": 100,
       "scale": 1.0,
       "add": 0.0,
@@ -10519,7 +10896,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "battery-hub：FF43:0202 / interface 3 / 06 12；f[2]=1 离线、f[3] 电量。",
+  "notes": "battery-hub 2.1.4：FF43:0202 / interface 3 / 06 12 并回显 06 12；f[2]=1 离线、f[3] 电量。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "1038",
@@ -10564,7 +10941,16 @@
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        0,
+        6
+      ],
+      [
+        1,
+        18
+      ]
+    ],
     "exact_length": null,
     "min_length": 4,
     "transform": "none",
@@ -10612,7 +10998,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "battery-hub：FF43:0202 / interface 5 / 06 18；f[2] 电量。",
+  "notes": "battery-hub 2.1.4：FF43:0202 / interface 5 / 06 18 并回显 06 18；f[2] 电量（0 离线）。1038:12AD（2018 款）拆至 steelseries-arctis7-2018（先 06 14 查链路）。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "1038",
@@ -10627,11 +11013,6 @@
     {
       "vid": "1038",
       "pid": "1280",
-      "wired_pid": ""
-    },
-    {
-      "vid": "1038",
-      "pid": "12AD",
       "wired_pid": ""
     }
   ],
@@ -10657,7 +11038,16 @@
     "access": "write"
   },
   "response": {
-    "markers": [],
+    "markers": [
+      [
+        0,
+        6
+      ],
+      [
+        1,
+        24
+      ]
+    ],
     "exact_length": null,
     "min_length": 3,
     "transform": "none",
@@ -10671,7 +11061,7 @@
     "level": {
       "offset": 2,
       "encoding": "u8",
-      "min": 0,
+      "min": 1,
       "max": 100,
       "scale": 1.0,
       "add": 0.0,
@@ -12216,18 +12606,28 @@
 # x7-crociris
 {
   "id": "x7-crociris",
-  "label": "CROCIRIS X7 8K 鼠标",
+  "label": "CROCIRIS X7 / XIBERIA DS / M7 鼠标",
   "vendor": "CROCIRIS",
-  "keywords": "X7 Receiver 8K CROCIRIS 鼠标",
+  "keywords": "X7 Receiver 8K CROCIRIS XIBERIA DS 接收器 M7 鼠标 36F9 AA20 AA22 3554 1111 1112",
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "来源 Voltide（Crociris Hub KM WebHID 逆向）：65 字节 00 AA 12 00 00（命令 0x12 查电量）；回包 00 55 12 00 00 CC LL…，status offset1=0x55，offset 5 = 充电（非 0），电量 offset 6。鼠标休眠不回帧。",
+  "notes": "来源 Voltide（Crociris Hub KM WebHID 逆向）、BrimDeck Xiberia.cs（ds-mouse-hid / Voltide X7MouseProvider）与 Octans：65 字节 00 AA 12 00 00（命令 0x12 查电量）；回包 00 55 12 <len> <result> <charging> <percent> …，status offset1=0x55，offset 5 = 充电（非 0），电量 offset 6。BrimDeck 对 36F9:AA20/AA22（X7 Receiver 8K / DS 接收器）及 3554:1111/1112（XIBERIA M7 线材/接收器，FF0A:0001）同帧；休眠/满电判定以 BrimDeck 为准，本声明式字段仅覆盖常规回包。VXE 侧未实机验证。",
   "known_ids": [
     {
       "vid": "36F9",
       "pid": "AA20",
       "wired_pid": ""
+    },
+    {
+      "vid": "36F9",
+      "pid": "AA22",
+      "wired_pid": ""
+    },
+    {
+      "vid": "3554",
+      "pid": "1111",
+      "wired_pid": "1112"
     }
   ],
   "match": {

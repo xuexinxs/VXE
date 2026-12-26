@@ -64,11 +64,14 @@ pub struct DiagPopover {
     pub anchor: (f32, f32),
     pub origin: DiagOrigin,
     pub spec: DeviceSpec,
+    /// 添加窗刷新到的阻塞原因（在场但读不到）；普通设备为 `None`。
+    pub blocked: Option<vxe_win::hidpp::BlockedReason>,
 }
 
 pub struct DiagSession {
     pub target: DiagTargetView,
     pub origin: DiagOrigin,
+    pub blocked: Option<vxe_win::hidpp::BlockedReason>,
     pub modal_scroll: gpui::ScrollHandle,
     pub mode: DiagMode,
     pub limit_ms: u64,
@@ -684,6 +687,7 @@ impl AppState {
             anchor,
             origin: DiagOrigin::Main,
             spec,
+            blocked: None,
         });
         self.diag.actual_model.clear();
         true
@@ -695,6 +699,7 @@ impl AppState {
         spec: DeviceSpec,
         label: &str,
         model_label: &str,
+        blocked: Option<vxe_win::hidpp::BlockedReason>,
         anchor: (f32, f32),
     ) -> bool {
         if self.diag.session.is_some() {
@@ -705,6 +710,7 @@ impl AppState {
             anchor,
             origin: DiagOrigin::Add,
             spec,
+            blocked,
         });
         self.diag.actual_model.clear();
         true
@@ -736,6 +742,7 @@ impl AppState {
             target,
             origin,
             spec,
+            blocked,
             ..
         } = popover;
         let label = target.name.clone();
@@ -763,6 +770,7 @@ impl AppState {
         let mut session = DiagSession {
             target,
             origin,
+            blocked,
             modal_scroll: gpui::ScrollHandle::new(),
             mode,
             limit_ms,
@@ -2653,14 +2661,17 @@ mod tests {
             "model": "vxe-r1",
             "instance": "8&25b48033"
         }));
+        let blocked = Some(vxe_win::hidpp::BlockedReason::OpenFailed { win32: 32 });
         assert!(app.open_add_diag_popover(
             spec,
             "威界 VXE R1 鼠标",
             "威界 VXE R1 鼠标",
+            blocked,
             (0.0, 0.0)
         ));
         let popover = app.diag.popover.as_ref().expect("popover");
         assert_eq!(popover.origin, DiagOrigin::Add);
+        assert_eq!(popover.blocked, blocked);
         assert_eq!(popover.target.identity_label, "型号");
         assert_eq!(popover.target.identity, "威界 VXE R1 鼠标");
         assert_eq!(popover.target.profile, "vxe-v3-nk");

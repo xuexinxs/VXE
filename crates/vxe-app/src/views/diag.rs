@@ -281,6 +281,7 @@ fn render_popover(
     let ink: Hsla = tokens.ink().into();
     let ink2: Hsla = tokens.color("ink-2").into();
     let accent: Hsla = tokens.color("accent").into();
+    let amber: Hsla = tokens.color("amber-text").into();
     let accent_soft: Hsla = tokens.color("accent-soft").into();
     let card_line: Hsla = tokens.color("card-line").into();
     let card_soft: Hsla = tokens.color("card-soft").into();
@@ -329,6 +330,9 @@ fn render_popover(
         target.identity_label,
         target.identity,
     );
+    let blocked_line = popover
+        .blocked
+        .map(|reason| format!("在场 · 读不到 · {}", reason.summary()));
 
     let backdrop_state = state.clone();
     let normal_state = state.clone();
@@ -469,6 +473,13 @@ fn render_popover(
                 .mt(px(metrics.s(10.0)))
                 .child(text_block(device_summary, 14.3, FontWeight::NORMAL, ink2, metrics).text_center()),
         )
+        .when_some(blocked_line, |el, line| {
+            el.child(
+                div()
+                    .mt(px(metrics.s(4.0)))
+                    .child(text_block(line, 14.3, FontWeight::NORMAL, amber, metrics).text_center()),
+            )
+        })
         .child(
             div()
                 .mt(px(metrics.s(14.0)))
@@ -687,34 +698,53 @@ fn render_session(
 
     // Target strip.
     let target = &session.target;
-    let online_chip = match session.online {
-        Some(true) => chip(
-            "本次枚举在线",
-            green,
-            green.opacity(0.38),
-            Hsla::from(green).opacity(0.12),
+    let blocked = session.blocked.is_some();
+    let online_chip = if blocked {
+        chip(
+            "在场 · 读不到",
+            amber,
+            amber.opacity(0.38),
+            Hsla::from(amber).opacity(0.12),
             metrics,
-        ),
-        Some(false) => chip(
-            "本次未枚举到（仅配置记录）",
-            red,
-            red.opacity(0.38),
-            Hsla::from(red).opacity(0.12),
-            metrics,
-        ),
-        None => chip("正在匹配当前枚举…", ink2, card_line, card_soft, metrics),
+        )
+    } else {
+        match session.online {
+            Some(true) => chip(
+                "本次枚举在线",
+                green,
+                green.opacity(0.38),
+                Hsla::from(green).opacity(0.12),
+                metrics,
+            ),
+            Some(false) => chip(
+                "本次未枚举到（仅配置记录）",
+                red,
+                red.opacity(0.38),
+                Hsla::from(red).opacity(0.12),
+                metrics,
+            ),
+            None => chip("正在匹配当前枚举…", ink2, card_line, card_soft, metrics),
+        }
     };
     let target_icon = div()
         .flex_none()
         .size(px(metrics.s(40.0)))
         .rounded(px(metrics.s(11.0)))
         .border_1()
-        .border_color(card_line)
-        .bg(accent.opacity(0.12))
+        .border_color(if blocked { amber.opacity(0.34) } else { card_line })
+        .bg(if blocked {
+            amber.opacity(0.12)
+        } else {
+            accent.opacity(0.12)
+        })
         .flex()
         .items_center()
         .justify_center()
-        .child(diag_icon(metrics.s(21.0), accent));
+        .child(if blocked {
+            vxe_ui::icons::locked_usb_icon(metrics.s(21.0), amber).into_any_element()
+        } else {
+            diag_icon(metrics.s(21.0), accent).into_any_element()
+        });
     let target_info = div()
         .flex_1()
         .min_w(px(0.0))

@@ -35,7 +35,9 @@ use vxe_core::ui_logic::display_label;
 use vxe_core::ui_logic::{COLOR_KEYS, ColorKey};
 use vxe_ui::Theme;
 use vxe_ui::Tokens;
-use vxe_ui::icons::{DeviceIconName, LineIconName, device_icon, line_icon, menu_icon};
+use vxe_ui::icons::{
+    DeviceIconName, LineIconName, device_icon, line_icon, locked_usb_icon, menu_icon,
+};
 use vxe_ui::metrics::Metrics;
 use vxe_ui::primitives::PressExt;
 use vxe_ui::primitives::{
@@ -44,6 +46,7 @@ use vxe_ui::primitives::{
 };
 use vxe_ui::text::{FONT_BODY, TextSpec};
 use vxe_win::discover::{self, DetectResult, DiscoveredDevice, ScanBatch as ScanOutcome};
+use vxe_win::hidpp::BlockedReason;
 
 use crate::fluid::Triggers;
 use crate::services::refresh;
@@ -433,6 +436,10 @@ pub struct AddRow {
     pub color: String,
     /// Whether the hardware is already in `config.devices[]`.
     pub added: bool,
+    /// In-place but unreadable reason (HID++ blocked entries).
+    pub blocked: Option<BlockedReason>,
+    /// Second-line reason summary for blocked rows (`2.4G · 046D:C54D · 原因`).
+    pub detail: String,
 }
 
 /// Map a config icon key to the primitive enum (unknown → mouse).
@@ -463,6 +470,15 @@ fn hit_text(device: &DiscoveredDevice) -> String {
         Some(level) => format!("读取成功 · 电量 {level}%"),
         None => "读取成功".to_owned(),
     }
+}
+
+fn blocked_detail(device: &DiscoveredDevice, reason: BlockedReason) -> String {
+    let link = if device.link.is_empty() {
+        "2.4G"
+    } else {
+        device.link.as_str()
+    };
+    format!("{link} · {}", reason.summary())
 }
 
 fn row_state(added: bool, level: Option<u8>, status: Option<&DeviceStatus>) -> String {
@@ -511,7 +527,11 @@ pub fn scan_rows(
                 } else {
                     device.link.clone()
                 },
-                state: row_state(existing.is_some(), device.level, status),
+                state: if device.blocked.is_some() {
+                    "读不到".to_owned()
+                } else {
+                    row_state(existing.is_some(), device.level, status)
+                },
                 icon: {
                     let icon = ui_device_icon(&device.icon);
                     known_icon(icon)
@@ -520,6 +540,11 @@ pub fn scan_rows(
                 model: device.model.clone(),
                 color: device.color.clone(),
                 added: existing.is_some(),
+                blocked: device.blocked,
+                detail: device
+                    .blocked
+                    .map(|reason| blocked_detail(device, reason))
+                    .unwrap_or_default(),
             }
         })
         .collect()
@@ -578,6 +603,8 @@ pub fn configured_rows(devices: &[Value], statuses: &[DeviceStatus]) -> Vec<AddR
                 color: text("color"),
                 added: true,
                 id,
+                blocked: None,
+                detail: String::new(),
             }
         })
         .collect()
@@ -1305,6 +1332,11 @@ impl AddView {
         self.scanning || self.detecting
     }
 
+    fn selected_blocked(&self) -> bool {
+        self.selected_device()
+            .is_some_and(|device| device.blocked.is_some())
+    }
+
     /// Poll every worker channel until none is left; never blocks the UI thread.
     fn pump(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
@@ -1720,12 +1752,14 @@ impl AddView {
             .unwrap_or(&device.label)
             .to_owned();
         let model_label = self.current_model_label();
+        let blocked = device.blocked;
         self.picker_open = false;
         self.picker_auto_scroll = false;
         self.picker_leading_pad = 0.0;
         self.picker_search.clear();
         let opened = self.state.update(cx, |app, cx| {
-            let opened = app.open_add_diag_popover(spec, &label, &model_label, (0.0, 0.0));
+            let opened =
+                app.open_add_diag_popover(spec, &label, &model_label, blocked, (0.0, 0.0));
             if opened {
                 cx.notify();
             }
@@ -1763,7 +1797,7 @@ impl AddView {
                 &self.checked,
                 &config,
                 self.selected.as_deref(),
-                self.model_needs_pick(),
+                self.model_needs_pick() && !self.selected_blocked(),
                 &self.model_picks,
             )
             .is_empty()
@@ -1874,7 +1908,7 @@ impl AddView {
             cx.notify();
             return;
         }
-        if self.model_needs_pick() {
+        if self.model_needs_pick() && !self.selected_blocked() {
             self.status = Some("请先选择设备型号".to_owned());
             cx.notify();
             return;
@@ -2306,7 +2340,7 @@ impl Render for AddView {
             "正在试读…".to_owned()
         } else if self.selected.is_none() {
             "先选择设备".to_owned()
-        } else if self.model_needs_pick() {
+        } else if self.model_needs_pick() && !self.selected_blocked() {
             "请选择型号".to_owned()
         } else {
             self.probe
@@ -2468,7 +2502,9 @@ impl Render for AddView {
             PillButtonVariant::Soft,
             ButtonSize::Md,
             None,
-            self.probe_picking_disabled() || self.selected.is_none() || self.model_needs_pick(),
+            self.probe_picking_disabled()
+                || self.selected.is_none()
+                || (self.model_needs_pick() && !self.selected_blocked()),
             move |_, _, cx| {
                 detect_entity.update(cx, |view, cx| view.run_detect(cx));
             },
@@ -2547,7 +2583,7 @@ impl Render for AddView {
             &self.checked,
             &config_snapshot,
             self.selected.as_deref(),
-            self.model_needs_pick(),
+            self.model_needs_pick() && !self.selected_blocked(),
             &self.model_picks,
         )
         .len();
@@ -2569,7 +2605,11 @@ impl Render for AddView {
             if bulk_add {
                 format!("已选 {} 台 · 表单只编辑当前高亮设备", self.checked.len())
             } else if page_hint.is_empty() {
-                self.mode.footer_hint().to_owned()
+                if self.selected_blocked() {
+                    format!("{} · 电量暂读不到", self.mode.footer_hint())
+                } else {
+                    self.mode.footer_hint().to_owned()
+                }
             } else {
                 page_hint
             }
@@ -2593,7 +2633,7 @@ impl Render for AddView {
             || if bulk_add {
                 fresh_count == 0 || unresolved > 0
             } else {
-                self.model_needs_pick()
+                self.model_needs_pick() && !self.selected_blocked()
             };
         let footer = div()
             .w_full()
@@ -3062,6 +3102,27 @@ fn text_el(text: impl Into<SharedString>, spec: TextSpec, color: Hsla) -> impl I
         .child(text)
 }
 
+/// CSS `color-mix(in srgb, tint weight, base)` approximation (premultiplied alpha).
+fn mix_rgba(base: gpui::Rgba, tint: gpui::Rgba, weight: f32) -> gpui::Rgba {
+    let w = weight.clamp(0.0, 1.0);
+    let a = w * tint.a + (1.0 - w) * base.a;
+    if a <= f32::EPSILON {
+        return gpui::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        };
+    }
+    let channel = |t: f32, b: f32| (w * tint.a * t + (1.0 - w) * base.a * b) / a;
+    gpui::Rgba {
+        r: channel(tint.r, base.r),
+        g: channel(tint.g, base.g),
+        b: channel(tint.b, base.b),
+        a,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn device_row_element(
     row: &AddRow,
@@ -3078,9 +3139,12 @@ fn device_row_element(
     let metrics = style.metrics;
     let active = selected == Some(row.id.as_str());
     let is_checked = checked.iter().any(|id| id == &row.id);
-    let hover_line = tokens.color("card-line-hover");
     let row_for_click = row.clone();
     let click_entity = entity.clone();
+    let blocked = row.blocked.is_some();
+    let amber_rgba = tokens.color("amber");
+    let amber_text: Hsla = tokens.color("amber-text").into();
+    let hover_line = tokens.color("card-line-hover");
     let check_bg = if is_checked {
         accent
     } else {
@@ -3091,12 +3155,35 @@ fn device_row_element(
     } else {
         tokens.ink3().into()
     };
-    let state_color = if row.state.ends_with('%') {
+    let state_color = if blocked {
+        amber_text
+    } else if row.state.ends_with('%') {
         tokens.color("green-text").into()
     } else if row.added {
         ink3
     } else {
         accent
+    };
+    let border_color = if active {
+        tokens.accent()
+    } else if blocked {
+        gpui::Rgba {
+            a: amber_rgba.a * 0.42,
+            ..amber_rgba
+        }
+    } else {
+        tokens.color("card-line")
+    };
+    let fill = if blocked {
+        if active {
+            mix_rgba(tokens.color("accent-soft"), amber_rgba, 0.10)
+        } else {
+            mix_rgba(tokens.color("card"), amber_rgba, 0.08)
+        }
+    } else if active {
+        tokens.color("accent-soft")
+    } else {
+        tokens.color("card")
     };
 
     div()
@@ -3109,18 +3196,10 @@ fn device_row_element(
         .gap(px(metrics.s(8.5)))
         .rounded(px(metrics.s(tokens.r_tile())))
         .border_1()
-        .border_color(if active {
-            tokens.accent()
-        } else {
-            tokens.color("card-line")
-        })
-        .bg(solid_background(if active {
-            tokens.color("accent-soft")
-        } else {
-            tokens.color("card")
-        }))
+        .border_color(border_color)
+        .bg(solid_background(fill))
         .cursor_pointer()
-        .hover(move |el| el.border_color(hover_line))
+        .hover(move |el| el.border_color(if blocked { border_color } else { hover_line }))
         .on_click(move |_, window, cx| {
             click_entity.update(cx, |view, cx| {
                 view.toggle_row(row_for_click.clone(), window, cx)
@@ -3152,7 +3231,11 @@ fn device_row_element(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(device_icon(ui_device_icon(row.icon), metrics.s(20.0), ink)),
+                .child(if blocked {
+                    locked_usb_icon(metrics.s(20.0), amber_text).into_any_element()
+                } else {
+                    device_icon(ui_device_icon(row.icon), metrics.s(20.0), ink).into_any_element()
+                }),
         )
         .child(
             div()
@@ -3161,20 +3244,57 @@ fn device_row_element(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .min_w(px(0.0))
-                        .truncate()
-                        .text_center()
-                        // 裁剪盒上下各扩 2 px，避免紧行高 + overflow hidden 裁掉 CJK 字形下缘。
-                        .py(px(2.0))
-                        .my(px(-2.0))
-                        .child(text_el(
-                            row.label.clone(),
-                            TextSpec::new(FONT_BODY, 15.0, FontWeight::BOLD),
-                            ink,
-                        )),
-                ),
+                .when(blocked, |el| {
+                    el.flex_col()
+                        .gap(px(metrics.s(1.0)))
+                        .relative()
+                        .top(px(metrics.s(-1.5)))
+                })
+                .when(blocked, |el| {
+                    el.child(
+                        div()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_center()
+                            // 裁剪盒上下各扩 2 px，避免紧行高 + overflow hidden 裁掉 CJK 字形下缘。
+                            .py(px(2.0))
+                            .my(px(-2.0))
+                            .child(text_el(
+                                row.label.clone(),
+                                TextSpec::new(FONT_BODY, 15.0, FontWeight::BOLD),
+                                ink,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_center()
+                            .py(px(2.0))
+                            .my(px(-2.0))
+                            .child(text_el(
+                                row.detail.clone(),
+                                TextSpec::new(FONT_BODY, 11.9, FontWeight::NORMAL),
+                                amber_text,
+                            )),
+                    )
+                })
+                .when(!blocked, |el| {
+                    el.child(
+                        div()
+                            .min_w(px(0.0))
+                            .truncate()
+                            .text_center()
+                            // 裁剪盒上下各扩 2 px，避免紧行高 + overflow hidden 裁掉 CJK 字形下缘。
+                            .py(px(2.0))
+                            .my(px(-2.0))
+                            .child(text_el(
+                                row.label.clone(),
+                                TextSpec::new(FONT_BODY, 15.0, FontWeight::BOLD),
+                                ink,
+                            )),
+                    )
+                }),
         )
         .child(
             div()
@@ -3349,6 +3469,7 @@ mod tests {
             hit: true,
             level: None,
             charging: false,
+            blocked: None,
         }
     }
 
@@ -3492,6 +3613,29 @@ mod tests {
         assert_eq!(configured.len(), 1);
         assert!(configured[0].added);
         assert_eq!(configured[0].state, "77%");
+    }
+
+    #[test]
+    fn scan_rows_show_blocked_reason_and_never_fake_level() {
+        let mut open = device("hidpp#1", "046D", "C54D");
+        open.label = "罗技 Logitech GPW5 雪豹 鼠标".to_owned();
+        open.blocked = Some(BlockedReason::OpenFailed { win32: 32 });
+        let mut timeout = device("hidpp#2", "046D", "C54D");
+        timeout.link = "2.4G".to_owned();
+        timeout.blocked = Some(BlockedReason::ReadTimeout);
+        let mut write_fail = device("hidpp#3", "046D", "C54D");
+        write_fail.blocked = Some(BlockedReason::WriteFailed);
+
+        let config = vec![json!({"id": "hidpp#1", "vid": "046D", "pid": "C54D"})];
+        let statuses = vec![status("hidpp#1", Some(88))];
+        let rows = scan_rows(&[open, timeout, write_fail], &statuses, &config);
+        assert_eq!(rows[0].state, "读不到");
+        assert_eq!(rows[0].detail, "2.4G · 接口被其他程序占用（Win32 32）");
+        assert!(rows[0].added);
+        assert_eq!(rows[1].state, "读不到");
+        assert_eq!(rows[1].detail, "2.4G · 读超时");
+        assert_eq!(rows[2].state, "读不到");
+        assert_eq!(rows[2].detail, "2.4G · 写查询帧失败");
     }
 
     #[test]

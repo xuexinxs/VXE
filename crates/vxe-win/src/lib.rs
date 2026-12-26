@@ -63,8 +63,8 @@ mod tests {
     #[test]
     fn named_library_models_aggregate_every_channel() {
         let models = named_library_models();
-        // 33 HID++（5 曲线耳机 + 28 常见键鼠型号）+ 13 Galaxy Buds + 1 AirPods Max + 9 USB 串口 + 1 HID 电池 = 57.
-        assert_eq!(models.len(), 57);
+        // 33 HID++（5 曲线耳机 + 28 常见键鼠型号）+ 13 Galaxy Buds + 1 AirPods Max + 11 USB 串口 + 1 HID 电池 = 59.
+        assert_eq!(models.len(), 59);
         let count = |protocol: &str| {
             models
                 .iter()
@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(count(rfcomm::PROFILE_ID), 13);
         assert_eq!(count(bleadv::PROFILE_ID), 1);
         assert_eq!(count(serial::PROFILE_ID), serial::KNOWN.len());
-        assert_eq!(count(serial::PROFILE_ID), 9);
+        assert_eq!(count(serial::PROFILE_ID), 11);
         assert_eq!(count(hidbatt::PROFILE_ID), hidbatt::KNOWN.len());
         assert_eq!(count(hidbatt::PROFILE_ID), 1);
         // Every label is unique and every entry carries a vendor + category.

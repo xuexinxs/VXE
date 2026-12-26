@@ -58,7 +58,7 @@ use windows::core::{GUID, PCWSTR};
 use vxe_core::battery::decode;
 use vxe_core::battery::profiles::{
     Access, Anchor, ByteTransform, ChargingRule, LevelEncoding, MatchRule, Pick, Profile, Step,
-    StepAction, Transport, WriteMode,
+    StepAction, StepCondition, Transport, WriteMode,
 };
 use vxe_core::battery::{BatteryState, DeviceSpec, ReadResult};
 
@@ -153,6 +153,8 @@ pub struct HidDevice {
     pub pid: String,
     pub usage_page: u16,
     pub usage: u16,
+    /// `HidP_GetCaps` 的 `FeatureReportByteLength`（扫描候选按 feature 长度过滤）。
+    pub feat_len: u16,
     pub product: String,
     pub manufacturer: String,
     pub is_bluetooth: bool,
@@ -410,10 +412,18 @@ fn open_path(path: &str, write: bool, overlapped: bool) -> Option<Handle> {
     )
 }
 
-/// 按显式访问权限打开设备接口。
-fn open_path_with(path: &str, access: Access, overlapped: bool) -> Option<Handle> {
+/// `open_path_with` 的结构化失败原因：打开失败保留 Win32 错误码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HidppIoFailure {
+    OpenFailed { win32: u32 },
+    WriteFailed,
+    ReadTimeout,
+}
+
+/// 按显式访问权限打开设备接口（失败返回 Win32 错误码）。
+fn open_path_result(path: &str, access: Access, overlapped: bool) -> Result<Handle, u32> {
     if diag::enabled() && diag::should_abort() {
-        return None;
+        return Err(0);
     }
     use std::ffi::OsStr;
 
@@ -448,27 +458,93 @@ fn open_path_with(path: &str, access: Access, overlapped: bool) -> Option<Handle
         )
     };
     let ok = !handle.is_invalid();
+    let error = if ok { None } else { last_error_code() };
     let access_text = match access {
         Access::Zero => "零权限",
         Access::Read => "只读",
         Access::Write => "读写",
     };
     if diag::enabled() {
-        let error = if ok { None } else { last_error_code() };
         diag::opened(path, handle_key(handle), ok, access_text, overlapped, error);
     }
-    ok.then_some(Handle(handle))
+    if ok {
+        Ok(Handle(handle))
+    } else {
+        Err(error.unwrap_or(0))
+    }
 }
 
-/// `open_handle`: read/write first, read-only fallback when allowed.
-fn open_interface(path: &str, read_only: bool) -> Option<Handle> {
-    if let Some(handle) = open_path(path, true, false) {
-        return Some(handle);
+/// 按显式访问权限打开设备接口。
+fn open_path_with(path: &str, access: Access, overlapped: bool) -> Option<Handle> {
+    open_path_result(path, access, overlapped).ok()
+}
+
+/// `open_handle`: read/write first, read-only fallback when allowed, then zero
+/// access for collections that reject `GENERIC_READ` (Razer private battery
+/// collections). Zero-access handles still support `HidD_*` capability queries
+/// and feature reports.
+/// 零权限/只读句柄读 HID 产品串（不依赖 HID++ 问答）；被独占打不开时返回空。
+pub(crate) fn interface_product_string(path: &str) -> Option<String> {
+    let handle = open_path_result(path, Access::Zero, false)
+        .or_else(|_| open_path_result(path, Access::Read, false))
+        .ok()?;
+    let (product, _manufacturer) = hid_strings(handle.raw());
+    let product = product.trim().to_owned();
+    (!product.is_empty() && !crate::util::is_garbled(&product)).then_some(product)
+}
+
+/// 按设备接口路径匹配在位 PnP 设备节点名（友好名优先，过滤通用占位名）。
+pub(crate) fn pnp_name_for_hid_path(path: &str) -> Option<String> {
+    let (vid, pid, _) = parse_ids(path);
+    if vid.is_empty() || pid.is_empty() {
+        return None;
     }
+    let lower = path.to_ascii_lowercase();
+    let (mi, col) = parse_mi_col(&lower);
+    let devices = pnp_devices();
+    let usable = |name: &str| {
+        let trimmed = name.trim();
+        !trimmed.is_empty() && !crate::util::is_generic_device_name(trimmed)
+    };
+    let mut keys: Vec<String> = Vec::new();
+    if let (Some(mi), Some(col)) = (mi, col) {
+        keys.push(format!(
+            "hid\\vid_{vid}&pid_{pid}&mi_{mi:02x}&col{col:02x}\\"
+        ));
+    }
+    keys.push(format!("hid\\vid_{vid}&pid_{pid}\\"));
+    keys.push(format!("usb\\vid_{vid}&pid_{pid}\\"));
+    for key in &keys {
+        if let Some((_, name)) = devices
+            .iter()
+            .find(|(id, name)| id.starts_with(key.as_str()) && usable(name))
+        {
+            return Some(name.trim().to_owned());
+        }
+    }
+    let needle = format!("vid_{vid}&pid_{pid}");
+    devices
+        .iter()
+        .find(|(id, name)| {
+            (id.starts_with("hid\\") || id.starts_with("usb\\"))
+                && id.contains(&needle)
+                && usable(name)
+        })
+        .map(|(_, name)| name.trim().to_owned())
+}
+
+fn open_interface(path: &str, read_only: bool) -> Option<Handle> {
+    interface_open_accesses(read_only)
+        .iter()
+        .copied()
+        .find_map(|access| open_path_with(path, access, false))
+}
+
+fn interface_open_accesses(read_only: bool) -> &'static [Access] {
     if read_only {
-        open_path(path, false, false)
+        &[Access::Write, Access::Read, Access::Zero]
     } else {
-        None
+        &[Access::Write]
     }
 }
 
@@ -489,6 +565,21 @@ fn read_caps(handle: HANDLE) -> Option<HIDP_CAPS> {
     // SAFETY: the preparsed data is freed exactly once here.
     let _ = unsafe { HidD_FreePreparsedData(preparsed) };
     Some(caps)
+}
+
+/// 读取单个 HID 接口的报告能力：`(usage_page, usage, in_len, out_len, feat_len)`。
+///
+/// 只给已知 PID 的集合筛选调用，避免为了取 caps 去打开全系统 HID 接口。
+pub(crate) fn interface_report_caps(path: &str) -> Option<(u16, u16, u16, u16, u16)> {
+    let handle = open_interface(path, true)?;
+    let caps = read_caps(handle.raw())?;
+    Some((
+        caps.UsagePage,
+        caps.Usage,
+        caps.InputReportByteLength,
+        caps.OutputReportByteLength,
+        caps.FeatureReportByteLength,
+    ))
 }
 
 type HidStringFn = unsafe fn(HANDLE, *mut core::ffi::c_void, u32) -> bool;
@@ -528,7 +619,8 @@ fn hid_strings(handle: HANDLE) -> (String, String) {
 ///
 /// Every interface is opened read/write first; when that fails and `read_only` is
 /// set the interface is retried read-only (Bluetooth collections and standard
-/// battery pages usually reject writes).
+/// battery pages usually reject writes), then zero-access (Razer private battery
+/// collections reject `GENERIC_READ`).
 /// 一次枚举得到的接口报告能力（探测模板筛选用）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReportCaps {
@@ -574,6 +666,7 @@ fn list_interfaces(min_page: u16, read_only: bool, with_strings: bool) -> Vec<In
                 pid,
                 usage_page: caps.UsagePage,
                 usage: caps.Usage,
+                feat_len: caps.FeatureReportByteLength,
                 product,
                 manufacturer,
                 is_bluetooth,
@@ -1068,7 +1161,11 @@ fn interface_ok(
 fn profile_needs_product_strings(profile: &Profile) -> bool {
     matches!(
         profile.id.as_str(),
-        "mchose-v9-headset" | "xiberia-k03s" | "nuphy-io"
+        "mchose-v9-headset"
+            | "xiberia-k03s"
+            | "nuphy-io"
+            | "sony-pulse-explore"
+            | "io-graphite-2-pro"
     )
 }
 
@@ -1096,6 +1193,15 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
                 && interface.out_len == 20
         }
         "aula-hero68-air" => interface.in_len == 20 && interface.out_len == 20,
+        "rk-gcome" => interface.in_len == 65 && interface.out_len == 65,
+        "mchose-glw-keyboard" => interface.in_len == 65 && interface.out_len == 65,
+        "shinetek-mouse" => interface.in_len == 65 && interface.out_len == 65,
+        "iqunix-itx-pro" => interface.in_len >= 8,
+        "gravastar-kc" => {
+            let standard = interface.dev.usage_page == 0x000C
+                || (interface.dev.usage_page == 0x0001 && interface.dev.usage != 0);
+            !standard && interface.in_len >= 21 && interface.out_len >= 21
+        }
         "xiberia-k03s" => {
             interface.in_len == 64
                 && interface.out_len == 64
@@ -1128,6 +1234,7 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
         "bytech-wired" => (519..=520).contains(&interface.feat_len),
         "pressplay-icarus" => interface.in_len == 64 && interface.out_len == 64,
         "skn-qinglong" => interface.in_len == 64 && interface.out_len == 64,
+        "skn-qmk-via" => interface.in_len == 33 && interface.out_len == 33,
         "bytech-20b-keyboard" => interface.in_len == 20 && interface.out_len == 20,
         "sinowealth-258a-002f" => interface.in_len == 0 && interface.out_len == 0,
         "rainy75-v2" => interface.in_len == 257,
@@ -1155,6 +1262,22 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
             interface.dev.interface_no == Some(2)
                 && interface.in_len == 33
                 && interface.out_len == 33
+        }
+        "ajazz-ahub" => {
+            interface.dev.vid.eq_ignore_ascii_case("363C")
+                && interface.dev.usage_page == 0xFFA0
+                && interface.dev.usage == 0x0002
+                && interface.in_len >= 21
+                && interface.out_len >= 64
+        }
+        "alienware-pro-wireless" => {
+            interface.dev.vid.eq_ignore_ascii_case("413C")
+                && interface.dev.pid.eq_ignore_ascii_case("211D")
+                && interface.dev.usage_page == 0xFF00
+                && interface.dev.usage == 0x0001
+                && interface.dev.interface_no.unwrap_or(0) == 1
+                && interface.feat_len == 65
+                && interface.in_len >= 5
         }
         "hyperx-pulsefire-wireless" => interface.in_len >= 6 && interface.out_len >= 2,
         "razer-avnera-headset" => interface.feat_len >= 64,
@@ -1224,7 +1347,15 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
         "rog-raikiri-2" => interface.in_len >= 64 && interface.out_len >= 64,
         "turtle-beach-stealth600" => interface.out_len >= 62 && interface.in_len >= 4,
         "cosmic-byte-orbit" => interface.in_len >= 2,
-        "io-graphite-2-pro" => interface.feat_len == 64,
+        "io-graphite-2-pro" => {
+            interface.feat_len == 64
+                && interface
+                    .dev
+                    .product
+                    .trim()
+                    .to_ascii_lowercase()
+                    .contains("graphite 2 pro")
+        }
         "pulsar-es" => interface.feat_len == 64,
         "powercolor-am10" => interface.in_len >= 10 && interface.out_len >= 65,
         "hyperx-haste2-s" => interface.in_len >= 8 && interface.out_len >= 8,
@@ -1246,8 +1377,93 @@ fn profile_interface_ok(profile: &Profile, interface: &Interface) -> bool {
                 && interface.in_len >= 31
                 && interface.out_len >= 33
         }
+        "epos-capricorn" => {
+            epos_vendor_page(interface.dev.usage_page)
+                && interface.dev.usage == 0x0001
+                && interface.out_len == 107
+                && interface.in_len >= 19
+        }
+        "sony-pulse-explore" => {
+            let collected = interface.feat_len == 64 && interface.in_len == 64;
+            if interface.dev.pid.eq_ignore_ascii_case("0ECC") {
+                collected
+                    && interface.dev.usage_page == 0xFF01
+                    && interface.dev.usage == 0x0020
+                    && interface.out_len == 0
+            } else if interface.dev.pid.eq_ignore_ascii_case("0ED0") {
+                collected
+                    && interface.dev.usage_page == 0xFF13
+                    && interface.dev.usage == 0x0001
+                    && interface.out_len == 62
+                    && interface.dev.product.trim().eq_ignore_ascii_case("PULSE Explore")
+            } else {
+                false
+            }
+        }
+        "sony-inzone-buds" => {
+            interface.dev.pid.eq_ignore_ascii_case("0EC2")
+                && interface.dev.usage_page == 0xFF04
+                && interface.dev.usage == 0x0001
+                && interface.in_len >= 64
+                && interface.out_len >= 64
+        }
+        "steelseries-arctis9" => {
+            interface.dev.usage_page >= 0xFF00
+                && steelseries_interface_no(interface, 0)
+                && interface.out_len >= 2
+                && interface.in_len >= 5
+        }
+        "steelseries-arctis-pro-wireless" => {
+            interface.dev.usage_page >= 0xFF00
+                && steelseries_interface_no(interface, 0)
+                && interface.out_len >= 31
+                && interface.in_len >= 1
+        }
+        "steelseries-nova-elite" | "steelseries-nova-pro-omni" => {
+            interface.dev.usage_page == 0xFFC0
+                && interface.dev.usage == 0x0001
+                && steelseries_interface_no(interface, 3)
+                && interface.out_len >= 64
+                && interface.in_len >= 16
+        }
+        "steelseries-gamebuds" => {
+            // 230A 保持原有放行行为；新增的 GameBuds X（2317）补集合/接口/长度门控。
+            !interface.dev.pid.eq_ignore_ascii_case("2317")
+                || (interface.dev.usage_page == 0xFFC0
+                    && interface.dev.usage == 0x0001
+                    && steelseries_interface_no(interface, 3)
+                    && interface.out_len >= 64
+                    && interface.in_len >= 7)
+        }
+        "jabra-gnp-headset" => {
+            interface.dev.usage_page == 0xFF00
+                && matches!(interface.dev.usage, 0x0001 | 0x0005)
+                && interface.in_len >= 64
+                && interface.out_len >= 64
+        }
+        "logitech-centurion" => {
+            let want = match interface.dev.pid.to_ascii_uppercase().as_str() {
+                "0B35" => 5,
+                "0B18" | "0B2E" | "0B45" => 3,
+                _ => return false,
+            };
+            interface.dev.vid.eq_ignore_ascii_case("046D")
+                && interface.dev.usage_page == 0xFFA0
+                && interface.dev.usage == 0x0001
+                && interface.in_len >= 64
+                && interface.out_len >= 64
+                && interface.dev.interface_no.is_none_or(|actual| actual == want)
+        }
         _ => true,
     }
+}
+
+/// SteelSeries 路径里的接口号：未写 MI_xx（`None`）对应 BrimDeck 的 interface -1，放行。
+fn steelseries_interface_no(interface: &Interface, want: u8) -> bool {
+    interface
+        .dev
+        .interface_no
+        .is_none_or(|actual| actual == want)
 }
 
 /// `report_id` replaces the first payload byte when both are present.
@@ -1402,19 +1618,37 @@ fn write_bounded(path: &str, frame: &[u8], access: Access, timeout_ms: u32) -> b
         .is_some_and(|count| count as usize == frame.len())
 }
 
+/// HID++ 应答是否属于本次请求：正常帧回显 (report id, device, feature index, func/sw)；
+/// 错误帧 `[2]=0xFF/0x8F` 以 `[3]=feature index`、`[4]=func/sw` 指回请求，收到即返回，
+/// 不必等满超时（空槽/休眠/拒绝会快速失败）。
+fn hidpp_response_matches(request: &[u8], response: &[u8]) -> bool {
+    if response.len() < 4 || request.len() < 4 {
+        return false;
+    }
+    if response[0] != request[0] || response[1] != request[1] {
+        return false;
+    }
+    if matches!(response[2], 0xFF | 0x8F) {
+        return response.len() >= 5 && response[3] == request[2] && response[4] == request[3];
+    }
+    response[2] == request[2] && response[3] == request[3]
+}
+
 /// HID++ 长报告（`0x11`，20B）的一次问答。
 ///
 /// 写一帧后循环读，直到收到「report id + 设备号 + 特性号 + 功能号」都对得上的应答，
 /// 或超时。HID++ 接收器会在同一条链路上推别的设备的帧，所以必须按这四项过滤，
 /// 不能拿第一帧就当应答。
-pub(crate) fn hidpp_exchange(
+/// HID++ 长/短报告问答（保留失败原因与 Win32 错误码）。
+pub(crate) fn hidpp_exchange_detailed(
     path: &str,
     request: &[u8],
     timeout_ms: u32,
     long_report: bool,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, HidppIoFailure> {
     let report_len = if long_report { 20 } else { 7 };
-    let handle = open_path_with(path, Access::Write, true)?;
+    let handle = open_path_result(path, Access::Write, true)
+        .map_err(|win32| HidppIoFailure::OpenFailed { win32 })?;
     let mut frame = vec![0u8; report_len];
     let copied = request.len().min(report_len);
     frame[..copied].copy_from_slice(&request[..copied]);
@@ -1422,17 +1656,17 @@ pub(crate) fn hidpp_exchange(
     let write = io_once(handle.raw(), IoOp::Write(&frame), timeout_ms);
     if write.leaked {
         std::mem::forget(frame);
-        return None;
+        return Err(HidppIoFailure::WriteFailed);
     }
-    if write.transferred? as usize != report_len {
-        return None;
+    if write.transferred != Some(report_len as u32) {
+        return Err(HidppIoFailure::WriteFailed);
     }
 
     let deadline = std::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
-            return None;
+            return Err(HidppIoFailure::ReadTimeout);
         }
         let mut buffer = vec![0u8; report_len];
         let read = io_once(
@@ -1442,68 +1676,192 @@ pub(crate) fn hidpp_exchange(
         );
         if read.leaked {
             std::mem::forget(buffer);
-            return None;
+            return Err(HidppIoFailure::ReadTimeout);
         }
-        let count = read.transferred? as usize;
+        let Some(count) = read.transferred else {
+            return Err(HidppIoFailure::ReadTimeout);
+        };
+        let count = count as usize;
         if count < 4 {
             continue;
         }
         buffer.truncate(count.min(report_len));
-        // [0]=report id、[1]=设备号、[2]=特性号、[3]=(func<<4)|swId。
-        if buffer[0] == request[0]
-            && buffer[1] == request[1]
-            && buffer[2] == request[2]
-            && buffer[3] == request[3]
-        {
-            return Some(buffer);
+        // [0]=report id、[1]=设备号、[2]=特性号、[3]=(func<<4)|swId；错误帧回显特性号/功能号。
+        if hidpp_response_matches(request, &buffer) {
+            return Ok(buffer);
         }
     }
 }
 
-/// 带超时的同步读；读不到或超时返回 `None`。
-fn read_bounded(path: &str, in_len: usize, access: Access, timeout_ms: u32) -> Option<Vec<u8>> {
-    let handle = open_path_with(path, access, true)?;
-    let mut buffer = vec![0u8; in_len.max(1)];
-    let outcome = io_once(handle.raw(), IoOp::Read(&mut buffer), timeout_ms);
-    if outcome.leaked {
-        std::mem::forget(buffer);
-        return None;
+/// 写步请求帧：HID 输出报告必须按 caps / profile 声明长度写，不足补零。
+/// Feature 步骤（set_feature/get_feature）保持原样长度，不参与输出报告补零。
+fn step_write_frame(profile: &Profile, interface: &Interface, step: &Step) -> Vec<u8> {
+    if step.payload.is_empty() {
+        return Vec::new();
     }
-    let count = outcome.transferred? as usize;
-    if count == 0 {
-        return None;
-    }
-    buffer.truncate(count.min(buffer.len()));
-    Some(buffer)
+    let len = match step.action {
+        StepAction::Write => {
+            let declared = profile
+                .request
+                .out_len
+                .map(usize::from)
+                .filter(|len| *len > 0);
+            let from_caps = (interface.out_len > 0).then_some(interface.out_len as usize);
+            declared
+                .or(from_caps)
+                .unwrap_or(step.payload.len())
+                .max(step.payload.len())
+        }
+        _ => step.payload.len(),
+    };
+    let mut frame = vec![0u8; len];
+    frame[..step.payload.len()].copy_from_slice(&step.payload);
+    frame
 }
 
-/// 按顺序执行多步请求；返回所有读步骤的应答（按出现顺序）。
+/// PELTA/Delta II 的 NAK/休眠应答：`[1..3]` 或 `[5..7]` 为 FF AA。
+fn is_pelta_nak(frame: &[u8]) -> bool {
+    (frame.len() >= 3 && frame[1] == 0xFF && frame[2] == 0xAA)
+        || (frame.len() >= 7 && frame[5] == 0xFF && frame[6] == 0xAA)
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeltaReply<'a> {
+    Data(&'a [u8]),
+    Asleep,
+    Ignore,
+}
+
+/// 解析一条 PELTA/Delta II 输入帧：回显 `[1]=12 [2]=cmd [3]=0 [4]=0` 才算目标应答，
+/// `FF AA` 为 NAK/休眠，`CC 12 0E` / `CC 12 09` 等其他帧（推送事件/迟到应答）忽略。
+#[cfg(test)]
+fn decode_pelta_reply<'a>(frame: &'a [u8], command: u8) -> PeltaReply<'a> {
+    if frame.len() < 8 || frame[0] != 0xCC {
+        return PeltaReply::Ignore;
+    }
+    if (frame[1] == 0xFF && frame[2] == 0xAA)
+        || (frame[5] == 0xFF && frame[6] == 0xAA)
+    {
+        return PeltaReply::Asleep;
+    }
+    if frame[1] != 0x12 {
+        return PeltaReply::Ignore;
+    }
+    if frame[2] == command && frame[3] == 0 && frame[4] == 0 {
+        PeltaReply::Data(&frame[5..])
+    } else {
+        PeltaReply::Ignore
+    }
+}
+
+fn ensure_shared_handle<'a>(
+    shared: &'a mut Option<Handle>,
+    path: &str,
+    profile: &Profile,
+) -> Option<&'a Handle> {
+    if shared.is_none() {
+        let access = if profile.request.write_mode == WriteMode::SetOutputReport {
+            Access::Write
+        } else {
+            profile.request.access
+        };
+        *shared = Some(open_path_with(path, access, true)?);
+    }
+    shared.as_ref()
+}
+
+/// 读步循环：跳过推送事件/迟到帧，直到 expect 全部命中、收到 FF AA NAK 或超时。
+fn read_step_reply(
+    handle: &Handle,
+    in_len: usize,
+    timeout_ms: u32,
+    expect: &[(u8, u8)],
+    pelta: bool,
+) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+    loop {
+        if read_should_abort() || crate::discover::scan_should_abort() {
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let left = remaining.as_millis().clamp(1, u128::from(u32::MAX)) as u32;
+        let frame = handle_read(handle, in_len, left)?;
+        if pelta && is_pelta_nak(&frame) {
+            return None;
+        }
+        if expect.is_empty()
+            || expect
+                .iter()
+                .all(|(offset, byte)| frame.get(usize::from(*offset)) == Some(byte))
+        {
+            return Some(frame);
+        }
+    }
+}
+
+fn step_condition_met(profile: &Profile, reads: &[Vec<u8>], condition: StepCondition) -> bool {
+    let known = parse_frames(profile, reads, false).0.is_some();
+    match condition {
+        StepCondition::LevelKnown => known,
+        StepCondition::LevelMissing => !known,
+    }
+}
+
+/// 按顺序执行多步请求；返回所有读步骤的应答（按出现顺序，缺省/失败的空步骤保留占位）。
 ///
-/// 任一步失败、任一步的 `expect` 不匹配，整条序列就失败——多步协议里
-/// 中间步骤失败后继续读只会拿到上一条命令的残留帧。
+/// 任一步失败、任一步的 `expect` 不匹配，整条序列就失败——除非该步标了 `optional`；
+/// 带 `when` 的步骤按此前读结果决定是否执行。
 fn run_steps(interface: &Interface, profile: &Profile, steps: &[Step]) -> Option<Vec<Vec<u8>>> {
     let path = interface.dev.path.as_str();
     let access = profile.request.access;
     let timeout_ms = profile.sampling.request_timeout_ms as u32;
+    let pelta = matches!(profile.id.as_str(), "asus-rog-pelta" | "asus-rog-cetra");
     let mut reads: Vec<Vec<u8>> = Vec::new();
+    let mut shared: Option<Handle> = None;
 
     for step in steps {
-        let frame = if step.payload.is_empty() {
-            Vec::new()
-        } else {
-            let out_len = or_len(Some(step.payload.len()), interface.out_len as usize)
-                .max(step.payload.len());
-            let mut buffer = vec![0u8; out_len];
-            buffer[..step.payload.len()].copy_from_slice(&step.payload);
-            buffer
-        };
+        if read_should_abort() || crate::discover::scan_should_abort() {
+            break;
+        }
+        let read_like = matches!(step.action, StepAction::Read | StepAction::GetFeature);
+        if let Some(condition) = step.when
+            && !step_condition_met(profile, &reads, condition)
+        {
+            if read_like {
+                reads.push(Vec::new());
+            }
+            continue;
+        }
 
+        let frame = step_write_frame(profile, interface, step);
         let produced = match step.action {
             StepAction::Write => {
                 let written = if profile.request.write_mode == WriteMode::SetOutputReport {
-                    set_output_report(path, &frame)
+                    if ensure_shared_handle(&mut shared, path, profile).is_none() {
+                        false
+                    } else {
+                        set_output_report(path, &frame)
+                    }
+                } else if let Some(handle) = ensure_shared_handle(&mut shared, path, profile) {
+                    if frame.is_empty() {
+                        true
+                    } else {
+                        let outcome = io_once(handle.raw(), IoOp::Write(&frame), timeout_ms);
+                        if outcome.leaked {
+                            std::mem::forget(frame);
+                            false
+                        } else {
+                            outcome
+                                .transferred
+                                .is_some_and(|count| count as usize == frame.len())
+                        }
+                    }
                 } else {
-                    write_bounded(path, &frame, access, timeout_ms)
+                    false
                 };
                 written.then(Vec::new)
             }
@@ -1512,7 +1870,10 @@ fn run_steps(interface: &Interface, profile: &Profile, steps: &[Step]) -> Option
                     step.in_len.map(|len| len as usize),
                     interface.in_len as usize,
                 );
-                read_bounded(path, in_len, access, timeout_ms)
+                ensure_shared_handle(&mut shared, path, profile)
+                    .and_then(|handle| {
+                        read_step_reply(handle, in_len, timeout_ms, &step.expect, pelta)
+                    })
             }
             StepAction::SetFeature => {
                 set_feature_access(path, &frame, frame.len().max(1), access).then(Vec::new)
@@ -1526,7 +1887,15 @@ fn run_steps(interface: &Interface, profile: &Profile, steps: &[Step]) -> Option
                 read_feature(path, report_id, in_len.max(1), access)
             }
         };
-        let bytes = produced?;
+        let Some(bytes) = produced else {
+            if step.optional {
+                if read_like {
+                    reads.push(Vec::new());
+                }
+                continue;
+            }
+            return None;
+        };
 
         if !step.expect.is_empty()
             && !step
@@ -1534,9 +1903,15 @@ fn run_steps(interface: &Interface, profile: &Profile, steps: &[Step]) -> Option
                 .iter()
                 .all(|(offset, byte)| bytes.get(usize::from(*offset)) == Some(byte))
         {
+            if step.optional {
+                if read_like {
+                    reads.push(Vec::new());
+                }
+                continue;
+            }
             return None;
         }
-        if matches!(step.action, StepAction::Read | StepAction::GetFeature) {
+        if read_like {
             reads.push(bytes);
         }
         if step.wait_ms > 0 {
@@ -1713,7 +2088,8 @@ fn stinger_percent(mv: i64, charging: bool) -> i64 {
 
 /// 多步协议：电量与充电可以取自不同的读应答。
 ///
-/// `level.frame` / `charging.frame` 缺失时沿用旧行为（最后一个读应答同时提供两者）。
+/// `level.frame` / `charging.frame` 缺失时沿用旧行为（最后一个读应答同时提供两者）；
+/// `level.fallback` 存在且主电量帧解析失败时，改从备用帧/偏移取电量。
 fn parse_frames(profile: &Profile, frames: &[Vec<u8>], wired: bool) -> (Option<i64>, bool) {
     let last = frames.len().checked_sub(1);
     let level_index = profile
@@ -1725,20 +2101,50 @@ fn parse_frames(profile: &Profile, frames: &[Vec<u8>], wired: bool) -> (Option<i
     let Some(level_index) = level_index else {
         return (None, wired);
     };
-    let Some(level_frame) = frames.get(level_index) else {
-        return (None, wired);
-    };
-    let (level, same_frame_charging) = parse_report(profile, level_frame, wired);
+    let (mut level, mut same_frame_charging) = frames
+        .get(level_index)
+        .filter(|frame| !frame.is_empty())
+        .map_or((None, wired), |frame| parse_report(profile, frame, wired));
+    if level.is_none()
+        && let Some(fallback) = &profile.response.level.fallback
+    {
+        let fallback_index = fallback.frame.map(usize::from).or(last);
+        if let Some(frame) = fallback_index
+            .and_then(|index| frames.get(index))
+            .filter(|frame| !frame.is_empty())
+        {
+            let (fallback_level, fallback_charging) = parse_report_with_level_offset(
+                profile,
+                frame,
+                wired,
+                Some(usize::from(fallback.offset)),
+            );
+            if fallback_level.is_some() {
+                level = fallback_level;
+                same_frame_charging = fallback_charging;
+            }
+        }
+    }
     let Some(charge_index) = profile.response.charging.frame.map(usize::from) else {
         return (level, same_frame_charging);
     };
     let Some(charge_frame) = frames.get(charge_index) else {
         return (level, false);
     };
+    if profile.id == "asus-rog-cetra" {
+        return (level, asus_rog_cetra_charging(charge_frame));
+    }
     (
         level,
         charging_from_frame(&profile.response.charging, charge_frame, profile.response.transform, wired),
     )
+}
+
+fn asus_rog_cetra_charging(raw: &[u8]) -> bool {
+    if raw.len() < 6 || raw[0] != 0xCC || raw[1] != 0x12 || raw[2] != 0x08 || raw[5] == 0xFF {
+        return false;
+    }
+    raw[5] & 0x03 != 0
 }
 
 fn charging_from_frame(
@@ -1773,6 +2179,36 @@ fn parse_xiberia_k03s(raw: &[u8]) -> (Option<i64>, bool) {
     }
 }
 
+/// IQUNIX ITX Pro：55 65 <percent> <state>；state 03 充电 / 04 满 / 1A 未知休眠，
+/// 0xFE 断开 / 0xFF 超时，回显 55 65 01 00… 拒绝（BrimDeck Iqunix.HeadsetBattery）。
+fn parse_iqunix_itx_pro(raw: &[u8]) -> (Option<i64>, bool) {
+    if raw.len() < 8 || raw[0] != 0x55 || raw[1] != 0x65 {
+        return (None, false);
+    }
+    if raw[2] == 0xFE || raw[3] == 0x1A {
+        return (None, false);
+    }
+    if raw[2] == 0x01 && raw[3..].iter().all(|byte| *byte == 0) {
+        return (None, false);
+    }
+    let level = i64::from(raw[2]);
+    if !(1..=100).contains(&level) {
+        return (None, false);
+    }
+    (Some(level), raw[3] == 0x03)
+}
+
+fn parse_mchose_4d_mouse(raw: &[u8]) -> (Option<i64>, bool) {
+    if raw.len() < 21 || raw[0] != 0x4D || raw[4] != 0 || raw[5] != 9 || raw[8] == 0xFF {
+        return (None, false);
+    }
+    let level = raw[20];
+    if !(1..=100).contains(&level) {
+        return (None, false);
+    }
+    (Some(i64::from(level)), raw[19] != 0)
+}
+
 fn parse_mchose_v9(raw: &[u8]) -> (Option<i64>, bool) {
     if raw.len() != 64 || raw[0] != 0x55 || raw[1] != 0x65 {
         return (None, false);
@@ -1787,6 +2223,78 @@ fn parse_mchose_v9(raw: &[u8]) -> (Option<i64>, bool) {
         0x03 => (Some(level), true),
         0x04 if level == 100 => (Some(level), false),
         _ => (None, false),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MchoseInvertedReply {
+    Reading { level: u8, charging: bool },
+    Asleep,
+    Invalid,
+}
+
+fn parse_mchose_inverted_decoded(raw: &[u8]) -> Result<(u8, bool), &'static str> {
+    if raw.len() < 13 || !matches!(raw[0], 0xED | 0xEE) {
+        return Err("长度不足或 report id 不符（取反后应为 ED/EE）");
+    }
+    if raw[1] != 0x06 {
+        return Err("命令回显不符（取反后应为 06）");
+    }
+    if raw[2..13].iter().all(|byte| *byte == 0) {
+        return Err("鼠标休眠（payload 全零）");
+    }
+    let paired = u16::from_le_bytes([raw[2], raw[3]]);
+    if !matches!(paired, 0x3837 | 0x41E4 | 0x5253) {
+        return Err("配对 VID 不符（应为 3837/41E4/5253）");
+    }
+    let level = raw[11];
+    if level == 0 {
+        return Err("鼠标离线/休眠（电量 0）");
+    }
+    if level > 100 {
+        return Err("电量越界（1..=100）");
+    }
+    Ok((level, raw[12] != 0))
+}
+
+fn parse_mchose_inverted_reply(
+    raw: &[u8],
+    report: u8,
+    vid: &str,
+    pid: &str,
+) -> MchoseInvertedReply {
+    if raw.len() < 13 || raw[0] != report || raw[1] != 0xF9 {
+        return MchoseInvertedReply::Invalid;
+    }
+    let mut payload = [0u8; 11];
+    for (index, byte) in payload.iter_mut().enumerate() {
+        *byte = raw[2 + index] ^ 0xFF;
+    }
+    if payload.iter().all(|byte| *byte == 0) {
+        return MchoseInvertedReply::Asleep;
+    }
+    let paired = u16::from_le_bytes([payload[0], payload[1]]);
+    let model = u16::from_le_bytes([payload[2], payload[3]]);
+    let device_vid = u16::from_str_radix(vid, 16).unwrap_or(0);
+    let device_pid = u16::from_str_radix(pid, 16).unwrap_or(0);
+    let l7_ultra_plus =
+        device_vid == 0x5253 && device_pid == 0x1020 && paired == 0x3837 && model == 0x4016;
+    if paired != device_vid
+        && !(device_vid == 0x3837 && paired == 0x41E4)
+        && !l7_ultra_plus
+    {
+        return MchoseInvertedReply::Invalid;
+    }
+    let level = payload[9];
+    if level == 0 {
+        return MchoseInvertedReply::Asleep;
+    }
+    if level > 100 {
+        return MchoseInvertedReply::Invalid;
+    }
+    MchoseInvertedReply::Reading {
+        level,
+        charging: payload[10] != 0,
     }
 }
 
@@ -1903,8 +2411,157 @@ fn parse_dareu_2033(raw: &[u8]) -> (Option<i64>, bool) {
     (None, false)
 }
 
+// ---- SteelSeries 经典 / 基站耳机（Arctis 9、Pro Wireless、Nova Elite、Nova Pro Omni） ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SteelSeriesArctis9Reply {
+    Level { level: u8, charging: bool },
+    Asleep,
+    Invalid,
+}
+
+/// Arctis 9 应答 `AA 01 <pad> <raw> <charging>`：raw 0x64..0x9A 线性映射到 0..100%
+/// （越界截断到端点），[4]==1 充电；其他 AA/55 开头视为耳机未开（休眠）。
+fn steelseries_arctis9_reply(raw: &[u8]) -> SteelSeriesArctis9Reply {
+    let r = strip_report_zero(raw);
+    if r.len() < 5 || !matches!(r[0], 0xAA | 0x55) {
+        return SteelSeriesArctis9Reply::Invalid;
+    }
+    if r[0] != 0xAA || r[1] != 0x01 {
+        return SteelSeriesArctis9Reply::Asleep;
+    }
+    let raw_level = i64::from(r[3]);
+    let clamped = raw_level.clamp(0x64, 0x9A);
+    let level = ((clamped - 0x64) * 100 / (0x9A - 0x64)) as u8;
+    SteelSeriesArctis9Reply::Level {
+        level,
+        charging: r[4] == 0x01,
+    }
+}
+
+fn parse_steelseries_arctis9(raw: &[u8]) -> (Option<i64>, bool) {
+    match steelseries_arctis9_reply(raw) {
+        SteelSeriesArctis9Reply::Level { level, charging } => {
+            (Some(i64::from(level)), charging)
+        }
+        SteelSeriesArctis9Reply::Asleep | SteelSeriesArctis9Reply::Invalid => (None, false),
+    }
+}
+
+/// Arctis Pro Wireless 门控应答：首字节 04 耳机在、02 未开；其他不是门控应答。
+fn steelseries_pro_wireless_gate(raw: &[u8]) -> Option<bool> {
+    match strip_report_zero(raw).first().copied()? {
+        0x04 => Some(true),
+        0x02 => Some(false),
+        _ => None,
+    }
+}
+
+/// Arctis Pro Wireless 档位应答：首字节 0..4 档。
+fn steelseries_pro_wireless_step(raw: &[u8]) -> Option<u8> {
+    match strip_report_zero(raw).first().copied() {
+        Some(step) if step <= 4 => Some(step),
+        _ => None,
+    }
+}
+
+/// Arctis Pro Wireless 档位换算：每档 25%，无充电状态。
+fn parse_steelseries_pro_wireless_level(raw: &[u8]) -> (Option<i64>, bool) {
+    match steelseries_pro_wireless_step(raw) {
+        Some(step) => (Some(i64::from(step) * 25), false),
+        None => (None, false),
+    }
+}
+
+/// Arctis Nova Elite `01 B0` 应答：[6] 电量、[14] 电源状态（01 离线 / 02 充电 /
+/// 04 待机 / 08 在线）、[15]==02 充电（[14]==02 也视为充电）；电量 0 且带状态码视为休眠。
+fn parse_steelseries_nova_elite(raw: &[u8]) -> (Option<i64>, bool) {
+    let r = strip_report_zero(raw);
+    if r.len() < 16 || r[0] != 0x01 || r[1] != 0xB0 {
+        return (None, false);
+    }
+    if r[14] == 0x01 || (r[6] == 0 && r[14] != 0) {
+        return (None, false);
+    }
+    if (1..=100).contains(&r[6]) {
+        return (
+            Some(i64::from(r[6])),
+            r[15] == 0x02 || r[14] == 0x02,
+        );
+    }
+    (None, false)
+}
+
+/// Arctis Nova Pro Omni `01 B0` 应答：[6] 电量、[15] 01 离线 / 02 充电 / 08 电池；
+/// [15]==02 充电。
+fn parse_steelseries_nova_pro_omni(raw: &[u8]) -> (Option<i64>, bool) {
+    let r = strip_report_zero(raw);
+    if r.len() < 16 || r[0] != 0x01 || r[1] != 0xB0 {
+        return (None, false);
+    }
+    if r[15] == 0x01 {
+        return (None, false);
+    }
+    if matches!(r[15], 0x02 | 0x08) && (1..=100).contains(&r[6]) {
+        return (Some(i64::from(r[6])), r[15] == 0x02);
+    }
+    (None, false)
+}
+
 fn special_reject_reason(profile: &Profile, raw: &[u8]) -> String {
     match profile.id.as_str() {
+        "steelseries-arctis9" => {
+            let r = strip_report_zero(raw);
+            if r.len() < 5 {
+                format!("长度不符（收到 {} 字节，最小 5）", raw.len())
+            } else if !matches!(r[0], 0xAA | 0x55) {
+                format!("标记不符（首字节 0x{:02X}，期望 0xAA/0x55）", r[0])
+            } else if r[0] != 0xAA || r[1] != 0x01 {
+                "耳机未开或休眠（AA/55 非 AA 01 应答）".to_string()
+            } else {
+                "电量/状态组合不符".to_string()
+            }
+        }
+        "steelseries-arctis-pro-wireless" => {
+            let r = strip_report_zero(raw);
+            match r.first() {
+                None => "长度不足（缺少档位字节）".to_string(),
+                Some(step) if *step > 4 => {
+                    format!("档位越界（原始值 {step}，允许 0..=4）")
+                }
+                Some(_) => "档位解析失败".to_string(),
+            }
+        }
+        "steelseries-nova-elite" => {
+            let r = strip_report_zero(raw);
+            if r.len() < 16 {
+                format!("长度不符（收到 {} 字节，最小 16）", raw.len())
+            } else if r[0] != 0x01 || r[1] != 0xB0 {
+                format!("标记不符（帧头 {:02X} {:02X}，期望 01 B0）", r[0], r[1])
+            } else if r[14] == 0x01 || (r[6] == 0 && r[14] != 0) {
+                format!("耳机未开或休眠（电源状态 0x{:02X}）", r[14])
+            } else if r[6] > 100 {
+                format!("电量越界（{}，允许 0..=100）", r[6])
+            } else {
+                "状态/电量组合不符".to_string()
+            }
+        }
+        "steelseries-nova-pro-omni" => {
+            let r = strip_report_zero(raw);
+            if r.len() < 16 {
+                format!("长度不符（收到 {} 字节，最小 16）", raw.len())
+            } else if r[0] != 0x01 || r[1] != 0xB0 {
+                format!("标记不符（帧头 {:02X} {:02X}，期望 01 B0）", r[0], r[1])
+            } else if r[15] == 0x01 {
+                "耳机离线（状态码 0x01）".to_string()
+            } else if !matches!(r[15], 0x02 | 0x08) {
+                format!("状态不符（0x{:02X}，允许 01/02/08）", r[15])
+            } else if r[6] == 0 || r[6] > 100 {
+                format!("电量越界（{}，允许 1..=100）", r[6])
+            } else {
+                "状态/电量组合不符".to_string()
+            }
+        }
         "mchose-v9-headset" | "xiberia-k03s" => {
             if raw.len() != 64 {
                 return format!("长度不符（收到 {} 字节，期望 64）", raw.len());
@@ -1955,6 +2612,67 @@ fn special_reject_reason(profile: &Profile, raw: &[u8]) -> String {
                 "标记/状态不符（期望 02 1x02 前缀）".to_string()
             }
         }
+        "rainy75-keyboard" => {
+            if raw.len() < 10 {
+                format!("长度不符（收到 {} 字节，最小 10）", raw.len())
+            } else if raw[0] != 0x04
+                || raw[1] != 0x20
+                || raw[2] != 0x00
+                || raw[3] != 0x1A
+                || raw[5] != 0
+                || raw[6] != 0
+            {
+                format!(
+                    "标记不符（期望 04 20 00 1A .. 00 00，收到 {:02X} {:02X} {:02X} {:02X} {:02X} {:02X} {:02X}）",
+                    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]
+                )
+            } else if raw[8] == 0 && raw[9] == 0 {
+                "回显/空应答（电量 0 且状态 0，丢弃等真应答）".to_string()
+            } else if raw[8] == 0 || raw[8] > 100 {
+                format!(
+                    "电量越界（{}，慢路径允许 1..=100，0 不算有效）",
+                    raw[8]
+                )
+            } else if raw[9] > 2 {
+                format!("状态不符（{}，允许 0/1/2）", raw[9])
+            } else {
+                "慢协议解析失败".to_string()
+            }
+        }
+        "skn-qmk-via" => {
+            let r = strip_report_zero(raw);
+            if r.first() == Some(&0xFF) {
+                SKN_VIA_UNSUPPORTED_REASON.to_string()
+            } else if r.len() < 5 || r[0] != 0xA4 {
+                format!(
+                    "长度/标记不符（收到 {} 字节，期望 A4 01..64 … 至少 5 字节）",
+                    r.len()
+                )
+            } else if !(1..=100).contains(&r[1]) {
+                format!("电量越界（{}，允许 1..=100）", r[1])
+            } else {
+                "状态/电量组合不符".to_string()
+            }
+        }
+        "mchose-a7-v3" | "mchose-v2-protocol" => {
+            if raw.len() < 21 {
+                format!("长度不符（收到 {} 字节，最小 21）", raw.len())
+            } else if raw[0] != 0x4D || raw[4] != 0 || raw[5] != 9 {
+                format!(
+                    "标记不符（期望 4D .. .. .. 00 09，收到 {:02X} {:02X} {:02X} {:02X} {:02X} {:02X}）",
+                    raw[0], raw[1], raw[2], raw[3], raw[4], raw[5]
+                )
+            } else if raw[8] == 0xFF {
+                "设备未就绪（byte8=0xFF，跳过）".to_string()
+            } else if raw[20] == 0 || raw[20] > 100 {
+                format!(
+                    "电量越界（{}，允许 1..=100；0=尚未算出/回显，不采纳）",
+                    raw[20]
+                )
+            } else {
+                "状态/电量组合不符".to_string()
+            }
+        }
         _ => format!("专用解析未通过（{}：长度/标记/状态/电量范围不符）", profile.id),
     }
 }
@@ -1989,6 +2707,15 @@ fn parse_level_reject_reason(
 }
 
 fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, bool) {
+    parse_report_with_level_offset(profile, raw, wired, None)
+}
+
+fn parse_report_with_level_offset(
+    profile: &Profile,
+    raw: &[u8],
+    wired: bool,
+    level_offset_override: Option<usize>,
+) -> (Option<i64>, bool) {
     macro_rules! reject {
         ($reason:expr) => {{
             let reason = format!("{}", $reason);
@@ -2023,11 +2750,20 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     if profile.id == "xiberia-k03s" {
         special!(parse_xiberia_k03s(raw));
     }
+    if profile.id == "iqunix-itx-pro" {
+        special!(parse_iqunix_itx_pro(raw));
+    }
     if profile.id == "vgn-zhouting-pro" {
         special!(parse_vgn_zhouting(raw));
     }
     if profile.id == "skn-qinglong" {
         special!(parse_skn_qinglong(raw));
+    }
+    if profile.id == "rainy75-keyboard" {
+        special!(parse_rainy75_keyboard(raw));
+    }
+    if profile.id == "skn-qmk-via" {
+        special!(parse_skn_qmk_via(raw));
     }
     if profile.id == "bytech-20b-keyboard" {
         special!(parse_bytech_20b(raw));
@@ -2043,6 +2779,107 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     }
     if profile.id == "dareu-eh925-passive" {
         special!(parse_dareu_2033(raw));
+    }
+    if profile.id == "jabra-gnp-headset" {
+        special!(parse_jabra_gnp(raw));
+    }
+    if profile.id == "steelseries-arctis9" {
+        special!(parse_steelseries_arctis9(raw));
+    }
+    if profile.id == "steelseries-arctis-pro-wireless" {
+        special!(parse_steelseries_pro_wireless_level(raw));
+    }
+    if profile.id == "steelseries-nova-elite" {
+        special!(parse_steelseries_nova_elite(raw));
+    }
+    if profile.id == "steelseries-nova-pro-omni" {
+        special!(parse_steelseries_nova_pro_omni(raw));
+    }
+    if profile.id == "hyperx-cloud-iii-s-02cc"
+        && raw.len() >= 7
+        && raw[6] == 0
+        && raw.get(7).copied().unwrap_or(0) == 0
+        && raw.get(8).copied().unwrap_or(0) == 0
+    {
+        reject!("电量不可用（06 回包 [6..8] 全零）");
+    }
+    if profile.id == "hyperx-cloud3-wireless"
+        && raw.len() >= 5
+        && raw[2] == 0
+        && raw[3] == 0
+        && raw[4] == 0
+    {
+        reject!("电量不可用（66 89 零帧）");
+    }
+    if profile.id == "hyperx-cloud2-wireless"
+        && raw.len() >= 8
+        && raw[5] == 0
+        && raw[6] == 0
+        && raw[7] == 0
+    {
+        reject!("电量不可用（mV/电量全零帧）");
+    }
+    if profile.id == "mchose-a7-v3" || profile.id == "mchose-v2-protocol" {
+        special!(parse_mchose_4d_mouse(raw));
+    }
+    if profile.id == "mchose-inverted-ff01" {
+        return match parse_mchose_inverted_decoded(raw) {
+            Ok((level, charging)) => (Some(i64::from(level)), charging),
+            Err(reason) => {
+                diag::parse_reject(&profile.id, reason);
+                (None, wired)
+            }
+        };
+    }
+    if profile.id == "asus-rog-cetra" {
+        if raw.len() < 9 || raw[0] != 0xCC {
+            reject!(format!(
+                "长度/标记不符（收到 {} 字节，期望 0xCC 开头且至少 9 字节）",
+                raw.len()
+            ));
+        }
+        if (raw[1] == 0xFF && raw[2] == 0xAA)
+            || (raw[1] == 0x12 && raw[2] == 0x07 && raw[5] == 0xFF && raw[6] == 0xAA)
+        {
+            reject!("耳机离线/休眠（FF AA NAK）");
+        }
+        if raw[1] != 0x12 || raw[2] != 0x07 {
+            reject!(format!(
+                "标记不符（期望 CC 12 07，实际 CC {:02X} {:02X}）",
+                raw[1], raw[2]
+            ));
+        }
+        let Some(level) = [raw[6], raw[7]]
+            .into_iter()
+            .filter(|value| (1..=100).contains(value))
+            .min()
+        else {
+            reject!("左右耳电量均无有效值（0 或越界）");
+        };
+        return (Some(i64::from(level)), false);
+    }
+    if profile.id == "steelseries-rival3-wireless" {
+        let raw = strip_report_zero(raw);
+        if raw.len() < 3 {
+            reject!(format!("长度不足（收到 {} 字节，需要至少 3 字节）", raw.len()));
+        }
+        if raw[0] > 100 || raw[1] == 0xFF {
+            reject!("鼠标离线（电量越界或应答 40 FF）");
+        }
+        if raw[0] == 0 || raw[1] != 0 {
+            reject!("帧格式不符（电量 0 或 [1] 非 0）");
+        }
+        return (Some(i64::from(raw[0])), raw[2] != 0);
+    }
+    if profile.id == "steelseries-rival650-wireless" {
+        let raw = strip_report_zero(raw);
+        if raw.len() < 3 {
+            reject!(format!("长度不足（收到 {} 字节，需要至少 3 字节）", raw.len()));
+        }
+        if raw[0] == 0 || raw[0] > 100 || (raw[0] == 0x40 && raw[1] == 0xFF) {
+            reject!("鼠标离线（电量 0、[0]>100 或 40 FF）");
+        }
+        return (Some(i64::from(raw[0])), raw[2] != 0);
     }
     if raw.len() < response.min_length {
         reject!(format!(
@@ -2201,37 +3038,6 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
         };
     }
 
-    if profile.id == "mchose-qhw-keyboard" {
-        let raw = raw.strip_prefix(&[0]).unwrap_or(raw);
-        if let Some(push) = raw.strip_prefix(&[0xFA, 0xFB, 0x07])
-            && let [level, charging, ..] = push
-        {
-            if !(2..=100).contains(level) {
-                diag::parse_reject(&profile.id, &format!("电量越界（{level}，允许 2..=100）"));
-            }
-            return (
-                (2..=100).contains(level).then_some(i64::from(*level)),
-                (2..=100).contains(level) && *charging != 0,
-            );
-        }
-        if raw.get(..6) != Some(&[0x4D, 0x01, 0x03, 0x00, 0x04, 0x09]) {
-            reject!("标记不符（期望 FA FB 07 推送或 4D 01 03 00 04 09）");
-        }
-        let (Some(&charging), Some(&level)) = (raw.get(8), raw.get(9)) else {
-            reject!("长度不足（缺少充电/电量字节）");
-        };
-        if !(2..=100).contains(&level) || charging > 2 {
-            diag::parse_reject(
-                &profile.id,
-                &format!("电量/状态越界（电量 {level}，充电标志 {charging}）"),
-            );
-        }
-        return (
-            ((2..=100).contains(&level) && charging <= 2).then_some(i64::from(level)),
-            (2..=100).contains(&level) && charging != 0,
-        );
-    }
-
     if profile.id == "betop-t9-passive" {
         // The last byte is a link flag, not a battery level.
         let (Some(&status), Some(&link)) = (raw.get(1), raw.get(23)) else {
@@ -2341,11 +3147,15 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
                 raw.len()
             ));
         }
-        return match u16::from_be_bytes([raw[3], raw[4]]) {
-            0 => {
-                diag::parse_reject(&profile.id, "电量越界/不可用（电压 0）");
-                (None, false)
-            }
+        let mv = u16::from_be_bytes([raw[3], raw[4]]);
+        if mv < 3000 {
+            diag::parse_reject(
+                &profile.id,
+                &format!("电压过低（{mv} mV，无活电池）"),
+            );
+            return (None, false);
+        }
+        return match mv {
             0x100C.. => (None, true),
             mv => {
                 let v = f64::from(mv);
@@ -2364,9 +3174,9 @@ fn parse_report(profile: &Profile, raw: &[u8], wired: bool) -> (Option<i64>, boo
     }
 
     let level_rule = &response.level;
-    let Some(level_offset) =
+    let Some(level_offset) = level_offset_override.or_else(|| {
         resolve_offset(raw, level_rule.anchor.as_ref(), level_rule.offset as usize)
-    else {
+    }) else {
         reject!(format!(
             "长度/锚点不足（电量字段 offset {} 或锚点未找到，收到 {} 字节）",
             level_rule.offset,
@@ -2579,7 +3389,7 @@ fn enumerate_pnp_devices() -> Vec<(String, String)> {
                     units.push(code);
                 }
                 if !units.is_empty() {
-                    name = String::from_utf16_lossy(&units).to_ascii_lowercase();
+                    name = String::from_utf16_lossy(&units);
                     break;
                 }
             }
@@ -2620,9 +3430,9 @@ pub fn present_usb_vendor(vid: &str) -> bool {
 pub fn present_bluetooth_name_contains(needles: &[&str]) -> bool {
     pnp_devices().iter().any(|(id, name)| {
         is_bluetooth_instance(id)
-            && needles
-                .iter()
-                .any(|needle| !needle.is_empty() && name.contains(&needle.to_ascii_lowercase()))
+            && needles.iter().any(|needle| {
+                !needle.is_empty() && name.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
+            })
     })
 }
 
@@ -2665,7 +3475,7 @@ pub fn wired_connected(dev: &DeviceSpec) -> bool {
         if pnp_devices().iter().any(|(id, name)| {
             is_usb_instance(id)
                 && !is_bluetooth_instance(id)
-                && (name.contains(&needle) || id.contains(&needle))
+                && (name.to_ascii_lowercase().contains(&needle) || id.contains(&needle))
         }) {
             return true;
         }
@@ -2934,21 +3744,215 @@ fn evision_needs_slow(profile: &Profile, product: &str, vid: &str, pid: &str) ->
         || upper.contains("ATK"))
 }
 
-/// shortcut: 只检查系统级空闲（GetLastInputInfo，鼠标移动也算输入），未做键盘单独静默通道；有需要时再补 Raw Input。
-fn evision_wait_idle(limit_ms: u64) -> bool {
-    let deadline = Instant::now() + Duration::from_millis(limit_ms);
-    loop {
-        if read_should_abort() {
-            return false;
-        }
-        if system_idle_ms() >= 2_500 {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(80));
+// ---- Evision 慢协议（ferloom evision.rs）：雨75 / Wave75 / 通用 "Wireless Gaming Keyboard" ----
+
+const EVISION_SLOW_SEQ: u16 = 0x0020;
+const EVISION_SLOW_TIMEOUT: Duration = Duration::from_secs(20);
+const EVISION_SLOW_RESEND: Duration = Duration::from_millis(1_500);
+const EVISION_SLOW_READ_MS: u64 = 200;
+const EVISION_SLOW_IDLE_MS: u64 = 500;
+const EVISION_SLOW_REFRESH: Duration = Duration::from_secs(10 * 60);
+const EVISION_SLOW_CHARGING_RETRY: Duration = Duration::from_secs(2 * 60);
+const EVISION_SLOW_MISS_RETRY: Duration = Duration::from_secs(2 * 60);
+const EVISION_SLOW_KEEP: Duration = Duration::from_secs(60 * 60);
+const EVISION_SLOW_MAX_FAILS: u8 = 2;
+
+fn evision_slow_frame() -> Vec<u8> {
+    evision_frame(6, false)
+}
+
+/// ferloom evision.rs `parse(r, seq)`：外层 None = 非本协议或接收器回显；
+/// 内层 Some((level, charging)) 为电量/状态在范围内，None 为越界。
+fn parse_evision_reply(raw: &[u8], seq: u16) -> Option<Option<(u8, bool)>> {
+    let [lo, hi] = seq.to_le_bytes();
+    if raw.len() < 10
+        || raw[0] != 0x04
+        || raw[1] != lo
+        || raw[2] != hi
+        || raw[3] != 0x1A
+        || raw[5] != 0
+        || raw[6] != 0
+    {
+        return None;
     }
+    // 接收器先把查询帧原样弹回（#1056）：电量与状态都为 0，丢弃等真应答。
+    if raw[8] == 0 && raw[9] == 0 {
+        return None;
+    }
+    Some((raw[8] <= 100 && raw[9] <= 2).then(|| (raw[8], raw[9] != 0)))
+}
+
+fn parse_rainy75_keyboard(raw: &[u8]) -> (Option<i64>, bool) {
+    match parse_evision_reply(raw, EVISION_SLOW_SEQ) {
+        // 慢路径电量 0 不算有效（#1034）：必须 1..=100。
+        Some(Some((level, charging))) if (1..=100).contains(&level) => {
+            (Some(i64::from(level)), charging)
+        }
+        _ => (None, false),
+    }
+}
+
+// ---- SKN / Keychron QMK VIA（362D:1313 等，FF60:0061 33B，只读 0xA4） ----
+
+const SKN_VIA_UNSUPPORTED_REASON: &str =
+    "QMK/VIA 原厂固件不支持 raw HID 电量查询（0xA4 回 FF）；2.4G/有线无电量，仅蓝牙或机身 Fn+B 可见";
+
+fn parse_skn_qmk_via(raw: &[u8]) -> (Option<i64>, bool) {
+    let r = strip_report_zero(raw);
+    if r.len() < 5 || r[0] != 0xA4 {
+        return (None, false);
+    }
+    let level = r[1];
+    if !(1..=100).contains(&level) {
+        return (None, false);
+    }
+    (Some(i64::from(level)), r[4] == 1)
+}
+
+#[derive(Clone, Debug)]
+struct EvisionSlowReading {
+    at: Instant,
+    level: u8,
+    charging: bool,
+}
+
+#[derive(Default)]
+struct EvisionSlowState {
+    running: bool,
+    last: Option<EvisionSlowReading>,
+    last_attempt: Option<Instant>,
+    ever_ok: bool,
+    failures: u32,
+}
+
+static EVISION_SLOW: OnceLock<Mutex<HashMap<String, EvisionSlowState>>> = OnceLock::new();
+static EVISION_SLOW_FAILS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn evision_slow_cache() -> &'static Mutex<HashMap<String, EvisionSlowState>> {
+    EVISION_SLOW.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 到期判定：成功非充电 10 分钟再问；充电中或无应答 2 分钟重试；
+/// 从未应答过的设备连续失败 EVISION_SLOW_MAX_FAILS 次后本次运行不再试（#1272）。
+fn evision_slow_due(state: &EvisionSlowState, now: Instant, global_fails: u8) -> bool {
+    if state.running {
+        return false;
+    }
+    if !state.ever_ok && global_fails >= EVISION_SLOW_MAX_FAILS {
+        return false;
+    }
+    let Some(last_attempt) = state.last_attempt else {
+        return true;
+    };
+    let wait = if state.failures > 0 {
+        EVISION_SLOW_MISS_RETRY
+    } else if state.last.as_ref().is_some_and(|reading| reading.charging) {
+        EVISION_SLOW_CHARGING_RETRY
+    } else {
+        EVISION_SLOW_REFRESH
+    };
+    now.saturating_duration_since(last_attempt) >= wait
+}
+
+/// 一轮慢协议读取：04 20 00 1A 06，20s 窗口每 1.5s 重发，每次发送前系统空闲 ≥500ms。
+fn evision_slow_read(path: &str, in_len: usize, out_len: usize) -> Option<(u8, bool)> {
+    let handle = open_path_with(path, Access::Write, true)?;
+    let in_len = in_len.max(64);
+    let out_len = out_len.max(64);
+    drain_handle(&handle, in_len, 4);
+    let frame = evision_slow_frame();
+    let deadline = Instant::now() + EVISION_SLOW_TIMEOUT;
+    let mut sent: Option<Instant> = None;
+    while Instant::now() < deadline && !read_should_abort() {
+        if sent.is_none_or(|at| at.elapsed() >= EVISION_SLOW_RESEND)
+            && system_idle_ms() >= EVISION_SLOW_IDLE_MS
+        {
+            if !handle_write_sized(&handle, &frame, out_len, 300) {
+                return None;
+            }
+            sent = Some(Instant::now());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let read_ms = left
+            .min(Duration::from_millis(EVISION_SLOW_READ_MS))
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        if let Some(raw) = handle_read(&handle, in_len, read_ms)
+            && let Some(Some((level, charging))) = parse_evision_reply(&raw, EVISION_SLOW_SEQ)
+            && (1..=100).contains(&level)
+        {
+            return Some((level, charging));
+        }
+    }
+    None
+}
+
+/// 慢协议缓存：后台线程独立执行，不卡 refresh；成功结果保留约 1 小时，
+/// 之前读到过但本次无应答时继续返回上次读数，不误写休眠。
+fn evision_slow_cached(dev: &DeviceSpec, path: &str, in_len: usize, out_len: usize) -> Option<(u8, bool)> {
+    let key = throttle_key(dev);
+    let now = Instant::now();
+    let cached;
+    let spawn = {
+        let mut guard = evision_slow_cache()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = guard.entry(key.clone()).or_default();
+        cached = entry
+            .last
+            .as_ref()
+            .filter(|reading| now.saturating_duration_since(reading.at) < EVISION_SLOW_KEEP)
+            .map(|reading| (reading.level, reading.charging));
+        let fails = EVISION_SLOW_FAILS.load(std::sync::atomic::Ordering::Relaxed);
+        if evision_slow_due(entry, now, fails) {
+            entry.running = true;
+            true
+        } else {
+            false
+        }
+    };
+    if spawn {
+        let owned_path = path.to_string();
+        let spawn_key = key.clone();
+        let spawned = thread::Builder::new()
+            .name("evision-slow".to_string())
+            .spawn(move || {
+                let result = evision_slow_read(&owned_path, in_len, out_len);
+                let mut guard = evision_slow_cache()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let entry = guard.entry(spawn_key).or_default();
+                let now = Instant::now();
+                entry.running = false;
+                entry.last_attempt = Some(now);
+                match result {
+                    Some((level, charging)) => {
+                        entry.last = Some(EvisionSlowReading {
+                            at: now,
+                            level,
+                            charging,
+                        });
+                        entry.ever_ok = true;
+                        entry.failures = 0;
+                    }
+                    None => {
+                        entry.failures = entry.failures.saturating_add(1);
+                        EVISION_SLOW_FAILS
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+        if spawned.is_err()
+            && let Ok(mut guard) = evision_slow_cache().lock()
+            && let Some(entry) = guard.get_mut(&key)
+        {
+            entry.running = false;
+        }
+    }
+    cached
 }
 
 fn read_evision_keyboard(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
@@ -2994,35 +3998,10 @@ fn read_evision_keyboard(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResu
             &interface.dev.pid,
         );
         if slow {
-            if !evision_wait_idle(1_500) {
-                continue;
-            }
-            let frame = evision_frame(6, false);
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline && !read_should_abort() {
-                if !evision_wait_idle(1_500) {
-                    break;
-                }
-                if let Some(raw) = query_matching(
-                    &interface.dev.path,
-                    &frame,
-                    64,
-                    64,
-                    1_500,
-                    Some(profile),
-                    WriteMode::WriteFile,
-                ) {
-                    let (level, charging) = parse_report(profile, &raw, false);
-                    if let Some(level) = level {
-                        return Some(ReadResult {
-                            state: BatteryState::Ok,
-                            level: Some(level.clamp(0, 100) as u8),
-                            charging,
-                        });
-                    }
-                }
-            }
-            continue;
+            let in_len = usize::from(interface.in_len).max(64);
+            let out_len = usize::from(interface.out_len).max(64);
+            return evision_slow_cached(dev, &interface.dev.path, in_len, out_len)
+                .map(|(level, charging)| ok_reading(level, charging));
         }
         for (arg, inverted) in [(0u8, true), (6u8, false)] {
             let frame = evision_frame(arg, inverted);
@@ -3557,6 +4536,21 @@ fn nuphy_refused(raw: &[u8], request: &[u8], cmd: u8, pid: &str) -> bool {
         && raw[3..8] == request[4..9]
 }
 
+/// NuPhy / G-COME GetFunc 尝试偏移：先用 GetBase 返回的模式表，再回退
+/// BrimDeck 非 WH80 的 func1（0x60）/ func0（0x20）。
+fn nuphy_offsets(mode: Option<u8>) -> Vec<u16> {
+    let mut offsets = Vec::new();
+    if let Some(mode) = mode {
+        offsets.push(u16::from(mode) * 64 + 32);
+    }
+    for fallback in [0x60u16, 0x20] {
+        if !offsets.contains(&fallback) {
+            offsets.push(fallback);
+        }
+    }
+    offsets
+}
+
 fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     if dev.pid.eq_ignore_ascii_case("8F01") {
         return read_nuphy_dongle(dev, profile);
@@ -3567,7 +4561,8 @@ fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
         };
         let in_len = usize::from(interface.in_len);
         drain_handle(&handle, in_len, 8);
-        let mut offset = 0x20u16;
+        let mut mode = None;
+        let mut refused = false;
         let mode_request = nuphy_mode_request();
         if !handle_write(&handle, &mode_request, 400) {
             continue;
@@ -3587,24 +4582,24 @@ fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
             };
             if nuphy_refused(&raw, &mode_request, 0x04, &dev.pid) {
                 diag::parse_reject("nuphy-io", NUPHY_REFUSED_REASON);
+                refused = true;
                 break;
             }
-            if let Some(mode) = parse_nuphy_mode(&raw) {
-                offset = u16::from(mode) * 64 + 32;
+            if let Some(parsed) = parse_nuphy_mode(&raw) {
+                mode = Some(parsed);
                 break;
             }
         }
-        let mut offsets = vec![offset];
-        if offset != 0x20 {
-            offsets.push(0x20);
+        if refused {
+            continue;
         }
+        let offsets = nuphy_offsets(mode);
         for try_offset in offsets {
             let func_request = nuphy_func_request(try_offset);
             if !handle_write(&handle, &func_request, 400) {
                 break;
             }
             let deadline = Instant::now() + Duration::from_millis(600);
-            let mut answered = false;
             loop {
                 let now = Instant::now();
                 if now >= deadline {
@@ -3619,16 +4614,44 @@ fn read_nuphy_io(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
                 };
                 if nuphy_refused(&raw, &func_request, 0x05, &dev.pid) {
                     diag::parse_reject("nuphy-io", NUPHY_REFUSED_REASON);
-                    answered = true;
+                    refused = true;
                     break;
                 }
                 if let Some((level, charging)) = parse_nuphy_battery(&raw, try_offset) {
                     return Some(ok_reading(level, charging));
                 }
-                answered = true;
             }
-            if answered {
+            if refused {
                 break;
+            }
+        }
+    }
+    None
+}
+
+/// RK / GravaStar G-COME 固定读取：只读第一张功能表偏移 0x20 的一字节，
+/// 不发送 NuPhy WH80 的 GetBase 55 04。
+fn read_rk_gcome(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(65);
+        drain_handle(&handle, in_len, 8);
+        let request = nuphy_func_request(0x20);
+        if !handle_write(&handle, &request, 400) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(600);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 200) as u32;
+            if let Some(raw) = handle_read(&handle, in_len, left)
+                && let Some((level, charging)) = parse_nuphy_battery(&raw, 0x20)
+            {
+                return Some(ok_reading(level, charging));
             }
         }
     }
@@ -4175,6 +5198,462 @@ fn read_logitech_g435_adf(dev: &DeviceSpec, profile: &Profile) -> Option<ReadRes
         return None;
     }
     None
+}
+
+// ---- Logitech Centurion 0x50/0x23 新式帧（G522 0B18 / PRO X 3 0B45 / ASTRO A20 X 0B35·0B2E） ----
+
+const LOGITECH_CENTURION_FRAME_LEN: usize = 64;
+const LOGITECH_CENTURION_SOFTWARE_ID: u8 = 0x01;
+const LOGITECH_CENTURION_FEATURE_BRIDGE: u16 = 0x0003;
+const LOGITECH_CENTURION_FEATURE_BATTERY: u16 = 0x0104;
+const LOGITECH_CENTURION_TIMEOUT_MS: u64 = 1500;
+const LOGITECH_CENTURION_BRIDGE_STEP_MS: u64 = 600;
+const LOGITECH_CENTURION_STATUS_RESERVE_MS: u64 = 300;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CenturionBattery {
+    Level { level: u8, charging: bool },
+    Asleep,
+    Missing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CenturionResult {
+    Data(Vec<u8>),
+    Error,
+    Off,
+    Refused,
+    Silent { acked: bool },
+}
+
+trait CenturionIo {
+    fn drain(&mut self) {}
+
+    fn write(&mut self, frame: &[u8]) -> bool;
+
+    fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>>;
+}
+
+struct CenturionHandleIo<'a> {
+    handle: &'a Handle,
+    in_len: usize,
+    out_len: usize,
+}
+
+impl CenturionIo for CenturionHandleIo<'_> {
+    fn drain(&mut self) {
+        drain_handle(self.handle, self.in_len, 8);
+    }
+
+    fn write(&mut self, frame: &[u8]) -> bool {
+        handle_write_sized(self.handle, frame, self.out_len.max(frame.len()), 400)
+    }
+
+    fn read(&mut self, timeout_ms: u32) -> Option<Vec<u8>> {
+        handle_read(self.handle, self.in_len, timeout_ms.max(1))
+    }
+}
+
+fn centurion_function(function: u8) -> u8 {
+    (function << 4) | LOGITECH_CENTURION_SOFTWARE_ID
+}
+
+fn centurion_feature_params(feature: u16) -> [u8; 2] {
+    feature.to_be_bytes()
+}
+
+/// `50 23 <length> <flags=0> <payload>`，length = flags + payload，补零到 64B。
+fn centurion_frame(payload: &[u8]) -> Option<[u8; LOGITECH_CENTURION_FRAME_LEN]> {
+    if payload.is_empty() || payload.len() > LOGITECH_CENTURION_FRAME_LEN - 4 {
+        return None;
+    }
+    let mut frame = [0u8; LOGITECH_CENTURION_FRAME_LEN];
+    frame[0] = 0x50;
+    frame[1] = 0x23;
+    frame[2] = (payload.len() + 1) as u8;
+    frame[3] = 0;
+    frame[4..4 + payload.len()].copy_from_slice(payload);
+    Some(frame)
+}
+
+/// 回包里的 payload；忽略帧头/长度不符或 flags 非 0 的报告。
+fn centurion_payload(raw: &[u8]) -> Option<&[u8]> {
+    if raw.len() < 5 || raw[0] != 0x50 || raw[1] != 0x23 || raw[3] != 0x00 {
+        return None;
+    }
+    let length = usize::from(raw[2]);
+    if length < 2 || 3 + length > raw.len() {
+        return None;
+    }
+    Some(&raw[4..3 + length])
+}
+
+fn centurion_direct_frame(
+    index: u8,
+    function: u8,
+    params: &[u8],
+) -> Option<[u8; LOGITECH_CENTURION_FRAME_LEN]> {
+    let mut payload = Vec::with_capacity(2 + params.len());
+    payload.push(index);
+    payload.push(centurion_function(function));
+    payload.extend_from_slice(params);
+    centurion_frame(&payload)
+}
+
+/// 经桥转发到耳机：桥的 payload 为 [bridge, 1<<4|sw, len_hi, len_lo, 00, index, fn, params...]。
+fn centurion_bridged_frame(
+    bridge: u8,
+    index: u8,
+    function: u8,
+    params: &[u8],
+) -> Option<[u8; LOGITECH_CENTURION_FRAME_LEN]> {
+    let message_len = 3 + params.len();
+    let mut payload = Vec::with_capacity(4 + message_len);
+    payload.push(bridge);
+    payload.push(centurion_function(1));
+    payload.push(((message_len >> 8) & 0x0F) as u8);
+    payload.push(message_len as u8);
+    payload.push(0x00);
+    payload.push(index);
+    payload.push(centurion_function(function));
+    payload.extend_from_slice(params);
+    centurion_frame(&payload)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CenturionDirectReply {
+    Data(Vec<u8>),
+    Error,
+    Off,
+    Other,
+}
+
+fn centurion_direct_reply(
+    payload: &[u8],
+    index: u8,
+    function: u8,
+    need: usize,
+    bridge: Option<u8>,
+) -> CenturionDirectReply {
+    let fnsw = centurion_function(function);
+    if payload.len() >= 2 && payload[0] == index && payload[1] == fnsw {
+        return if payload.len() - 2 >= need {
+            CenturionDirectReply::Data(payload[2..].to_vec())
+        } else {
+            CenturionDirectReply::Other
+        };
+    }
+    if payload.len() >= 4 && payload[0] == 0xFF && payload[1] == index && payload[2] == fnsw {
+        return CenturionDirectReply::Error;
+    }
+    if bridge.is_some_and(|bridge| {
+        payload.len() >= 4 && payload[0] == bridge && payload[1] == 0x00 && payload[3] == 0x00
+    }) {
+        return CenturionDirectReply::Off;
+    }
+    CenturionDirectReply::Other
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CenturionBridgeReply {
+    Data(Vec<u8>),
+    Error,
+    Off,
+    On,
+    Ack,
+    Refused,
+    Other,
+}
+
+fn centurion_bridge_reply(
+    payload: &[u8],
+    bridge: u8,
+    index: u8,
+    function: u8,
+    need: usize,
+) -> CenturionBridgeReply {
+    let send = centurion_function(1);
+    let fnsw = centurion_function(function);
+    if payload.len() >= 4 && payload[0] == 0xFF && payload[1] == bridge && payload[2] == send {
+        return CenturionBridgeReply::Refused;
+    }
+    if payload.len() < 2 || payload[0] != bridge {
+        return CenturionBridgeReply::Other;
+    }
+    if payload[1] == 0x00 && payload.len() >= 4 {
+        return if payload[3] == 0x00 {
+            CenturionBridgeReply::Off
+        } else {
+            CenturionBridgeReply::On
+        };
+    }
+    if payload[1] == send {
+        return CenturionBridgeReply::Ack;
+    }
+    if payload[1] != 0x10 || payload.len() < 7 {
+        return CenturionBridgeReply::Other;
+    }
+    let size = (usize::from(payload[2] & 0x0F) << 8) | usize::from(payload[3]);
+    if payload[2] >> 4 != 0 || size < 3 || 4 + size > payload.len() || payload[4] != 0x00 {
+        return CenturionBridgeReply::Other;
+    }
+    let answer = &payload[5..4 + size];
+    if answer.len() >= 2 && answer[0] == index && answer[1] == fnsw {
+        return if answer.len() - 2 >= need {
+            CenturionBridgeReply::Data(answer[2..].to_vec())
+        } else {
+            CenturionBridgeReply::Other
+        };
+    }
+    if answer.len() >= 4 && answer[0] == 0xFF && answer[1] == index && answer[2] == fnsw {
+        return CenturionBridgeReply::Error;
+    }
+    CenturionBridgeReply::Other
+}
+
+/// 电量特性 0x0104 function 0：数据 [percent, rounded, state]，state 0 电池 / 1、2 充电 / 3 充满。
+fn centurion_soc(data: &[u8]) -> Option<(u8, bool)> {
+    let percent = *data.first()?;
+    if percent > 100 {
+        return None;
+    }
+    let state = data.get(2).copied().unwrap_or(0);
+    Some((percent, matches!(state, 1 | 2 | 3)))
+}
+
+/// 根特性发现回答 [index, type, version]，index 0/FF 表示无该特性。
+fn centurion_feature_index(result: &CenturionResult) -> Option<u8> {
+    match result {
+        CenturionResult::Data(data) if data.len() >= 3 && data[0] != 0 && data[0] != 0xFF => {
+            Some(data[0])
+        }
+        _ => None,
+    }
+}
+
+fn centurion_remaining_ms(deadline: Instant) -> u32 {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis()
+        .clamp(1, u128::from(u32::MAX)) as u32
+}
+
+/// 桥转发单步最多等 600ms，并给最后的桥状态查询留 300ms。
+fn centurion_bridge_step_deadline(deadline: Instant, now: Instant) -> Instant {
+    let Some(left) = deadline.checked_duration_since(now) else {
+        return now;
+    };
+    let reserve = left.saturating_sub(Duration::from_millis(LOGITECH_CENTURION_STATUS_RESERVE_MS));
+    if reserve.is_zero() {
+        return now;
+    }
+    now + reserve.min(Duration::from_millis(LOGITECH_CENTURION_BRIDGE_STEP_MS))
+}
+
+fn centurion_direct_request<I: CenturionIo>(
+    io: &mut I,
+    index: u8,
+    function: u8,
+    params: &[u8],
+    deadline: Instant,
+    need: usize,
+    bridge: Option<u8>,
+) -> CenturionResult {
+    if Instant::now() >= deadline || read_should_abort() {
+        return CenturionResult::Silent { acked: false };
+    }
+    let Some(frame) = centurion_direct_frame(index, function, params) else {
+        return CenturionResult::Silent { acked: false };
+    };
+    io.drain();
+    if !io.write(&frame) {
+        return CenturionResult::Silent { acked: false };
+    }
+    while Instant::now() < deadline && !read_should_abort() {
+        let Some(raw) = io.read(centurion_remaining_ms(deadline)) else {
+            break;
+        };
+        let Some(payload) = centurion_payload(&raw) else {
+            continue;
+        };
+        match centurion_direct_reply(payload, index, function, need, bridge) {
+            CenturionDirectReply::Data(data) => return CenturionResult::Data(data),
+            CenturionDirectReply::Error => return CenturionResult::Error,
+            CenturionDirectReply::Off => return CenturionResult::Off,
+            CenturionDirectReply::Other => {}
+        }
+    }
+    CenturionResult::Silent { acked: false }
+}
+
+fn centurion_bridged_request<I: CenturionIo>(
+    io: &mut I,
+    bridge: u8,
+    index: u8,
+    function: u8,
+    params: &[u8],
+    deadline: Instant,
+    need: usize,
+) -> CenturionResult {
+    if Instant::now() >= deadline || read_should_abort() {
+        return CenturionResult::Silent { acked: false };
+    }
+    let Some(frame) = centurion_bridged_frame(bridge, index, function, params) else {
+        return CenturionResult::Silent { acked: false };
+    };
+    io.drain();
+    if !io.write(&frame) {
+        return CenturionResult::Silent { acked: false };
+    }
+    let mut acked = false;
+    while Instant::now() < deadline && !read_should_abort() {
+        let Some(raw) = io.read(centurion_remaining_ms(deadline)) else {
+            break;
+        };
+        let Some(payload) = centurion_payload(&raw) else {
+            continue;
+        };
+        match centurion_bridge_reply(payload, bridge, index, function, need) {
+            CenturionBridgeReply::Refused => return CenturionResult::Refused,
+            CenturionBridgeReply::Off => return CenturionResult::Off,
+            CenturionBridgeReply::Ack => acked = true,
+            CenturionBridgeReply::Data(data) => return CenturionResult::Data(data),
+            CenturionBridgeReply::Error => return CenturionResult::Error,
+            CenturionBridgeReply::On | CenturionBridgeReply::Other => {}
+        }
+    }
+    CenturionResult::Silent { acked }
+}
+
+/// 耳机离线（dongle 报 off / 拒绝 / ack 后不应答）时，再问桥状态确认连接数为 0。
+fn centurion_settled<I: CenturionIo>(
+    io: &mut I,
+    bridge: u8,
+    result: &CenturionResult,
+    deadline: Instant,
+) -> Option<CenturionBattery> {
+    match result {
+        CenturionResult::Off => return Some(CenturionBattery::Asleep),
+        CenturionResult::Refused => {}
+        CenturionResult::Silent { acked: true } => {}
+        _ => return None,
+    }
+    let status = centurion_direct_request(io, bridge, 0, &[], deadline, 4, Some(bridge));
+    match status {
+        CenturionResult::Off => Some(CenturionBattery::Asleep),
+        CenturionResult::Data(data) if data.len() >= 4 && data[2] == 0 && data[3] == 0 => {
+            Some(CenturionBattery::Asleep)
+        }
+        _ => None,
+    }
+}
+
+/// 一次完整只读电量读取：特性发现 → 电量读取（经桥时含桥确认/耳机应答/离线判定）。
+fn centurion_read<I: CenturionIo>(
+    io: &mut I,
+    bridged: bool,
+    timeout_ms: u64,
+) -> CenturionBattery {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    if !bridged {
+        let lookup = centurion_direct_request(
+            io,
+            0x00,
+            0,
+            &centurion_feature_params(LOGITECH_CENTURION_FEATURE_BATTERY),
+            deadline,
+            3,
+            None,
+        );
+        let Some(index) = centurion_feature_index(&lookup) else {
+            return CenturionBattery::Missing;
+        };
+        let read = centurion_direct_request(io, index, 0, &[], deadline, 1, None);
+        return match read {
+            CenturionResult::Data(data) => match centurion_soc(&data) {
+                Some((level, charging)) => CenturionBattery::Level { level, charging },
+                None => CenturionBattery::Missing,
+            },
+            _ => CenturionBattery::Missing,
+        };
+    }
+    let bridge_lookup = centurion_direct_request(
+        io,
+        0x00,
+        0,
+        &centurion_feature_params(LOGITECH_CENTURION_FEATURE_BRIDGE),
+        deadline,
+        3,
+        None,
+    );
+    let Some(bridge) = centurion_feature_index(&bridge_lookup) else {
+        return CenturionBattery::Missing;
+    };
+    let lookup_deadline = centurion_bridge_step_deadline(deadline, Instant::now());
+    let lookup = centurion_bridged_request(
+        io,
+        bridge,
+        0x00,
+        0,
+        &centurion_feature_params(LOGITECH_CENTURION_FEATURE_BATTERY),
+        lookup_deadline,
+        3,
+    );
+    if let Some(settled) = centurion_settled(io, bridge, &lookup, deadline) {
+        return settled;
+    }
+    let Some(battery) = centurion_feature_index(&lookup) else {
+        return CenturionBattery::Missing;
+    };
+    let read_deadline = centurion_bridge_step_deadline(deadline, Instant::now());
+    let read = centurion_bridged_request(io, bridge, battery, 0, &[], read_deadline, 1);
+    if let Some(settled) = centurion_settled(io, bridge, &read, deadline) {
+        return settled;
+    }
+    match read {
+        CenturionResult::Data(data) => match centurion_soc(&data) {
+            Some((level, charging)) => CenturionBattery::Level { level, charging },
+            None => CenturionBattery::Missing,
+        },
+        _ => CenturionBattery::Missing,
+    }
+}
+
+fn logitech_centurion_is_bridged(pid: &str) -> bool {
+    matches!(
+        pid.trim().to_ascii_uppercase().as_str(),
+        "0B18" | "0B35" | "0B45"
+    )
+}
+
+fn read_logitech_centurion(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let mut io = CenturionHandleIo {
+            handle: &handle,
+            in_len: usize::from(interface.in_len).max(LOGITECH_CENTURION_FRAME_LEN),
+            out_len: usize::from(interface.out_len).max(LOGITECH_CENTURION_FRAME_LEN),
+        };
+        match centurion_read(
+            &mut io,
+            logitech_centurion_is_bridged(&interface.dev.pid),
+            LOGITECH_CENTURION_TIMEOUT_MS,
+        ) {
+            CenturionBattery::Level { level, charging } => {
+                return Some(ok_reading(level, charging));
+            }
+            CenturionBattery::Asleep => saw_asleep = true,
+            CenturionBattery::Missing => {}
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
 }
 
 // ---- Bloody E-Signal（1956 接收器/有线，FF02:0001 写 Feature → FF01:0001 读 06 56 帧） ----
@@ -5372,14 +6851,44 @@ fn read_elan_000a(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     None
 }
 
-fn dareu_togran_request(slot: u8, cmd: [u8; 3]) -> [u8; 65] {
+fn dareu_togran_request_with_report(report: u8, slot: u8, cmd: [u8; 3]) -> [u8; 65] {
     let mut request = [0u8; 65];
-    request[..5].copy_from_slice(&[0x0A, slot << 4, cmd[0], cmd[1], cmd[2]]);
+    request[..5].copy_from_slice(&[report, slot << 4, cmd[0], cmd[1], cmd[2]]);
     request
 }
 
+#[cfg(test)]
+fn dareu_togran_request(slot: u8, cmd: [u8; 3]) -> [u8; 65] {
+    dareu_togran_request_with_report(0x0A, slot, cmd)
+}
+
+fn dareu_togran_answered_with_report(
+    raw: &[u8],
+    report: u8,
+    target: u8,
+    cmd: [u8; 3],
+) -> bool {
+    raw.len() >= 11
+        && raw[0] == report
+        && raw[1] & 0x0F == 2
+        && raw[1] & 0xF0 == target
+        && raw[3] == cmd[1]
+        && raw[4] == cmd[2]
+}
+
+#[cfg(test)]
 fn dareu_togran_answered(raw: &[u8], cmd: [u8; 3]) -> bool {
-    raw.len() >= 11 && raw[0] == 0x0A && raw[1] & 0x0F == 2 && raw[3] == cmd[1] && raw[4] == cmd[2]
+    let target = raw.get(1).copied().unwrap_or(0) & 0xF0;
+    dareu_togran_answered_with_report(raw, 0x0A, target, cmd)
+}
+
+/// BrimDeck Dareu.cs：260D:0037/0042/0112/0211/1131 是接收器（slot1 查询），
+/// 其余 Models PID 是线材（target 0，直接查询）；0078 A75 PRO 线材走另一套固件，不直接查询。
+fn dareu_togran_is_cable(pid: &str) -> bool {
+    !matches!(
+        pid.to_ascii_uppercase().as_str(),
+        "0037" | "0042" | "0112" | "0211" | "1131" | "0078"
+    )
 }
 
 fn dareu_togran_slots(raw: &[u8]) -> Vec<u8> {
@@ -5399,15 +6908,20 @@ fn dareu_togran_battery(raw: &[u8]) -> Option<(u8, bool)> {
     (level <= max).then(|| (((level * 100 / max).min(100)) as u8, raw[7] == 1))
 }
 
-fn dareu_togran_query(path: &str, slot: u8, cmd: [u8; 3]) -> Option<Vec<u8>> {
-    let request = dareu_togran_request(slot, cmd);
+fn dareu_togran_query_report(
+    path: &str,
+    report: u8,
+    slot: u8,
+    cmd: [u8; 3],
+) -> Option<Vec<u8>> {
+    let request = dareu_togran_request_with_report(report, slot, cmd);
     if !set_feature_access(path, &request, 65, Access::Zero) {
         return None;
     }
     for _ in 0..15 {
         thread::sleep(Duration::from_millis(30));
-        if let Some(reply) = read_feature_compat(path, 0x0A, 65)
-            && dareu_togran_answered(&reply, cmd)
+        if let Some(reply) = read_feature_compat(path, report, 65)
+            && dareu_togran_answered_with_report(&reply, report, slot << 4, cmd)
         {
             return Some(reply);
         }
@@ -5415,25 +6929,33 @@ fn dareu_togran_query(path: &str, slot: u8, cmd: [u8; 3]) -> Option<Vec<u8>> {
     None
 }
 
+#[allow(dead_code)]
+fn dareu_togran_query(path: &str, slot: u8, cmd: [u8; 3]) -> Option<Vec<u8>> {
+    dareu_togran_query_report(path, 0x0A, slot, cmd)
+}
+
 fn read_dareu_togran(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     const PAIRED: [u8; 3] = [0x06, 0x00, 0xA0];
     const BATTERY: [u8; 3] = [0x04, 0x07, 0x80];
-    let cable = matches!(dev.pid.to_ascii_uppercase().as_str(), "0046" | "1148");
+    let cable = dareu_togran_is_cable(&dev.pid);
     for interface in custom_interfaces(dev, profile) {
         let path = interface.dev.path.as_str();
-        let slots = if cable {
-            vec![0]
-        } else {
-            let Some(paired) = dareu_togran_query(path, 0, PAIRED) else {
-                continue;
+        // Hs 固件用 report 0x0A，Tg 固件用 report 0；按 BrimDeck 先 0A 后 0。
+        for report in [0x0A, 0x00] {
+            let slots = if cable {
+                vec![0]
+            } else {
+                let Some(paired) = dareu_togran_query_report(path, report, 0, PAIRED) else {
+                    continue;
+                };
+                dareu_togran_slots(&paired)
             };
-            dareu_togran_slots(&paired)
-        };
-        for slot in slots {
-            if let Some(reply) = dareu_togran_query(path, slot, BATTERY)
-                && let Some((level, charging)) = dareu_togran_battery(&reply)
-            {
-                return Some(ok_reading(level, charging));
+            for slot in slots {
+                if let Some(reply) = dareu_togran_query_report(path, report, slot, BATTERY)
+                    && let Some((level, charging)) = dareu_togran_battery(&reply)
+                {
+                    return Some(ok_reading(level, charging));
+                }
             }
         }
     }
@@ -5859,6 +7381,204 @@ fn read_ajazz_5c2f(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     None
 }
 
+// ---- AJAZZ AHUB（363C:EDxx/FCxx/EFxx，FFA0:0002，64B 报告 0B/0A） ----
+
+const AJAZZ_AHUB_TIMEOUT_MS: u64 = 800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AhubReply {
+    Level { level: u8, charging: bool },
+    Asleep,
+}
+
+/// BrimDeck AjazzDevices.AhubRequest：64B 输出报告，byte0=报告 ID 0B、byte1=命令。
+fn ajazz_ahub_request(command: u8) -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    frame[0] = 0x0B;
+    frame[1] = command;
+    frame
+}
+
+/// BrimDeck AjazzDevices.AhubAnswer：输入报告 0A <cmd> <len!=0> <result=0>，长度足够。
+fn ajazz_ahub_answer(raw: &[u8], command: u8, length: usize) -> bool {
+    raw.len() >= length
+        && raw[0] == 0x0A
+        && raw[1] == command
+        && raw[2] != 0
+        && raw[3] == 0x00
+}
+
+/// BrimDeck AjazzDevices.AhubAwake：14 应答 0A 14 <len> <result=0> <awake，0 休眠>。
+fn parse_ajazz_ahub_awake(raw: &[u8]) -> Option<bool> {
+    ajazz_ahub_answer(raw, 0x14, 5).then(|| raw[4] != 0)
+}
+
+/// BrimDeck AjazzDevices.AhubBattery：13 应答 0A 13 <len> <result=0> … [17]=充电(1) [18]=电量
+/// [20]=接收器可及鼠标(1)；接收器收到 [20]!=1 视为休眠。电量不在 1..=100 返回 None。
+fn parse_ajazz_ahub_battery(raw: &[u8], receiver: bool) -> Option<AhubReply> {
+    if !ajazz_ahub_answer(raw, 0x13, 21) {
+        return None;
+    }
+    if receiver && raw[20] != 1 {
+        return Some(AhubReply::Asleep);
+    }
+    (1..=100).contains(&raw[18]).then(|| AhubReply::Level {
+        level: raw[18],
+        charging: raw[17] == 1,
+    })
+}
+
+/// BrimDeck AjazzDevices.IsAhubCable：每个型号组的第一个 PID 为线材，无需 14 休眠门控。
+fn ajazz_ahub_is_cable(pid: &str) -> bool {
+    matches!(
+        pid.trim().to_ascii_uppercase().as_str(),
+        "ED01" | "ED50"
+            | "ED03"
+            | "ED06"
+            | "ED07"
+            | "ED09"
+            | "ED0B"
+            | "ED1B"
+            | "ED1D"
+            | "ED25"
+            | "ED52"
+            | "ED54"
+            | "ED56"
+            | "ED58"
+            | "ED5A"
+            | "ED5C"
+            | "ED5E"
+            | "ED0E"
+            | "ED10"
+            | "ED27"
+            | "ED29"
+            | "ED21"
+            | "ED12"
+            | "ED15"
+            | "ED17"
+            | "ED2B"
+            | "EF01"
+    )
+}
+
+fn ajazz_ahub_ask<T>(
+    handle: &Handle,
+    in_len: usize,
+    out_len: usize,
+    command: u8,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
+    drain_handle(handle, in_len, 8);
+    let request = ajazz_ahub_request(command);
+    if !handle_write_sized(handle, &request, out_len, 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(AJAZZ_AHUB_TIMEOUT_MS);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 150) as u32;
+        let Some(raw) = handle_read(handle, in_len, left) else {
+            continue;
+        };
+        if let Some(parsed) = parse(&raw) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn read_ajazz_ahub(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let cable = ajazz_ahub_is_cable(&dev.pid);
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(21);
+        let out_len = usize::from(interface.out_len).max(64);
+        if !cable {
+            // 接收器先问 14 是否唤醒；休眠/无有效应答则不再请求 13。
+            let Some(awake) =
+                ajazz_ahub_ask(&handle, in_len, out_len, 0x14, parse_ajazz_ahub_awake)
+            else {
+                continue;
+            };
+            if !awake {
+                return Some(ReadResult {
+                    state: BatteryState::Sleep,
+                    level: None,
+                    charging: false,
+                });
+            }
+        }
+        for attempt in 0..2 {
+            if attempt > 0 {
+                thread::sleep(Duration::from_millis(30));
+            }
+            match ajazz_ahub_ask(&handle, in_len, out_len, 0x13, |raw| {
+                parse_ajazz_ahub_battery(raw, !cable)
+            }) {
+                Some(AhubReply::Level { level, charging }) => {
+                    return Some(ok_reading(level, charging));
+                }
+                Some(AhubReply::Asleep) => {
+                    return Some(ReadResult {
+                        state: BatteryState::Sleep,
+                        level: None,
+                        charging: false,
+                    });
+                }
+                None => {}
+            }
+        }
+    }
+    None
+}
+
+// ---- Alienware Pro Wireless 键盘（413C:211D，FF00:0001 接口 1，Feature 65B，FeatureListen） ----
+
+const ALIENWARE_PRO_TIMEOUT_MS: u64 = 800;
+
+/// BrimDeck Alienware.Battery：去掉可能的前导 0 报告 ID 后，0E A1 <percent 1..100> <state>，
+/// state 0x04 充电 / 0x00 电池；其他帧拒绝。
+fn parse_alienware_pro(raw: &[u8]) -> Option<(u8, bool)> {
+    let r = strip_report_zero(raw);
+    (r.len() >= 4 && r[0] == 0x0E && r[1] == 0xA1 && (1..=100).contains(&r[2]))
+        .then(|| (r[2], r[3] == 0x04))
+}
+
+fn read_alienware_pro(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut request = [0u8; 65];
+    request[1] = 0x0E;
+    request[2] = 0xA1;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(5);
+        let feat_len = usize::from(interface.feat_len).max(65);
+        drain_handle(&handle, in_len, 8);
+        if !set_feature_handle(&handle, &request, feat_len) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(ALIENWARE_PRO_TIMEOUT_MS);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 150) as u32;
+            let Some(raw) = handle_read(&handle, in_len, left) else {
+                continue;
+            };
+            if let Some((level, charging)) = parse_alienware_pro(&raw) {
+                return Some(ok_reading(level, charging));
+            }
+        }
+    }
+    None
+}
+
 fn parse_hyperx_haste(raw: &[u8]) -> Option<Option<(u8, bool)>> {
     let raw = strip_report_zero(raw);
     if raw.len() < 6 || raw[0] != 0x51 || raw[1..].iter().all(|&byte| byte == 0) {
@@ -5880,7 +7600,8 @@ fn parse_hyperx_dart(raw: &[u8]) -> Option<Option<(u8, bool)>> {
 }
 
 fn read_hyperx_dart_or_haste(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
-    let dart = dev.pid.eq_ignore_ascii_case("16E1");
+    let pid = dev.pid.to_ascii_uppercase();
+    let dart = matches!(pid.as_str(), "16E1" | "16E2");
     let request = [0x00u8, 0x51];
     for interface in custom_interfaces(dev, profile) {
         let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
@@ -6302,7 +8023,7 @@ fn read_hecate_dual8k(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult>
     None
 }
 
-fn parse_aula_hfd_reply(raw: &[u8]) -> Option<u8> {
+fn parse_aula_hfd_reply(raw: &[u8]) -> Option<(u8, bool)> {
     let r = strip_report_zero(raw);
     let r = if r.len() == 33 && r[0] == 0x55 {
         &r[..32]
@@ -6313,7 +8034,7 @@ fn parse_aula_hfd_reply(raw: &[u8]) -> Option<u8> {
         return None;
     }
     let level = r[25];
-    (1..=100).contains(&level).then_some(level)
+    (1..=100).contains(&level).then_some((level, matches!(r[26], 1 | 2)))
 }
 
 fn read_aula_hfd(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
@@ -6343,9 +8064,9 @@ fn read_aula_hfd(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
                     .as_millis()
                     .clamp(1, 200) as u32;
                 if let Some(raw) = handle_read(&handle, 33, left)
-                    && let Some(level) = parse_aula_hfd_reply(&raw)
+                    && let Some((level, charging)) = parse_aula_hfd_reply(&raw)
                 {
-                    return Some(ok_reading(level, false));
+                    return Some(ok_reading(level, charging));
                 }
             }
         }
@@ -7234,27 +8955,28 @@ fn read_nuphy_dongle(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> 
     None
 }
 
-/// HID++ 1.0 短报告寄存器读（老 Unifying 鼠标/键盘，`10 <dev> 81 <reg> 00 00 00`）。
-pub(crate) fn hidpp_old_register(
+/// HID++ 1.0 短报告寄存器读（保留失败原因与 Win32 错误码）。
+pub(crate) fn hidpp_old_register_detailed(
     path: &str,
     dev_idx: u8,
     register: u8,
     timeout_ms: u32,
-) -> Option<Vec<u8>> {
-    let handle = open_path_with(path, Access::Write, true)?;
+) -> Result<Vec<u8>, HidppIoFailure> {
+    let handle = open_path_result(path, Access::Write, true)
+        .map_err(|win32| HidppIoFailure::OpenFailed { win32 })?;
     let frame = [0x10u8, dev_idx, 0x81, register, 0x00, 0x00, 0x00];
     let write = io_once(handle.raw(), IoOp::Write(&frame), timeout_ms);
     if write.leaked {
-        return None;
+        return Err(HidppIoFailure::WriteFailed);
     }
-    if write.transferred? as usize != 7 {
-        return None;
+    if write.transferred != Some(7) {
+        return Err(HidppIoFailure::WriteFailed);
     }
     let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return None;
+            return Err(HidppIoFailure::ReadTimeout);
         }
         let mut buffer = vec![0u8; 7];
         let read = io_once(
@@ -7263,9 +8985,12 @@ pub(crate) fn hidpp_old_register(
             remaining.as_millis().clamp(1, u128::from(u32::MAX)) as u32,
         );
         if read.leaked {
-            return None;
+            return Err(HidppIoFailure::ReadTimeout);
         }
-        let count = read.transferred? as usize;
+        let Some(count) = read.transferred else {
+            return Err(HidppIoFailure::ReadTimeout);
+        };
+        let count = count as usize;
         if count < 4 {
             continue;
         }
@@ -7274,10 +8999,10 @@ pub(crate) fn hidpp_old_register(
             continue;
         }
         if buffer[2] == 0x81 && buffer[3] == register {
-            return Some(buffer);
+            return Ok(buffer);
         }
         if buffer.len() >= 6 && buffer[2] == 0x8F && buffer[3] == 0x81 && buffer[4] == register {
-            return Some(buffer);
+            return Ok(buffer);
         }
     }
 }
@@ -7392,14 +9117,17 @@ fn corsair_slipstream_ask(
 }
 
 fn read_corsair_slipstream_v2(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
-    let receiver = dev.pid.eq_ignore_ascii_case("2B1B");
+    let pid = dev.pid.to_ascii_uppercase();
+    let receiver = matches!(pid.as_str(), "2B1B" | "2B42");
     let endpoint = if receiver { 1u8 } else { 0u8 };
     for interface in custom_interfaces(dev, profile) {
         let in_len = usize::from(interface.in_len).max(64);
-        if receiver && interface.out_len < 64 {
+        if pid == "2B1B" && interface.out_len < 64 {
             continue;
         }
-        let size = if receiver {
+        let size = if pid == "2B42" {
+            513usize
+        } else if receiver {
             65usize
         } else {
             usize::from(interface.out_len).max(65)
@@ -7418,8 +9146,17 @@ fn read_corsair_slipstream_v2(dev: &DeviceSpec, profile: &Profile) -> Option<Rea
         if !(10..=1000).contains(&raw_level) {
             continue;
         }
-        let charging = corsair_slipstream_ask(&handle, in_len, endpoint, 0x10, size)
-            .is_some_and(|(status, data)| status == 0 && data.first() == Some(&1));
+        let charging =
+            corsair_slipstream_ask(&handle, in_len, endpoint, 0x10, size).is_some_and(
+                |(status, data)| {
+                    if status != 0 {
+                        return false;
+                    }
+                    let value = u16::from(data.first().copied().unwrap_or(0))
+                        | (u16::from(data.get(1).copied().unwrap_or(0)) << 8);
+                    value == 1
+                },
+            );
         return Some(ok_reading((raw_level / 10) as u8, charging));
     }
     None
@@ -8614,6 +10351,60 @@ fn read_keychron_kb(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
     None
 }
 
+/// SKN 青龙 4.0 等 QMK/VIA 键盘：原厂固件无 raw HID 电量命令（0xA4 回 FF，
+/// 诊断记录为明确结论）；只读 A4 查询，刷入社区 KC_GET_BATTERY 固件后可用。
+fn read_skn_qmk_via(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(33);
+        let out_len = usize::from(interface.out_len).max(33);
+        drain_handle(&handle, in_len, 4);
+        let mut request = [0u8; 33];
+        request[1] = 0xA4;
+        let mut any_reply = false;
+        for attempt in 0..2 {
+            if read_should_abort() {
+                return None;
+            }
+            if !handle_write_sized(&handle, &request, out_len, 300) {
+                break;
+            }
+            let deadline = Instant::now() + Duration::from_millis(400);
+            while Instant::now() < deadline && !read_should_abort() {
+                let left = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .clamp(1, 150) as u32;
+                let Some(raw) = handle_read(&handle, in_len, left) else {
+                    break;
+                };
+                any_reply = true;
+                if strip_report_zero(&raw).first() == Some(&0xFF) {
+                    diag::parse_reject(&profile.id, SKN_VIA_UNSUPPORTED_REASON);
+                    return None;
+                }
+                let (level, charging) = parse_report(profile, &raw, false);
+                if let Some(level) = level {
+                    return Some(ok_reading(level.clamp(0, 100) as u8, charging));
+                }
+                if attempt == 1 {
+                    break;
+                }
+            }
+        }
+        if !any_reply {
+            diag::parse_reject(
+                &profile.id,
+                "无有效电量应答（0xA4 超时；原厂 QMK/VIA 固件无 raw HID 电量命令）",
+            );
+        }
+        return None;
+    }
+    None
+}
+
 fn parse_vgn_siren(raw: &[u8]) -> Option<(u8, bool)> {
     let raw = if raw.first() == Some(&0x02) { &raw[1..] } else { raw };
     if raw.len() < 4 || raw[0] != 0x0B || raw[1] != 0x01 {
@@ -8865,6 +10656,681 @@ fn read_turtle_beach_swarm2(dev: &DeviceSpec, profile: &Profile) -> Option<ReadR
     None
 }
 
+// ---- EPOS Capricorn（1395 精确 PID，107B Output 完整帧 + CRC-8，只读电量） ----
+
+const EPOS_REPORT_LENGTH: usize = 107;
+const EPOS_TARGET_DEVICE: u16 = 0x0001;
+const EPOS_TARGET_HEADSET: u16 = 0x0005;
+const EPOS_REQUEST_TIMEOUT_MS: u64 = 1000;
+
+/// Windows 可能把厂商 usage page 的高低字节互换；0xFFFF / 0xFFCD / 任意 >=0xFF00 均算厂商页。
+fn epos_vendor_page(page: u16) -> bool {
+    page >= 0xFF00 || page.swap_bytes() >= 0xFF00
+}
+
+/// BrimDeck Epos.Crc8：多项式 0x07、初值 0xFF、MSB-first；payload `12 00 03 00` → 0xA5。
+fn epos_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0xFFu8;
+    for &byte in data {
+        crc ^= byte;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// 请求帧：`01 EB FE 01 00 04 00 <target LE> 04 00 <CRC8> 00 12 00 03 00`，其余补 0 至 107B。
+fn epos_request(target: u16) -> [u8; EPOS_REPORT_LENGTH] {
+    let payload = [0x12u8, 0x00, 0x03, 0x00];
+    let mut frame = [0u8; EPOS_REPORT_LENGTH];
+    frame[..7].copy_from_slice(&[0x01, 0xEB, 0xFE, 0x01, 0x00, 0x04, 0x00]);
+    frame[7..9].copy_from_slice(&target.to_le_bytes());
+    frame[9..11].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+    frame[11] = epos_crc8(&payload);
+    frame[12] = 0x00;
+    frame[13..17].copy_from_slice(&payload);
+    frame
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EposReply {
+    Level(u8),
+    Asleep,
+    Invalid,
+}
+
+fn epos_word(raw: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*raw.get(at)?, *raw.get(at + 1)?]))
+}
+
+/// BrimDeck Epos.Battery(target, steps)：校验整帧 CRC/group/command 后解电量。
+fn epos_parse_reply(raw: &[u8], target: u16) -> EposReply {
+    if raw.len() < 13 || raw[0] != 0x01 || raw[1] != 0xEB || raw[2] != 0xFE {
+        return EposReply::Invalid;
+    }
+    let Some(length) = epos_word(raw, 9).map(usize::from) else {
+        return EposReply::Invalid;
+    };
+    if length < 4 || length % 2 != 0 || 13 + length > raw.len() {
+        return EposReply::Invalid;
+    }
+    let Some(crc) = epos_word(raw, 11) else {
+        return EposReply::Invalid;
+    };
+    if crc != u16::from(epos_crc8(&raw[13..13 + length])) {
+        return EposReply::Invalid;
+    }
+    if epos_word(raw, 13) != Some(0x12) || epos_word(raw, 15) != Some(0x03) {
+        return EposReply::Invalid;
+    }
+    let Some(from) = epos_word(raw, 7) else {
+        return EposReply::Invalid;
+    };
+    if target == EPOS_TARGET_HEADSET && from == EPOS_TARGET_DEVICE {
+        return EposReply::Asleep;
+    }
+    if target.checked_sub(1) != Some(from) || length != 6 {
+        return EposReply::Invalid;
+    }
+    let Some(percent) = epos_word(raw, 17) else {
+        return EposReply::Invalid;
+    };
+    if percent > 100 {
+        return EposReply::Invalid;
+    }
+    EposReply::Level(percent as u8)
+}
+
+/// 链路策略：Dongle 只问 target 5，Cable 只问 target 1，Either 先 5 后 1。
+fn epos_targets(pid: &str) -> Option<&'static [u16]> {
+    static DONGLES: [u16; 1] = [EPOS_TARGET_HEADSET];
+    static CABLES: [u16; 1] = [EPOS_TARGET_DEVICE];
+    static EITHER: [u16; 2] = [EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE];
+    match pid.trim().to_ascii_uppercase().as_str() {
+        "0303" | "0089" | "0300" | "0301" => Some(&DONGLES),
+        "0101" | "008A" => Some(&CABLES),
+        "009E" | "0102" => Some(&EITHER),
+        _ => None,
+    }
+}
+
+/// 按 targets 依次询问；Either 的 target 5 返回未开时先暂定，继续试 target 1（ProbeOnAsleep）。
+fn epos_resolve(targets: &[u16], mut ask: impl FnMut(u16) -> EposReply) -> EposReply {
+    let mut asleep = false;
+    for (index, &target) in targets.iter().enumerate() {
+        match ask(target) {
+            EposReply::Level(level) => return EposReply::Level(level),
+            EposReply::Asleep if target == EPOS_TARGET_HEADSET && index + 1 < targets.len() => {
+                asleep = true;
+            }
+            EposReply::Asleep => return EposReply::Asleep,
+            EposReply::Invalid => {}
+        }
+    }
+    if asleep {
+        EposReply::Asleep
+    } else {
+        EposReply::Invalid
+    }
+}
+
+/// 发一帧 107B 电量请求并等待应答；超时约 `timeout_ms`。
+fn epos_ask(handle: &Handle, in_len: usize, target: u16, timeout_ms: u64) -> EposReply {
+    let frame = epos_request(target);
+    drain_handle(handle, in_len, 16);
+    if !handle_write(handle, &frame, 400) {
+        return EposReply::Invalid;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let Some(raw) = handle_read(handle, in_len, left) else {
+            break;
+        };
+        match epos_parse_reply(&raw, target) {
+            EposReply::Invalid => {}
+            reply => return reply,
+        }
+    }
+    EposReply::Invalid
+}
+
+fn read_epos_capricorn(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(targets) = epos_targets(&interface.dev.pid) else {
+            continue;
+        };
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(19);
+        let reply = epos_resolve(targets, |target| {
+            epos_ask(&handle, in_len, target, EPOS_REQUEST_TIMEOUT_MS)
+        });
+        match reply {
+            EposReply::Level(level) => return Some(ok_reading(level, false)),
+            EposReply::Asleep => saw_asleep = true,
+            EposReply::Invalid => {}
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+// ---- Jabra GN Protocol（0B0E:2517/2519/2546/2548 等，FF00 usage 1/5，64B，双地址 04/08） ----
+
+const JABRA_GNP_TARGET_DONGLE: u8 = 0x04;
+const JABRA_GNP_TARGET_USB: u8 = 0x08;
+const JABRA_GNP_SEQUENCE: u8 = 0x20;
+const JABRA_GNP_TIMEOUT_MS: u64 = 800;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JabraGnpReply {
+    Level { level: u8, charging: bool },
+    Asleep,
+    Invalid,
+}
+
+/// BrimDeck Jabra.OnUsb：0B0E:2519 的耳机在 USB 线材上（先问 08）；其余型号经接收器先问 04。
+fn jabra_targets(pid: &str) -> [u8; 2] {
+    if pid.trim().eq_ignore_ascii_case("2519") {
+        [JABRA_GNP_TARGET_USB, JABRA_GNP_TARGET_DONGLE]
+    } else {
+        [JABRA_GNP_TARGET_DONGLE, JABRA_GNP_TARGET_USB]
+    }
+}
+
+/// BrimDeck Jabra.Request(to)：`05 <to> 00 20 46 12 02`，补零到 64B 输出报告。
+fn jabra_request(to: u8) -> [u8; 64] {
+    let mut frame = [0u8; 64];
+    frame[..7].copy_from_slice(&[
+        0x05,
+        to,
+        0x00,
+        JABRA_GNP_SEQUENCE,
+        0x46,
+        0x12,
+        0x02,
+    ]);
+    frame
+}
+
+/// BrimDeck Jabra.Battery(from)：校验以 `from` 应答的帧并解电量/充电/休眠。
+fn jabra_parse_reply(raw: &[u8], from: u8) -> JabraGnpReply {
+    let r = strip_report_zero(raw);
+    if r.len() < 9
+        || r[0] != 0x05
+        || r[1] != 0x00
+        || r[2] != from
+        || r[3] != JABRA_GNP_SEQUENCE
+        || (r[4] & 0xC0) != 0xC0
+    {
+        return JabraGnpReply::Invalid;
+    }
+    if r[5] == 0xFE {
+        return if from == JABRA_GNP_TARGET_DONGLE && r[6] == 0xF3 {
+            JabraGnpReply::Asleep
+        } else {
+            JabraGnpReply::Invalid
+        };
+    }
+    let length = usize::from(r[4] & 0x3F);
+    if r[5] != 0x12 || r[6] != 0x02 || length < 8 || length + 1 > r.len() {
+        return JabraGnpReply::Invalid;
+    }
+    let level = r[8];
+    if !(1..=100).contains(&level) {
+        return JabraGnpReply::Invalid;
+    }
+    JabraGnpReply::Level {
+        level,
+        charging: r[7] & 0x01 != 0,
+    }
+}
+
+fn parse_jabra_gnp(raw: &[u8]) -> (Option<i64>, bool) {
+    let r = strip_report_zero(raw);
+    let Some(&from) = r.get(2) else {
+        return (None, false);
+    };
+    if !matches!(from, JABRA_GNP_TARGET_DONGLE | JABRA_GNP_TARGET_USB) {
+        return (None, false);
+    }
+    match jabra_parse_reply(r, from) {
+        JabraGnpReply::Level { level, charging } => (Some(i64::from(level)), charging),
+        JabraGnpReply::Asleep | JabraGnpReply::Invalid => (None, false),
+    }
+}
+
+/// 按 BrimDeck 顺序询问：有读数立即返回；来自 Dongle 的 F3 是休眠并终止（不再问另一地址）；
+/// 其他无读数/超时/拒绝继续尝试下一地址。
+fn jabra_resolve(targets: &[u8], mut ask: impl FnMut(u8) -> JabraGnpReply) -> JabraGnpReply {
+    for &target in targets {
+        match ask(target) {
+            reply @ (JabraGnpReply::Level { .. } | JabraGnpReply::Asleep) => return reply,
+            JabraGnpReply::Invalid => {}
+        }
+    }
+    JabraGnpReply::Invalid
+}
+
+fn jabra_ask(
+    handle: &Handle,
+    in_len: usize,
+    out_len: usize,
+    target: u8,
+    timeout_ms: u64,
+) -> JabraGnpReply {
+    let request = jabra_request(target);
+    drain_handle(handle, in_len, 16);
+    if !handle_write_sized(handle, &request, out_len, 400) {
+        return JabraGnpReply::Invalid;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let Some(raw) = handle_read(handle, in_len, left) else {
+            break;
+        };
+        match jabra_parse_reply(&raw, target) {
+            JabraGnpReply::Invalid => {}
+            reply => return reply,
+        }
+    }
+    JabraGnpReply::Invalid
+}
+
+fn read_jabra_gnp(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(64);
+        let targets = jabra_targets(&interface.dev.pid);
+        let reply = jabra_resolve(&targets, |target| {
+            jabra_ask(&handle, in_len, out_len, target, JABRA_GNP_TIMEOUT_MS)
+        });
+        match reply {
+            JabraGnpReply::Level { level, charging } => return Some(ok_reading(level, charging)),
+            JabraGnpReply::Asleep => saw_asleep = true,
+            JabraGnpReply::Invalid => {}
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+// ---- Sony PULSE Explore（054C:0ECC 接收器 / 054C:0ED0 USB 盒，FeatureGet B0 64B） ----
+
+const SONY_PULSE_REPORT: u8 = 0xB0;
+const SONY_PULSE_LENGTH: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SonyPulseReply {
+    Level { level: u8, charging: bool },
+    Asleep,
+    Invalid,
+}
+
+fn sony_pulse_percent(step: u8) -> u8 {
+    ((u16::from(step) * 100 + 7) / 15) as u8
+}
+
+fn sony_pulse_header(raw: &[u8], model: u8) -> bool {
+    raw.len() >= SONY_PULSE_LENGTH
+        && raw[0] == SONY_PULSE_REPORT
+        && raw[1] == 0x50
+        && raw[2] == 0x01
+        && raw[29] == 0x11
+        && raw[30] == model
+}
+
+/// BrimDeck SonyPulse.Wireless / Usb：无线与 USB 盒共用报告，仅 [30] 型号位和在线位语义不同。
+fn sony_pulse_parse(raw: &[u8], usb_case: bool) -> SonyPulseReply {
+    let model = if usb_case { 0x01 } else { 0x00 };
+    if !sony_pulse_header(raw, model) {
+        return SonyPulseReply::Invalid;
+    }
+    let (left, right) = if usb_case {
+        (raw[56] & 0x10 != 0, raw[56] & 0x20 != 0)
+    } else {
+        let linked = raw[39] & 0x01 != 0;
+        (
+            linked && raw[56] & 0x10 != 0,
+            linked && raw[56] & 0x20 != 0,
+        )
+    };
+    if !left && !right {
+        return SonyPulseReply::Asleep;
+    }
+    let left_level = if left {
+        sony_pulse_percent(raw[55] & 0x0F)
+    } else {
+        100
+    };
+    let right_level = if right {
+        sony_pulse_percent(raw[55] >> 4)
+    } else {
+        100
+    };
+    let level = left_level.min(right_level);
+    if level == 0 {
+        return SonyPulseReply::Invalid;
+    }
+    SonyPulseReply::Level {
+        level,
+        charging: usb_case && level < 100,
+    }
+}
+
+fn read_sony_pulse_explore(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let usb_case = interface.dev.pid.eq_ignore_ascii_case("0ED0");
+        let Some(raw) =
+            read_feature_compat(&interface.dev.path, SONY_PULSE_REPORT, SONY_PULSE_LENGTH)
+        else {
+            continue;
+        };
+        match sony_pulse_parse(&raw, usb_case) {
+            SonyPulseReply::Level { level, charging } => return Some(ok_reading(level, charging)),
+            SonyPulseReply::Asleep => saw_asleep = true,
+            SonyPulseReply::Invalid => {}
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+// ---- Sony INZONE Buds（054C:0EC2，FF04:0001，HCI GET report 02） ----
+
+const SONY_INZONE_BUD_REPORT: u8 = 0x02;
+const SONY_INZONE_BUD_TRANSACTION: u8 = 0x02;
+const SONY_INZONE_BUD_REQUEST_LEN: usize = 14;
+const SONY_INZONE_BUD_TIMEOUT_MS: u64 = 1000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SonyInzoneBudsReply {
+    Level { level: u8, charging: bool },
+    Asleep,
+    Invalid,
+}
+
+/// HCI GET：02 0C 01 00 FC 08 96 C3 41 04 01 02 00 <sum(bytes[6..=12])>。
+fn sony_inzone_buds_request() -> [u8; SONY_INZONE_BUD_REQUEST_LEN] {
+    let mut frame = [
+        0x02,
+        0x0C,
+        0x01,
+        0x00,
+        0xFC,
+        0x08,
+        0x96,
+        0xC3,
+        0x41,
+        0x04,
+        0x01,
+        SONY_INZONE_BUD_TRANSACTION,
+        0x00,
+        0x00,
+    ];
+    frame[13] = frame[6..=12]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    frame
+}
+
+/// BrimDeck SonyInzone.Answer / BudsBattery：校验 HCI 事件长度、地址与校验和后解析左右耳与盒。
+fn sony_inzone_buds_parse(raw: &[u8]) -> SonyInzoneBudsReply {
+    if raw.len() < 15
+        || raw[0] != SONY_INZONE_BUD_REPORT
+        || raw[2] != 0x04
+        || raw[3] != 0xFF
+        || raw[5] != 0x00
+        || raw[6] != 0x96
+        || raw[7] != 0xC3
+        || raw[8] >> 4 != 0x1
+    {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    let length = usize::from(raw[1]);
+    if length < 18 || length > 62 || length + 1 >= raw.len() {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    let sum = raw[5..=length]
+        .iter()
+        .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+    if sum != raw[length + 1] {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    if raw[9] != 0x04
+        || !matches!(raw[10], 0x10 | 0xA0)
+        || raw[11] != SONY_INZONE_BUD_TRANSACTION
+        || raw[12] != 0x00
+    {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    let known = |value: u8| value <= 100 || value == 0xFF;
+    if !known(raw[14]) || !known(raw[16]) || !known(raw[18]) {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    let left = (raw[14] <= 100).then_some(raw[14]);
+    let right = (raw[16] <= 100).then_some(raw[16]);
+    let charging = (raw[13] == 1 && left.is_some()) || (raw[15] == 1 && right.is_some());
+    match (left, right) {
+        (None, None) => SonyInzoneBudsReply::Asleep,
+        _ => SonyInzoneBudsReply::Level {
+            level: left.into_iter().chain(right).min().unwrap_or(0),
+            charging,
+        },
+    }
+}
+
+fn sony_inzone_buds_ask(
+    handle: &Handle,
+    path: &str,
+    out_len: usize,
+    in_len: usize,
+    control: bool,
+) -> SonyInzoneBudsReply {
+    let request = sony_inzone_buds_request();
+    let mut frame = vec![0u8; out_len.max(request.len())];
+    frame[..request.len()].copy_from_slice(&request);
+    drain_handle(handle, in_len, 8);
+    let sent = if control {
+        set_output_report(path, &frame)
+    } else {
+        handle_write(handle, &frame, 400)
+    };
+    if !sent {
+        return SonyInzoneBudsReply::Invalid;
+    }
+    let deadline = Instant::now() + Duration::from_millis(SONY_INZONE_BUD_TIMEOUT_MS);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let Some(raw) = handle_read(handle, in_len, left) else {
+            break;
+        };
+        match sony_inzone_buds_parse(&raw) {
+            SonyInzoneBudsReply::Invalid => {}
+            reply => return reply,
+        }
+    }
+    SonyInzoneBudsReply::Invalid
+}
+
+fn read_sony_inzone_buds(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(64);
+        // 先走中断 OUT；只回显 OUT、需要控制传输 SET_REPORT 的固件再回退。
+        for control in [false, true] {
+            let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+                break;
+            };
+            match sony_inzone_buds_ask(&handle, &interface.dev.path, out_len, in_len, control) {
+                SonyInzoneBudsReply::Level { level, charging } => {
+                    return Some(ok_reading(level, charging));
+                }
+                SonyInzoneBudsReply::Asleep => {
+                    saw_asleep = true;
+                    break;
+                }
+                SonyInzoneBudsReply::Invalid => {}
+            }
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+// ---- SteelSeries Arctis 9（12C2/12C4，接口 0 厂商集合，载荷 00 20） ----
+
+fn read_steelseries_arctis9(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(2);
+        let mut frame = vec![0u8; out_len];
+        frame[..2].copy_from_slice(&[0x00, 0x20]);
+        drain_handle(&handle, in_len, 16);
+        if !handle_write(&handle, &frame, 400) {
+            continue;
+        }
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        while Instant::now() < deadline && !read_should_abort() {
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, u128::from(u32::MAX)) as u32;
+            let Some(raw) = handle_read(&handle, in_len, left) else {
+                break;
+            };
+            match steelseries_arctis9_reply(&raw) {
+                SteelSeriesArctis9Reply::Level { level, charging } => {
+                    return Some(ok_reading(level, charging));
+                }
+                SteelSeriesArctis9Reply::Asleep => {
+                    saw_asleep = true;
+                    break;
+                }
+                SteelSeriesArctis9Reply::Invalid => {}
+            }
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+// ---- SteelSeries Arctis Pro Wireless（1038:1290，接口 0 厂商集合，41 AA 门控 + 40 AA 档位） ----
+
+const STEELSERIES_PRO_WIRELESS_REPORT_LEN: usize = 31;
+const STEELSERIES_PRO_WIRELESS_TIMEOUT_MS: u64 = 1000;
+
+/// 写一帧 `cmd AA`（补零到集合输出长度），循环读直到 `parse` 接受或超时。
+fn steelseries_pro_wireless_ask<T>(
+    handle: &Handle,
+    in_len: usize,
+    out_len: usize,
+    command: u8,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let mut frame = vec![0u8; out_len.max(STEELSERIES_PRO_WIRELESS_REPORT_LEN)];
+    frame[0] = command;
+    frame[1] = 0xAA;
+    drain_handle(handle, in_len, 16);
+    if !handle_write(handle, &frame, 400) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(STEELSERIES_PRO_WIRELESS_TIMEOUT_MS);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let raw = handle_read(handle, in_len, left)?;
+        if let Some(value) = parse(&raw) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn read_steelseries_pro_wireless(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(STEELSERIES_PRO_WIRELESS_REPORT_LEN);
+        match steelseries_pro_wireless_ask(
+            &handle,
+            in_len,
+            out_len,
+            0x41,
+            steelseries_pro_wireless_gate,
+        ) {
+            Some(true) => {}
+            Some(false) => {
+                saw_asleep = true;
+                continue;
+            }
+            None => continue,
+        }
+        if let Some(step) = steelseries_pro_wireless_ask(
+            &handle,
+            in_len,
+            out_len,
+            0x40,
+            steelseries_pro_wireless_step,
+        ) {
+            return Some(ok_reading(step * 25, false));
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
 /// The actual read; runs on the throw-away thread owned by [`read_by_profile`].
 fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     let rog_sleep = || ReadResult {
@@ -8937,11 +11403,13 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
     }
     let custom: Option<fn(&DeviceSpec, &Profile) -> Option<ReadResult>> = match profile.id.as_str() {
         "nuphy-io" => Some(read_nuphy_io),
+        "rk-gcome" => Some(read_rk_gcome),
         "finalmouse-xpanel" => Some(read_finalmouse_xpanel),
         "keychron-qmk" => Some(read_keychron_qmk),
         "rog-strix-go" => Some(read_rog_strix_go),
         "logitech-g735" => Some(read_logitech_g735),
         "logitech-g435-0adf" => Some(read_logitech_g435_adf),
+        "logitech-centurion" => Some(read_logitech_centurion),
         "bloody-esignal" => Some(read_bloody_esignal),
         "scyrox-v12m" => Some(read_scyrox_v12m),
         "areson-25a7" | "compx-feature-17b" => Some(read_areson_25a7),
@@ -8964,6 +11432,8 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
         "royal-kludge-mg6pro" => Some(read_royal_kludge),
         "niceboy-zircon" => Some(read_niceboy_zircon),
         "ajazz-5c2f" => Some(read_ajazz_5c2f),
+        "ajazz-ahub" => Some(read_ajazz_ahub),
+        "alienware-pro-wireless" => Some(read_alienware_pro),
         "hyperx-pulsefire-wireless" => Some(read_hyperx_dart_or_haste),
         "razer-avnera-headset" => Some(read_razer_avnera),
         "razer-barracuda-2-4" => Some(read_razer_barracuda_pa),
@@ -8984,6 +11454,7 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
         "asus-tuf-h3" => Some(read_asus_tuf_h3),
         "maono-microphone" => Some(read_maono),
         "keychron-k5max" | "keychron-k10he" => Some(read_keychron_kb),
+        "skn-qmk-via" => Some(read_skn_qmk_via),
         "vgn-siren-v2" => Some(read_vgn_siren),
         "valkyrie-vk-m3-lite-wired" => Some(read_ajazz_5c2f),
         "orbital-pathfinder" => Some(read_orbital_pathfinder),
@@ -9003,8 +11474,21 @@ fn read_once(dev: &DeviceSpec, profile: &Profile) -> ReadResult {
         "cosmic-byte-orbit" => Some(read_cosmic_byte),
         "io-graphite-2-pro" => Some(read_graphite),
         "sony-inzone-mouse-a" => Some(read_sony_inzone_mouse),
+        "sony-pulse-explore" => Some(read_sony_pulse_explore),
+        "sony-inzone-buds" => Some(read_sony_inzone_buds),
+        "steelseries-arctis9" => Some(read_steelseries_arctis9),
+        "steelseries-arctis-pro-wireless" => Some(read_steelseries_pro_wireless),
         "corsair-slipstream-v2" => Some(read_corsair_slipstream_v2),
+        "steelseries-arctis7-2018" => Some(read_steelseries_arctis7_2018),
+        "steelseries-rival3-wireless" => Some(read_steelseries_rival3),
+        "nvidia-shield-controller" => Some(read_nvidia_shield),
+        "inphic-in9" => Some(read_delux_m800_pro),
+        "mchose-inverted-ff01" => Some(read_mchose_inverted),
+        "hyperx-cloud-iii-s-02cc" => Some(read_hyperx_cloud3_s),
+        "hyperx-cloud3-wireless" => Some(read_hyperx_cloud3),
         "ajazz-ak820-pro-qmk" => Some(read_ajazz_raw81),
+        "epos-capricorn" => Some(read_epos_capricorn),
+        "jabra-gnp-headset" => Some(read_jabra_gnp),
         _ => None,
     };
     if let Some(reader) = custom {
@@ -9515,6 +11999,44 @@ pub struct HidInterfaceInfo {
     pub feat_len: u16,
 }
 
+/// 只读 VIA get_protocol_version（00 01 00…，33B）：诊断模板轮试前识别 QMK/VIA 键盘，
+/// 命中后跳过模板避免误发 dynamic_keymap_reset(0x06)/macro_reset(0x10)/set_encoder(0x15)。
+pub fn probe_via_protocol(interface: &HidInterfaceInfo) -> Option<u8> {
+    if interface.dev.usage_page != 0xFF60
+        || interface.dev.usage != 0x0061
+        || interface.in_len != 33
+        || interface.out_len != 33
+    {
+        return None;
+    }
+    let handle = open_path_with(&interface.dev.path, Access::Write, true)?;
+    let mut request = [0u8; 33];
+    request[1] = 0x01;
+    drain_handle(&handle, 33, 4);
+    if !handle_write_sized(&handle, &request, 33, 300) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 150) as u32;
+        let Some(raw) = handle_read(&handle, 33, left) else {
+            break;
+        };
+        if let Some(version) = parse_via_protocol_version(&raw) {
+            return Some(version);
+        }
+    }
+    None
+}
+
+fn parse_via_protocol_version(raw: &[u8]) -> Option<u8> {
+    let r = strip_report_zero(raw);
+    (r.len() >= 3 && r[0] == 0x01 && r[1] == 0x00).then_some(r[2])
+}
+
 /// 只读枚举当前全部 HID 接口（不发送任何设备请求）。
 pub fn list_all_interfaces(with_strings: bool) -> Vec<HidInterfaceInfo> {
     list_interfaces(0, true, with_strings)
@@ -9784,6 +12306,415 @@ fn parse_mchose_0x0900(raw: &[u8]) -> Option<(u16, u8, u8)> {
     Some((u16::from_le_bytes([payload[2], payload[3]]), charge, level))
 }
 
+fn profile_ask<T>(
+    handle: &Handle,
+    in_len: usize,
+    out_len: usize,
+    payload: &[u8],
+    timeout_ms: u64,
+    parse: impl Fn(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let mut frame = vec![0u8; out_len.max(payload.len())];
+    frame[..payload.len()].copy_from_slice(payload);
+    drain_handle(handle, in_len, 16);
+    if !handle_write(handle, &frame, 400) {
+        return None;
+    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline && !read_should_abort() {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, u128::from(u32::MAX)) as u32;
+        let raw = handle_read(handle, in_len, left)?;
+        if let Some(value) = parse(&raw) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn hyperx_cloud3_s_level_reply(raw: &[u8]) -> Option<u8> {
+    if raw.len() < 7
+        || raw[0] != 0x0C
+        || raw[1] != 0x02
+        || raw[2] != 0x03
+        || raw[5] != 0x06
+    {
+        return None;
+    }
+    let next_two = raw.get(7).copied().unwrap_or(0) == 0 && raw.get(8).copied().unwrap_or(0) == 0;
+    if raw[6] == 0 && next_two {
+        return None;
+    }
+    (raw[6] <= 100).then_some(raw[6])
+}
+
+fn hyperx_cloud3_s_charging_reply(raw: &[u8]) -> Option<bool> {
+    if raw.len() < 7 || raw[0] != 0x0C || raw[5] != 0x48 {
+        return None;
+    }
+    match raw[6] {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+fn read_hyperx_cloud3_s(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let timeout_ms = u64::from(profile.sampling.request_timeout_ms).max(400);
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(6);
+        let Some(level) = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06],
+            timeout_ms,
+            hyperx_cloud3_s_level_reply,
+        ) else {
+            continue;
+        };
+        let charging = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48],
+            400,
+            hyperx_cloud3_s_charging_reply,
+        )
+        .unwrap_or(false);
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn hyperx_cloud3_level_reply(raw: &[u8]) -> Option<u8> {
+    if raw.len() < 5 || raw[0] != 0x66 || !matches!(raw[1], 0x89 | 0x0D) {
+        return None;
+    }
+    if raw[2] == 0 && raw[3] == 0 && raw[4] == 0 {
+        return None;
+    }
+    (raw[4] <= 100).then_some(raw[4])
+}
+
+fn hyperx_cloud3_charging_reply(raw: &[u8]) -> Option<bool> {
+    if raw.len() < 3 || raw[0] != 0x66 || !matches!(raw[1], 0x8A | 0x0C) {
+        return None;
+    }
+    match raw[2] {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+fn read_hyperx_cloud3(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let timeout_ms = u64::from(profile.sampling.request_timeout_ms).max(400);
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(2);
+        let Some(level) = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x66, 0x89],
+            timeout_ms,
+            hyperx_cloud3_level_reply,
+        ) else {
+            continue;
+        };
+        let charging = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x66, 0x8A],
+            400,
+            hyperx_cloud3_charging_reply,
+        )
+        .unwrap_or(false);
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn arctis7_2018_link_reply(raw: &[u8]) -> Option<bool> {
+    let r = strip_report_zero(raw);
+    if r.len() < 3 || r[0] != 0x06 || r[1] != 0x14 {
+        return None;
+    }
+    Some(r[2] == 0x03)
+}
+
+fn arctis7_2018_level_reply(raw: &[u8]) -> Option<Option<u8>> {
+    let r = strip_report_zero(raw);
+    if r.len() < 3 || r[0] != 0x06 || r[1] != 0x18 {
+        return None;
+    }
+    Some(if r[2] == 0 {
+        None
+    } else {
+        Some(r[2].min(100))
+    })
+}
+
+fn read_steelseries_arctis7_2018(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let mut saw_asleep = false;
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(64);
+        if matches!(
+            profile_ask(
+                &handle,
+                in_len,
+                out_len,
+                &[0x06, 0x14],
+                600,
+                arctis7_2018_link_reply,
+            ),
+            Some(false)
+        ) {
+            saw_asleep = true;
+            continue;
+        }
+        match profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x06, 0x18],
+            1000,
+            arctis7_2018_level_reply,
+        ) {
+            Some(Some(level)) => return Some(ok_reading(level, false)),
+            Some(None) => saw_asleep = true,
+            None => {}
+        }
+    }
+    saw_asleep.then_some(ReadResult {
+        state: BatteryState::Sleep,
+        level: None,
+        charging: false,
+    })
+}
+
+fn rival3_reply(raw: &[u8], product_id: &str) -> Option<(u8, bool)> {
+    let r = strip_report_zero(raw);
+    if r.len() < 3 || r[0] > 100 || r[1] == 0xFF || r[0] == 0 || r[1] != 0 {
+        return None;
+    }
+    if product_id.eq_ignore_ascii_case("1830") && r[2] > 1 {
+        return None;
+    }
+    Some((r[0], r[2] != 0))
+}
+
+fn read_steelseries_rival3(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(64);
+        if let Some((level, charging)) = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x00, 0xAA, 0x01],
+            1000,
+            |raw| rival3_reply(raw, &dev.pid),
+        ) {
+            return Some(ok_reading(level, charging));
+        }
+    }
+    None
+}
+
+fn nvidia_shield_level_reply(raw: &[u8], product_id: &str) -> Option<(u8, bool)> {
+    let r = strip_report_zero(raw);
+    if r.len() < 6 || r[0] != 0x03 || r[1] != 0x07 {
+        return None;
+    }
+    let level = if product_id.eq_ignore_ascii_case("7214")
+        && r.len() > 14
+        && (1..=100).contains(&r[14])
+    {
+        r[14]
+    } else if r[5] <= 5 {
+        r[5] * 20
+    } else {
+        return None;
+    };
+    Some((level, false))
+}
+
+fn nvidia_shield_charging_reply(raw: &[u8]) -> Option<bool> {
+    let r = strip_report_zero(raw);
+    if r.len() < 6 || r[0] != 0x03 || r[1] != 0x3A {
+        return None;
+    }
+    Some(r[3] != 0)
+}
+
+fn read_nvidia_shield(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static SEQ: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let product_id = dev.pid.as_str();
+    for interface in custom_interfaces(dev, profile) {
+        let Some(handle) = open_path_with(&interface.dev.path, Access::Write, true) else {
+            continue;
+        };
+        let in_len = usize::from(interface.in_len).max(64);
+        let out_len = usize::from(interface.out_len).max(64);
+        let seq = SEQ
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        let Some((level, _)) = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x04, 0x07, seq],
+            1500,
+            |raw| nvidia_shield_level_reply(raw, product_id),
+        ) else {
+            continue;
+        };
+        let seq = SEQ
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .wrapping_add(1);
+        let charging = profile_ask(
+            &handle,
+            in_len,
+            out_len,
+            &[0x04, 0x3A, seq],
+            700,
+            nvidia_shield_charging_reply,
+        )
+        .unwrap_or(false);
+        return Some(ok_reading(level, charging));
+    }
+    None
+}
+
+fn parse_delux_m800_reply(raw: &[u8]) -> Option<(u8, bool)> {
+    if raw.len() < 20 || raw[0] != 0x0C || raw[2] != 0x20 {
+        return None;
+    }
+    let level = raw[18];
+    if !(1..=100).contains(&level) {
+        return None;
+    }
+    Some((level, raw[19] == 1))
+}
+
+fn read_delux_m800_pro(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    static SEQ: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    static LAST_LEVEL: Mutex<Option<u8>> = Mutex::new(None);
+    let access = profile.request.access;
+    for interface in custom_interfaces(dev, profile) {
+        let path = interface.dev.path.as_str();
+        for _round in 0..2 {
+            let seq = SEQ
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                .wrapping_add(1);
+            let mut frame = vec![0u8; 33];
+            frame[..5].copy_from_slice(&[0x0C, 0x01, 0x20, 0x00, seq]);
+            if !set_feature_access(path, &frame, frame.len(), access) {
+                break;
+            }
+            for _try in 0..4 {
+                if read_should_abort() || crate::discover::scan_should_abort() {
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(50));
+                let Some(raw) = read_feature(path, 0x0C, 33, access)
+                    .or_else(|| read_feature(path, 0x0C, 65, access))
+                else {
+                    continue;
+                };
+                let Some((level, charging)) = parse_delux_m800_reply(&raw) else {
+                    continue;
+                };
+                let previous = *LAST_LEVEL
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if charging
+                    && level == 100
+                    && let Some(previous) = previous
+                {
+                    return Some(ok_reading(previous, true));
+                }
+                *LAST_LEVEL
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(level);
+                return Some(ok_reading(level, charging));
+            }
+        }
+    }
+    None
+}
+
+fn read_mchose_inverted(dev: &DeviceSpec, profile: &Profile) -> Option<ReadResult> {
+    let vid = dev.vid.to_ascii_uppercase();
+    let pid = dev.pid.to_ascii_uppercase();
+    let cable = vid == "41E4";
+    let access = profile.request.access;
+    for interface in custom_interfaces(dev, profile) {
+        let path = interface.dev.path.as_str();
+        let mut saw_asleep = false;
+        for report in [0x12u8, 0x11u8] {
+            let mut report_asleep = false;
+            for attempt in 0..5 {
+                if read_should_abort() || crate::discover::scan_should_abort() {
+                    return None;
+                }
+                if attempt > 0 {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                let mut request = vec![0xFFu8; 65];
+                request[0] = report;
+                request[1] = 0xF9;
+                if !set_feature_access(path, &request, request.len(), access) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(120));
+                let Some(raw) = read_feature(path, report, 65, access) else {
+                    continue;
+                };
+                match parse_mchose_inverted_reply(&raw, report, &vid, &pid) {
+                    MchoseInvertedReply::Reading { level, charging } => {
+                        return Some(ok_reading(level, charging));
+                    }
+                    MchoseInvertedReply::Asleep => {
+                        report_asleep = true;
+                        break;
+                    }
+                    MchoseInvertedReply::Invalid => {}
+                }
+            }
+            if report_asleep {
+                saw_asleep = true;
+                if !cable {
+                    break;
+                }
+            }
+        }
+        if saw_asleep {
+            return None;
+        }
+    }
+    None
+}
+
 /// 读取 MCHOSE 0x4D/0x0900 回包里的配对本体 PID（0x2023/2024=K87 V3、0x2025/2026=G98 V3）。
 pub fn parse_mchose_paired_pid(raw: &[u8]) -> Option<u16> {
     parse_mchose_0x0900(raw).map(|(paired, _, _)| paired)
@@ -9898,12 +12829,21 @@ mod tests {
     use super::{
         FinalmouseStatus, G735_HEADER, Interface, HidDevice, ScyroxStep, areson_request,
         atk_holtek_parse, charging_from_frame, collect_samples, evision_frame,
-        evision_needs_slow, finalmouse_decode, finalmouse_frame, finalmouse_percent, g435_frame,
+        evision_needs_slow, evision_slow_due, evision_slow_frame, parse_evision_reply,
+        parse_rainy75_keyboard, parse_skn_qmk_via, parse_via_protocol_version, EvisionSlowState,
+        EVISION_SLOW_CHARGING_RETRY, EVISION_SLOW_IDLE_MS, EVISION_SLOW_KEEP,
+        EVISION_SLOW_MAX_FAILS, EVISION_SLOW_MISS_RETRY, EVISION_SLOW_REFRESH,
+        EVISION_SLOW_RESEND, EVISION_SLOW_SEQ, EVISION_SLOW_TIMEOUT, finalmouse_decode, finalmouse_frame, finalmouse_percent, g435_frame,
         g435_pa, g435_parse_mv, g435_percent, g735_battery, g735_reply, g735_request,
         gamesir_query, hero_ack_frame, hero_battery_from_packet, hero_command, hero_identity_ok,
-        hero_parse_fragment, hero_response_matches, hero_wire_packet, keychron_parse_keyboard,
+        hero_parse_fragment, hero_response_matches, hero_wire_packet, interface_open_accesses,
+        keychron_parse_keyboard,
         keychron_parse_slots, nuphy_func_request, nuphy_mode_request, nuphy_refused, parse_areson_reply,
         parse_bloody_report, parse_compx_identity, parse_compx_model, parse_feature17_reply,
+        asus_rog_cetra_charging, rival3_reply, parse_mchose_inverted_reply,
+        parse_mchose_inverted_decoded, MchoseInvertedReply, parse_delux_m800_reply,
+        nvidia_shield_level_reply, nvidia_shield_charging_reply,
+        arctis7_2018_link_reply, arctis7_2018_level_reply,
         parse_frames, parse_ids, parse_mchose_paired_pid, parse_mchose_v9, parse_mi_col,
         parse_nuphy_battery, parse_nuphy_mode, parse_report,
         parse_scyrox_v12m, parse_xiberia_k03s, pmo_rdr_frame, pmo_rdr_known_model, pmo_rdr_valid,
@@ -9915,11 +12855,15 @@ mod tests {
         LEVEL_UNKNOWN_CHARGING, is_bluetooth_instance, is_usb_instance, parse_iton_l8_air,
         retries_silent, usb_instance_has, wired_identity, matches_instance_for,
         akko_request, crc16_akko, parse_akko_link, parse_akko_battery,
-        parse_ajazz_5c2f, parse_elan_000a, parse_havit_dexp, parse_keychron_nape_battery,
+        parse_ajazz_5c2f, parse_ajazz_ahub_awake, parse_ajazz_ahub_battery, AhubReply,
+        ajazz_ahub_request, ajazz_ahub_is_cable, parse_alienware_pro,
+        parse_elan_000a, parse_havit_dexp, parse_keychron_nape_battery,
         parse_keychron_nape_slot, parse_niceboy_zircon, parse_raigor_status,
         parse_royal_kludge, parse_waizowl_ogm, parse_xiaomi_mouse2, waizowl_request,
-        dareu_togran_answered, dareu_togran_battery, dareu_togran_request,
-        dareu_togran_slots, hyperx_cloud2_is_reply, hyperx_cloud2_request,
+        dareu_togran_answered, dareu_togran_answered_with_report, dareu_togran_battery,
+        dareu_togran_is_cable, dareu_togran_request, dareu_togran_request_with_report,
+        dareu_togran_slots, nuphy_offsets, parse_iqunix_itx_pro,
+        hyperx_cloud2_is_reply, hyperx_cloud2_request,
         poly_battery, poly_frame, parse_hyperx_dart, parse_hyperx_haste,
         parse_razer_avnera, parse_razer_kraken, parse_razer_pa, razer_kraken_request,
         razer_pa_query, razer_pa_remote, parse_roccat_kone_pro, parse_roccat_syn,
@@ -9933,9 +12877,34 @@ mod tests {
         parse_xiaomi_mouse4_reply, parse_atk_nearlink_reply, parse_zhuaudio_level,
         parse_nuphy_dongle, turtle_find_charging, sony_mouse_parse, sabre_v3_reply,
         raw81_build_request, parse_raw81_reply,
+        EPOS_REPORT_LENGTH, EPOS_TARGET_DEVICE, EPOS_TARGET_HEADSET, EposReply,
+        epos_crc8, epos_parse_reply, epos_request, epos_resolve, epos_targets,
+        epos_vendor_page,
+        JABRA_GNP_TARGET_DONGLE, JABRA_GNP_TARGET_USB, JabraGnpReply,
+        jabra_parse_reply, jabra_request, jabra_resolve, jabra_targets,
+        SONY_PULSE_REPORT, SONY_PULSE_LENGTH, SonyPulseReply, sony_pulse_percent,
+        sony_pulse_header, sony_pulse_parse,
+        SONY_INZONE_BUD_TRANSACTION, SONY_INZONE_BUD_REQUEST_LEN, SonyInzoneBudsReply,
+        sony_inzone_buds_request, sony_inzone_buds_parse,
+        steelseries_pro_wireless_gate, steelseries_pro_wireless_step,
+        CenturionBattery, CenturionBridgeReply, CenturionDirectReply, CenturionIo,
+        CenturionResult, centurion_bridge_reply, centurion_bridged_frame, centurion_direct_frame,
+        centurion_direct_reply, centurion_feature_index, centurion_feature_params, centurion_frame,
+        centurion_payload, centurion_read, centurion_soc, logitech_centurion_is_bridged,
+        step_write_frame, decode_pelta_reply, is_pelta_nak, PeltaReply,
+        hidpp_response_matches,
     };
     use crate::util::{crc16_modbus, crc16_xmodem};
-    use vxe_core::battery::profiles::{self, ByteTransform, ChargingRule, Transport, for_ids};
+    use vxe_core::battery::profiles::{self, Access, ByteTransform, ChargingRule, Transport, for_ids};
+
+    #[test]
+    fn interface_open_access_falls_back_to_zero_for_private_collections() {
+        assert_eq!(
+            interface_open_accesses(true),
+            &[Access::Write, Access::Read, Access::Zero]
+        );
+        assert_eq!(interface_open_accesses(false), &[Access::Write]);
+    }
 
     #[test]
     fn collect_samples_stops_after_first_silent_attempt() {
@@ -10111,26 +13080,329 @@ mod tests {
     }
 
     #[test]
-    fn mchose_qhw_keyboard_queries_battery_without_using_compx_frames() {
+    fn steelseries_arctis9_and_pro_wireless_parse_and_gate() {
         let (table, errors) = profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
-        let profile = &table["mchose-qhw-keyboard"];
-        let models = vxe_core::battery::models::load(&table);
-        assert_eq!(models["mchose-g87-v2"].profile, profile.id);
-        let steps = profile
-            .request
-            .steps
-            .as_ref()
-            .expect("QHW handshake and query");
-        assert_eq!(steps[1].payload, [0x4D, 0x01, 0x03, 0, 4, 9, 0, 0, 0x0F]);
+
+        let arctis9 = &table["steelseries-arctis9"];
+        assert_eq!(arctis9.request.payload, [0x00, 0x20]);
+        assert_eq!(arctis9.request.out_len, Some(2));
+        assert_eq!(arctis9.match_rule.interface, Some(0));
+        assert!(arctis9.match_rule.ignore_usage_page);
+        assert_eq!(
+            for_ids("1038", "12C2", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-arctis9")
+        );
+        assert_eq!(
+            for_ids("1038", "12C4", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-arctis9")
+        );
+
+        // 正常 50%、充电 100%、两端饱和（raw 低于 0x64 / 高于 0x9A 截断到端点）、休眠。
         for (frame, want) in [
-            (vec![0x4D, 1, 3, 0, 4, 9, 0, 1, 1, 80], (Some(80), true)),
-            (vec![0x00, 0xFA, 0xFB, 7, 70, 0], (Some(70), false)),
-            (vec![0xFA, 0xFB, 7, 1, 1], (None, false)),
-            (vec![0x4D, 1, 3, 0, 4, 9, 0, 1, 0, 70], (Some(70), false)),
-            (vec![0x4D, 1, 3, 0, 0, 9, 0, 1, 1, 70], (None, false)),
+            (vec![0xAA, 0x01, 0x00, 0x7F, 0x00], (Some(50), false)),
+            (vec![0xAA, 0x01, 0x00, 0x9A, 0x01], (Some(100), true)),
+            (vec![0xAA, 0x01, 0x00, 0x64, 0x00], (Some(0), false)),
+            (vec![0x00, 0xAA, 0x01, 0x00, 0x7F, 0x01], (Some(50), true)),
+            (vec![0xAA, 0x01, 0x00, 0x00, 0x00], (Some(0), false)),
+            (vec![0xAA, 0x01, 0x00, 0xFF, 0x00], (Some(100), false)),
+            (vec![0x55, 0x01, 0x00, 0x80, 0x00], (None, false)),
+            (vec![0xAA, 0x02, 0x00, 0x80, 0x00], (None, false)),
+            (vec![0xAA, 0x01, 0x00, 0x7F], (None, false)),
+            (vec![0x12, 0x01, 0x00, 0x7F, 0x00], (None, false)),
         ] {
-            assert_eq!(parse_report(profile, &frame, false), want, "{frame:02X?}");
+            assert_eq!(parse_report(arctis9, &frame, false), want, "{frame:02X?}");
+        }
+        assert!(profile_interface_ok(
+            arctis9,
+            &virtual_iface_full("1038", "12C2", 0xFF00, 1, 64, 2, 0, Some(0))
+        ));
+        assert!(profile_interface_ok(
+            arctis9,
+            &virtual_iface_full("1038", "12C4", 0xFFC0, 7, 64, 64, 0, None)
+        ));
+        for bad in [
+            virtual_iface_full("1038", "12C2", 0x000C, 1, 64, 2, 0, Some(0)),
+            virtual_iface_full("1038", "12C2", 0xFF00, 1, 64, 2, 0, Some(1)),
+            virtual_iface_full("1038", "12C2", 0xFF00, 1, 64, 1, 0, Some(0)),
+            virtual_iface_full("1038", "12C2", 0xFF00, 1, 4, 2, 0, Some(0)),
+        ] {
+            assert!(!profile_interface_ok(arctis9, &bad));
+        }
+
+        let pro = &table["steelseries-arctis-pro-wireless"];
+        assert_eq!(pro.request.payload, [0x40, 0xAA]);
+        assert_eq!(pro.request.out_len, Some(31));
+        assert_eq!(pro.match_rule.interface, Some(0));
+        assert_eq!(
+            for_ids("1038", "1290", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-arctis-pro-wireless")
+        );
+        // 门控：04 耳机在，02 耳机未开；其他不是门控应答（含前导 0 报告 ID）。
+        for (frame, want) in [
+            (vec![0x04], Some(true)),
+            (vec![0x02], Some(false)),
+            (vec![0x00, 0x04], Some(true)),
+            (vec![0x00, 0x02], Some(false)),
+            (vec![0x41, 0xAA], None),
+            (vec![0x03], None),
+            (vec![], None),
+        ] {
+            assert_eq!(steelseries_pro_wireless_gate(&frame), want, "{frame:02X?}");
+        }
+        // 档位 0..4 → 0..100%，无充电状态。
+        for (frame, want) in [
+            (vec![0x00], (Some(0), false)),
+            (vec![0x01], (Some(25), false)),
+            (vec![0x02], (Some(50), false)),
+            (vec![0x03], (Some(75), false)),
+            (vec![0x04], (Some(100), false)),
+            (vec![0x00, 0x03], (Some(75), false)),
+            (vec![0x05], (None, false)),
+            (vec![0x41, 0xAA], (None, false)),
+            (vec![], (None, false)),
+        ] {
+            assert_eq!(
+                steelseries_pro_wireless_step(&frame).map(|step| i64::from(step) * 25),
+                want.0,
+                "{frame:02X?}"
+            );
+            assert_eq!(parse_report(pro, &frame, false), want, "{frame:02X?}");
+        }
+        assert!(profile_interface_ok(
+            pro,
+            &virtual_iface_full("1038", "1290", 0xFFC0, 1, 32, 31, 0, Some(0))
+        ));
+        assert!(profile_interface_ok(
+            pro,
+            &virtual_iface_full("1038", "1290", 0xFF00, 1, 32, 31, 0, None)
+        ));
+        for bad in [
+            virtual_iface_full("1038", "1290", 0xFF00, 1, 32, 30, 0, Some(0)),
+            virtual_iface_full("1038", "1290", 0x000C, 1, 32, 31, 0, Some(0)),
+            virtual_iface_full("1038", "1290", 0x00FF, 1, 32, 31, 0, Some(0)),
+            virtual_iface_full("1038", "1290", 0xFF00, 1, 32, 31, 0, Some(3)),
+        ] {
+            assert!(!profile_interface_ok(pro, &bad));
+        }
+    }
+
+    #[test]
+    fn steelseries_nova_elite_and_omni_parse_status_and_gate() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let elite = &table["steelseries-nova-elite"];
+        let omni = &table["steelseries-nova-pro-omni"];
+        assert_eq!(elite.request.payload, [0x01, 0xB0]);
+        assert_eq!(elite.request.out_len, Some(64));
+        assert_eq!(omni.request.payload, [0x01, 0xB0]);
+        assert_eq!(omni.request.out_len, Some(64));
+        assert_eq!(
+            for_ids("1038", "2244", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-nova-elite")
+        );
+        assert_eq!(
+            for_ids("1038", "2290", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-nova-pro-omni")
+        );
+        // 不触碰现有 Nova Pro Wireless（06 B0）。
+        for pid in ["12E0", "12E5"] {
+            assert_eq!(
+                for_ids("1038", pid, "", &table).map(|p| p.id.as_str()),
+                Some("steelseries-nova-pro"),
+                "{pid}"
+            );
+        }
+
+        let frame = |level: u8, power: u8, charging: u8| {
+            let mut raw = vec![0u8; 64];
+            raw[0] = 0x01;
+            raw[1] = 0xB0;
+            raw[6] = level;
+            raw[14] = power;
+            raw[15] = charging;
+            raw
+        };
+        // Elite：在线 / 充电（[15]==02 或 [14]==02）/ 待机 / 离线 / 电量 0 带状态码视为休眠。
+        for (raw, want) in [
+            (frame(31, 0x08, 0x08), (Some(31), false)),
+            (frame(31, 0x08, 0x02), (Some(31), true)),
+            (frame(31, 0x02, 0x08), (Some(31), true)),
+            (frame(50, 0x04, 0x08), (Some(50), false)),
+            (frame(100, 0x08, 0x08), (Some(100), false)),
+            (frame(0, 0x08, 0x08), (None, false)),
+            (frame(0, 0x04, 0x08), (None, false)),
+            (frame(0, 0x01, 0x08), (None, false)),
+            (frame(0, 0x00, 0x00), (None, false)),
+            (frame(101, 0x08, 0x08), (None, false)),
+            (frame(31, 0x01, 0x08), (None, false)),
+        ] {
+            assert_eq!(parse_report(elite, &raw, false), want, "Elite {raw:02X?}");
+        }
+        let mut elite_leading_zero = vec![0x00];
+        elite_leading_zero.extend_from_slice(&frame(31, 0x08, 0x02));
+        assert_eq!(
+            parse_report(elite, &elite_leading_zero, false),
+            (Some(31), true)
+        );
+        let mut bad_elite = frame(31, 0x08, 0x08);
+        bad_elite[1] = 0xB1;
+        assert_eq!(parse_report(elite, &bad_elite, false), (None, false));
+        assert_eq!(
+            parse_report(elite, &frame(31, 0x08, 0x08)[..15], false),
+            (None, false)
+        );
+
+        // Omni：08 电池 / 02 充电 / 01 离线。
+        for (raw, want) in [
+            (frame(93, 0x00, 0x08), (Some(93), false)),
+            (frame(93, 0x00, 0x02), (Some(93), true)),
+            (frame(42, 0x00, 0x01), (None, false)),
+            (frame(42, 0x00, 0x04), (None, false)),
+            (frame(0, 0x00, 0x08), (None, false)),
+            (frame(101, 0x00, 0x08), (None, false)),
+        ] {
+            assert_eq!(parse_report(omni, &raw, false), want, "Omni {raw:02X?}");
+        }
+        let mut omni_leading_zero = vec![0x00];
+        omni_leading_zero.extend_from_slice(&frame(93, 0x00, 0x02));
+        assert_eq!(
+            parse_report(omni, &omni_leading_zero, false),
+            (Some(93), true)
+        );
+
+        for profile in [elite, omni] {
+            assert!(profile_interface_ok(
+                profile,
+                &virtual_iface_full("1038", "2244", 0xFFC0, 0x0001, 64, 64, 0, Some(3))
+            ));
+            assert!(profile_interface_ok(
+                profile,
+                &virtual_iface_full("1038", "2290", 0xFFC0, 0x0001, 16, 64, 0, None)
+            ));
+            for bad in [
+                virtual_iface_full("1038", "2244", 0xFFC0, 0x0002, 64, 64, 0, Some(3)),
+                virtual_iface_full("1038", "2244", 0xFF00, 0x0001, 64, 64, 0, Some(3)),
+                virtual_iface_full("1038", "2244", 0xFFC0, 0x0001, 64, 64, 0, Some(4)),
+                virtual_iface_full("1038", "2244", 0xFFC0, 0x0001, 64, 63, 0, Some(3)),
+                virtual_iface_full("1038", "2244", 0xFFC0, 0x0001, 15, 64, 0, Some(3)),
+            ] {
+                assert!(!profile_interface_ok(profile, &bad));
+            }
+        }
+    }
+
+    #[test]
+    fn steelseries_gamebuds_x_shares_gamebuds_parser_and_gate() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let buds = &table["steelseries-gamebuds"];
+        assert!(
+            buds.known_ids
+                .iter()
+                .any(|id| id.vid == "1038" && id.pid == "230A")
+        );
+        assert!(
+            buds.known_ids
+                .iter()
+                .any(|id| id.vid == "1038" && id.pid == "2317")
+        );
+        assert_eq!(
+            for_ids("1038", "2317", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-gamebuds")
+        );
+        assert_eq!(
+            for_ids("1038", "230A", "", &table).map(|p| p.id.as_str()),
+            Some("steelseries-gamebuds")
+        );
+        for (frame, want) in [
+            (vec![0xB0, 0, 0, 3, 3, 80, 60], (Some(60), false)),
+            (vec![0x00, 0xB0, 0, 0, 3, 2, 80, 60], (Some(80), false)),
+            (vec![0xB0, 0, 0, 2, 2, 0, 0], (None, false)),
+            (vec![0xB0, 0, 0, 3, 3, 101, 101], (None, false)),
+            (vec![0xB0, 0], (None, false)),
+        ] {
+            assert_eq!(parse_report(buds, &frame, false), want, "{frame:02X?}");
+        }
+        assert!(profile_interface_ok(
+            buds,
+            &virtual_iface_full("1038", "2317", 0xFFC0, 0x0001, 64, 64, 0, Some(3))
+        ));
+        assert!(profile_interface_ok(
+            buds,
+            &virtual_iface_full("1038", "230A", 0xFFC0, 0x0001, 64, 64, 0, Some(3))
+        ));
+        for bad in [
+            virtual_iface_full("1038", "2317", 0xFFC0, 0x0002, 64, 64, 0, Some(3)),
+            virtual_iface_full("1038", "2317", 0xFF00, 0x0001, 64, 64, 0, Some(3)),
+            virtual_iface_full("1038", "2317", 0xFFC0, 0x0001, 64, 64, 0, Some(4)),
+            virtual_iface_full("1038", "2317", 0xFFC0, 0x0001, 6, 64, 0, Some(3)),
+            virtual_iface_full("1038", "2317", 0xFFC0, 0x0001, 64, 63, 0, Some(3)),
+        ] {
+            assert!(!profile_interface_ok(buds, &bad));
+        }
+    }
+
+    #[test]
+    fn mchose_glw_keyboard_parses_func_config_reply_with_checksum() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["mchose-glw-keyboard"];
+        let models = vxe_core::battery::models::load(&table);
+        for id in ["mchose-g87-v2", "mchose-k87s", "mchose-k99-v3"] {
+            assert_eq!(models[id].profile, profile.id, "{id}");
+        }
+        assert_eq!(profile.match_rule.usage_page, 0x0001);
+        assert_eq!(profile.match_rule.usage, Some(0x0000));
+        assert!(!profile.match_rule.ignore_usage_page);
+        let frame = prepare_request_frame(profile, &profile.request.payload, 65).unwrap();
+        assert_eq!(frame.len(), 65);
+        assert_eq!(
+            &frame[..9],
+            &[0x00, 0x55, 0x05, 0x00, 0x38, 0x38, 0x00, 0x00, 0x00]
+        );
+        assert!(frame[9..].iter().all(|byte| *byte == 0));
+
+        let hex = |text: &str| -> Vec<u8> {
+            text.split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect()
+        };
+        // 真机回包样本（BrimDeck MchoseConfig）：53% 放电 / 53% 充电，带 report ID 0x00 前缀。
+        let bat = hex("00 AA 05 00 88 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 35 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
+        let chg = hex("00 AA 05 00 08 38 00 00 00 50 00 AA BB 01 01 00 E1 0E 50 00 00 00 00 B6 4D 4D 00 00 00 FF 00 00 00 00 0A 00 01 01 FF 00 00 B5 00 02 0A 00 01 01 00 FF FF FF 00 10 10 10 10 10 10 10 10 10 10 10 10");
+        assert_eq!(bat.len(), 65);
+        assert_eq!(chg.len(), 65);
+        assert_eq!(parse_report(profile, &bat, false), (Some(53), false));
+        assert_eq!(parse_report(profile, &chg, false), (Some(53), true));
+
+        let mut bad_sum = bat.clone();
+        bad_sum[4] ^= 1;
+        assert_eq!(parse_report(profile, &bad_sum, false), (None, false));
+
+        let with_checksum = |frame: &mut Vec<u8>| {
+            let sum = frame[5..].iter().fold(0u8, |acc, byte| acc.wrapping_add(*byte));
+            frame[4] = sum;
+        };
+        let mut zero_level = bat.clone();
+        zero_level[41] = 0x00;
+        with_checksum(&mut zero_level);
+        assert_eq!(parse_report(profile, &zero_level, false), (None, false));
+
+        let mut over_level = bat.clone();
+        over_level[41] = 0x7D;
+        with_checksum(&mut over_level);
+        assert_eq!(parse_report(profile, &over_level, false), (None, false));
+
+        let mut qhw = vec![0u8; 65];
+        qhw[..10].copy_from_slice(&[0x4D, 1, 3, 0, 4, 9, 0, 1, 1, 80]);
+        assert_eq!(parse_report(profile, &qhw, false), (None, false));
+
+        let good = virtual_interface("3837", "3033", "", 0x0001, 0x0000, 65, 65);
+        assert!(profile_interface_ok(profile, &good));
+        for (in_len, out_len) in [(64, 64), (65, 64), (64, 65)] {
+            let bad = virtual_interface("3837", "3033", "", 0x0001, 0x0000, in_len, out_len);
+            assert!(!profile_interface_ok(profile, &bad), "{in_len}/{out_len}");
         }
     }
 
@@ -10540,13 +13812,18 @@ mod tests {
         assert!(charge.charging);
         assert!(parse_hecate_dual8k_reply(&usb_charge, false).is_none());
 
-        // AULA HFD：前导 0 + 32B 回包，[25] 电量。
+        // AULA HFD：前导 0 + 32B 回包，[25] 电量、[26] 充电（1/2 均算充电）。
         let mut aula = [0u8; 33];
         aula[1] = 0x55;
         aula[2] = 0x10;
         aula[3] = 0x18;
         aula[26] = 56;
-        assert_eq!(parse_aula_hfd_reply(&aula), Some(56));
+        assert_eq!(parse_aula_hfd_reply(&aula), Some((56, false)));
+        aula[27] = 1;
+        assert_eq!(parse_aula_hfd_reply(&aula), Some((56, true)));
+        aula[27] = 2;
+        assert_eq!(parse_aula_hfd_reply(&aula), Some((56, true)));
+        aula[27] = 0;
         aula[26] = 0;
         assert_eq!(parse_aula_hfd_reply(&aula), None);
 
@@ -10736,6 +14013,283 @@ mod tests {
     }
 
     #[test]
+    fn rainy75_ferloom_slow_reply_rules_and_window_constants() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["rainy75-keyboard"];
+        let frame = evision_slow_frame();
+        assert_eq!(&frame[..5], &[0x04, 0x20, 0x00, 0x1A, 0x06]);
+        assert_eq!(frame.len(), 64);
+        assert!(frame[5..].iter().all(|byte| *byte == 0));
+        assert_eq!(EVISION_SLOW_SEQ, 0x0020);
+        assert_eq!(EVISION_SLOW_TIMEOUT, std::time::Duration::from_secs(20));
+        assert_eq!(
+            EVISION_SLOW_RESEND,
+            std::time::Duration::from_millis(1500)
+        );
+        assert_eq!(EVISION_SLOW_IDLE_MS, 500);
+
+        let reply = |level: u8, state: u8| {
+            let mut raw = frame.clone();
+            raw[8] = level;
+            raw[9] = state;
+            raw
+        };
+        // 接收器回显（电量 0、状态 0）丢弃。
+        assert_eq!(parse_evision_reply(&frame, EVISION_SLOW_SEQ), None);
+        assert_eq!(parse_report(profile, &frame, false), (None, false));
+        // 慢路径电量 0 不算有效（#1034），不报 0%。
+        assert_eq!(parse_evision_reply(&reply(0, 0), EVISION_SLOW_SEQ), None);
+        assert_eq!(
+            parse_evision_reply(&reply(0, 1), EVISION_SLOW_SEQ),
+            Some(Some((0, true)))
+        );
+        assert_eq!(parse_report(profile, &reply(0, 1), false), (None, false));
+        // 1..=100 接受；状态 0 电池、非 0（1/2）充电。
+        assert_eq!(parse_report(profile, &reply(1, 0), false), (Some(1), false));
+        assert_eq!(
+            parse_report(profile, &reply(77, 1), false),
+            (Some(77), true)
+        );
+        assert_eq!(
+            parse_report(profile, &reply(100, 2), false),
+            (Some(100), true)
+        );
+        // 电量越界、状态 >2、错误序列、标记不符均拒绝。
+        assert_eq!(
+            parse_report(profile, &reply(101, 0), false),
+            (None, false)
+        );
+        assert_eq!(
+            parse_evision_reply(&reply(50, 3), EVISION_SLOW_SEQ),
+            Some(None)
+        );
+        assert_eq!(
+            parse_report(profile, &reply(50, 3), false),
+            (None, false)
+        );
+        let mut wrong_seq = reply(60, 0);
+        wrong_seq[1] = 0x21;
+        assert_eq!(parse_evision_reply(&wrong_seq, EVISION_SLOW_SEQ), None);
+        assert_eq!(
+            parse_report(profile, &wrong_seq, false),
+            (None, false)
+        );
+        let mut bad_marker = reply(60, 0);
+        bad_marker[5] = 1;
+        assert_eq!(
+            parse_evision_reply(&bad_marker, EVISION_SLOW_SEQ),
+            None
+        );
+        assert_eq!(
+            parse_report(profile, &bad_marker, false),
+            (None, false)
+        );
+        assert_eq!(parse_rainy75_keyboard(&reply(60, 0)).0, Some(60));
+    }
+
+    #[test]
+    fn evision_slow_cache_policy_times_and_failure_cutoff() {
+        let now = std::time::Instant::now();
+        let reading = |charging: bool| super::EvisionSlowReading {
+            at: now,
+            level: 80,
+            charging,
+        };
+        let mut state = EvisionSlowState::default();
+        assert!(evision_slow_due(&state, now, 0), "首次立即启动慢读");
+
+        // 成功且未充电：约 10 分钟后才再问。
+        state.ever_ok = true;
+        state.last = Some(reading(false));
+        state.last_attempt = Some(now);
+        assert!(!evision_slow_due(
+            &state,
+            now + EVISION_SLOW_REFRESH - std::time::Duration::from_secs(1),
+            0
+        ));
+        assert!(evision_slow_due(
+            &state,
+            now + EVISION_SLOW_REFRESH,
+            0
+        ));
+
+        // 充电中：2 分钟后重试。
+        state.last = Some(reading(true));
+        assert!(!evision_slow_due(
+            &state,
+            now + EVISION_SLOW_CHARGING_RETRY - std::time::Duration::from_secs(1),
+            0
+        ));
+        assert!(evision_slow_due(
+            &state,
+            now + EVISION_SLOW_CHARGING_RETRY,
+            0
+        ));
+
+        // 无应答（failures > 0）：2 分钟后重试。
+        state.failures = 1;
+        state.last = Some(reading(false));
+        assert!(!evision_slow_due(
+            &state,
+            now + EVISION_SLOW_MISS_RETRY - std::time::Duration::from_secs(1),
+            1
+        ));
+        assert!(evision_slow_due(
+            &state,
+            now + EVISION_SLOW_MISS_RETRY,
+            1
+        ));
+
+        // 运行中不重复启动。
+        state.running = true;
+        assert!(!evision_slow_due(&state, now + EVISION_SLOW_REFRESH, 0));
+
+        // 从未应答且连续失败 2 次：本次运行停止再试（#1272）。
+        let fresh = EvisionSlowState {
+            failures: 2,
+            ..Default::default()
+        };
+        assert!(!evision_slow_due(
+            &fresh,
+            now,
+            EVISION_SLOW_MAX_FAILS
+        ));
+        assert!(evision_slow_due(
+            &fresh,
+            now,
+            EVISION_SLOW_MAX_FAILS - 1
+        ));
+        assert!(EVISION_SLOW_KEEP >= std::time::Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn skn_qmk_via_a4_reply_and_via_protocol_version_parsing() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["skn-qmk-via"];
+        let raw_reply = |level: u8, state: u8| {
+            let mut raw = vec![0u8; 33];
+            raw[1] = 0xA4;
+            raw[2] = level;
+            raw[3] = 0xE4;
+            raw[4] = 0x0C;
+            raw[5] = state;
+            raw[6] = 2;
+            raw[7] = 1;
+            raw
+        };
+        assert_eq!(
+            parse_report(profile, &raw_reply(50, 0), false),
+            (Some(50), false)
+        );
+        assert_eq!(
+            parse_report(profile, &raw_reply(88, 1), false),
+            (Some(88), true)
+        );
+        assert_eq!(
+            parse_report(profile, &raw_reply(100, 2), false),
+            (Some(100), false)
+        );
+        assert_eq!(
+            parse_report(profile, &raw_reply(0, 0), false),
+            (None, false)
+        );
+        assert_eq!(
+            parse_report(profile, &raw_reply(101, 0), false),
+            (None, false)
+        );
+        let mut unhandled = vec![0u8; 33];
+        unhandled[1] = 0xFF;
+        unhandled[2] = 0x01;
+        assert_eq!(parse_skn_qmk_via(&unhandled), (None, false));
+        assert_eq!(
+            parse_report(profile, &unhandled, false),
+            (None, false)
+        );
+
+        assert_eq!(
+            parse_via_protocol_version(&[0x00, 0x01, 0x00, 0x0C]),
+            Some(0x0C)
+        );
+        assert_eq!(
+            parse_via_protocol_version(&[0x01, 0x00, 0x0C]),
+            Some(0x0C)
+        );
+        assert_eq!(
+            parse_via_protocol_version(&[0x00, 0xFF, 0x01, 0x21]),
+            None
+        );
+        assert_eq!(
+            parse_via_protocol_version(&[0x00, 0x01, 0x01, 0x0C]),
+            None
+        );
+    }
+
+    #[test]
+    fn mchose_4d_mouse_profiles_parse_real_reply_echo_and_unready() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let hex = |text: &str| -> Vec<u8> {
+            text.split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+                .collect()
+        };
+        for id in ["mchose-a7-v3", "mchose-v2-protocol"] {
+            let profile = &table[id];
+            assert_eq!(
+                profile.request.payload,
+                vec![0x4D, 0x01, 0x01, 0x00, 0x00, 0x09, 0x00, 0x00, 0x08],
+                "{id}"
+            );
+            assert_eq!(profile.request.out_len, Some(64), "{id}");
+            assert_eq!(profile.request.in_len, Some(64), "{id}");
+            assert!(profile.request.read_matching, "{id}");
+            assert_eq!(profile.response.min_length, 21, "{id}");
+            assert_eq!(profile.response.level.offset, 20, "{id}");
+            assert_eq!(profile.response.level.min, 1, "{id}");
+            assert_eq!(profile.response.level.max, 100, "{id}");
+            assert_eq!(profile.response.charging.offset, Some(19), "{id}");
+            assert!(profile.response.charging.nonzero, "{id}");
+
+            // vigil-watt 真机样本：配对本体 VID 3837、PID 4026、连接 2、未充电、电量 100%。
+            let mut sample = hex("4D 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 64 00 08 E4 EF");
+            assert_eq!(
+                parse_report(profile, &sample, false),
+                (Some(100), false),
+                "{id}"
+            );
+            sample[19] = 1;
+            assert_eq!(parse_report(profile, &sample, false), (Some(100), true), "{id}");
+            sample[19] = 2;
+            assert_eq!(parse_report(profile, &sample, false), (Some(100), true), "{id}");
+            sample[19] = 0;
+            sample[20] = 80;
+            assert_eq!(parse_report(profile, &sample, false), (Some(80), false), "{id}");
+            // 电量 0 与 >100 拒绝。
+            sample[20] = 0;
+            assert_eq!(parse_report(profile, &sample, false), (None, false), "{id}");
+            sample[20] = 101;
+            assert_eq!(parse_report(profile, &sample, false), (None, false), "{id}");
+            // byte8 == 0xFF 未就绪跳过。
+            sample[20] = 80;
+            sample[8] = 0xFF;
+            assert_eq!(parse_report(profile, &sample, false), (None, false), "{id}");
+            sample[8] = 0x37;
+            // 输出报告回显（请求补零 64B，byte20=0）拒绝。
+            let mut echo = vec![0u8; 64];
+            echo[..9].copy_from_slice(&profile.request.payload);
+            assert_eq!(parse_report(profile, &echo, false), (None, false), "{id}");
+            // 标记/长度不符拒绝。
+            let mut bad_marker = sample.clone();
+            bad_marker[4] = 1;
+            assert_eq!(parse_report(profile, &bad_marker, false), (None, false), "{id}");
+            sample.truncate(20);
+            assert_eq!(parse_report(profile, &sample, false), (None, false), "{id}");
+        }
+    }
+
+    #[test]
     fn hero68_air_frames_checksums_fragments_and_battery_flags() {
         let mut command = hero_command(0x82, 0x01, 6);
         assert_eq!(&command[..7], &[0x09, 0x82, 0x01, 0, 1, 0, 6]);
@@ -10796,6 +14350,175 @@ mod tests {
     }
 
     #[test]
+    fn multi_step_write_frames_pad_to_report_length_but_keep_feature_length() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let pelta = &table["asus-rog-pelta"];
+        let iface = virtual_interface("0B05", "1AFA", "", 0xFF00, 0x0001, 64, 64);
+        let steps = pelta.request.steps.as_ref().unwrap();
+        let first = step_write_frame(pelta, &iface, &steps[0]);
+        assert_eq!(first.len(), 64);
+        assert_eq!(&first[..3], &[0xCC, 0x12, 0x07]);
+        assert!(first[3..].iter().all(|byte| *byte == 0));
+        let fallback = step_write_frame(pelta, &iface, &steps[2]);
+        assert_eq!(fallback.len(), 64);
+        assert_eq!(&fallback[..3], &[0xCC, 0x12, 0x09]);
+        let charging = step_write_frame(pelta, &iface, &steps[4]);
+        assert_eq!(charging.len(), 64);
+        assert_eq!(&charging[..3], &[0xCC, 0x12, 0x08]);
+
+        // 其他多步 write_read 协议同样按声明/caps 长度补零。
+        let razer = &table["razer-headset-64b"];
+        let razer_iface = virtual_interface("1532", "0555", "", 0xFF00, 1, 64, 64);
+        let frame = step_write_frame(
+            razer,
+            &razer_iface,
+            &razer.request.steps.as_ref().unwrap()[0],
+        );
+        assert_eq!(frame.len(), 64);
+        assert_eq!(
+            &frame[..11],
+            &[0x02, 0x80, 0x08, 0, 0, 0x50, 0x41, 0x08, 0, 0x03, 0x20]
+        );
+        assert!(frame[11..].iter().all(|byte| *byte == 0));
+
+        // feature_write_read 的 feature 步骤保持原长度不补零。
+        let langtu = &table["langtu-m8led"];
+        let feature_iface = virtual_interface("B6A4", "40C1", "", 0xFF01, 1, 41, 41);
+        let steps = langtu.request.steps.as_ref().unwrap();
+        assert_eq!(
+            step_write_frame(langtu, &feature_iface, &steps[1]),
+            vec![0x06, 0x00, 0x00, 0x81, 0x00, 0x00]
+        );
+        assert_eq!(step_write_frame(langtu, &feature_iface, &steps[0]), vec![0x06]);
+    }
+
+    fn pelta_frame(command: u8, byte5: u8, byte6: u8) -> Vec<u8> {
+        let mut frame = vec![0u8; 64];
+        frame[..5].copy_from_slice(&[0xCC, 0x12, command, 0, 0]);
+        frame[5] = byte5;
+        frame[6] = byte6;
+        frame
+    }
+
+    #[test]
+    fn rog_pelta_reply_decoding_skips_events_and_handles_nak_fallback_and_optional_charging() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let pelta = &table["asus-rog-pelta"];
+
+        let level = pelta_frame(0x07, 10, 64);
+        let charge = pelta_frame(0x08, 1, 0);
+        assert_eq!(
+            decode_pelta_reply(&level, 0x07),
+            PeltaReply::Data(&level[5..])
+        );
+        assert_eq!(
+            decode_pelta_reply(&pelta_frame(0x0E, 0, 0), 0x07),
+            PeltaReply::Ignore,
+            "wake/sleep push event skipped"
+        );
+        assert_eq!(
+            decode_pelta_reply(&pelta_frame(0x09, 64, 0), 0x07),
+            PeltaReply::Ignore,
+            "level push event skipped for 07 query"
+        );
+        let mut nak_head = pelta_frame(0x07, 0, 0);
+        nak_head[1] = 0xFF;
+        nak_head[2] = 0xAA;
+        assert_eq!(decode_pelta_reply(&nak_head, 0x07), PeltaReply::Asleep);
+        assert!(is_pelta_nak(&nak_head));
+        let mut nak_tail = pelta_frame(0x07, 0xFF, 0xAA);
+        assert_eq!(decode_pelta_reply(&nak_tail, 0x07), PeltaReply::Asleep);
+        assert!(is_pelta_nak(&nak_tail));
+        nak_tail[5] = 0;
+        assert!(!is_pelta_nak(&nak_tail));
+        assert!(!is_pelta_nak(&level));
+
+        // 07 正常 + 08 充电。
+        assert_eq!(
+            parse_frames(pelta, &[level.clone(), Vec::new(), charge], false),
+            (Some(64), true)
+        );
+        // 08 缺失/空占位：保留已读电量，充电未知按未充电。
+        assert_eq!(
+            parse_frames(pelta, &[level.clone(), Vec::new(), Vec::new()], false),
+            (Some(64), false)
+        );
+        assert_eq!(
+            parse_frames(pelta, &[level.clone(), Vec::new()], false),
+            (Some(64), false)
+        );
+        // 07 读不到（空占位）：回退 09 的 byte5。
+        let fallback = pelta_frame(0x09, 55, 0);
+        assert_eq!(
+            parse_frames(pelta, &[Vec::new(), fallback.clone(), pelta_frame(0x08, 1, 0)], false),
+            (Some(55), true)
+        );
+        assert_eq!(
+            parse_frames(pelta, &[Vec::new(), fallback, Vec::new()], false),
+            (Some(55), false)
+        );
+        // 07 与 09 都无有效数据：无电量，调用方沿现有路径判休眠。
+        assert_eq!(
+            parse_frames(pelta, &[Vec::new(), Vec::new(), Vec::new()], false),
+            (None, false)
+        );
+        // 0xFE 不是电量。
+        assert_eq!(
+            parse_frames(
+                pelta,
+                &[pelta_frame(0x07, 0, 0xFE), Vec::new(), Vec::new()],
+                false
+            ),
+            (None, false)
+        );
+        // 07 正常时不采用 09 回包覆盖。
+        assert_eq!(
+            parse_frames(
+                pelta,
+                &[level, pelta_frame(0x09, 12, 0), Vec::new()],
+                false
+            ),
+            (Some(64), false)
+        );
+    }
+
+    #[test]
+    fn hidpp_error_frames_match_the_request_and_fail_fast() {
+        let request = [0x11u8, 0x01, 0x0A, 0x1E, 0x00, 0x00];
+        assert!(hidpp_response_matches(
+            &request,
+            &[0x11, 0x01, 0x0A, 0x1E, 55, 4, 0]
+        ));
+        // 别的软件/别的特性应答不匹配。
+        assert!(!hidpp_response_matches(
+            &request,
+            &[0x11, 0x01, 0x0B, 0x1E, 55, 4, 0]
+        ));
+        assert!(!hidpp_response_matches(
+            &request,
+            &[0x11, 0x02, 0x0A, 0x1E, 55, 4, 0]
+        ));
+        // 标准 2.0 错误帧：0xFF + 请求特性索引/功能号。
+        for marker in [0xFFu8, 0x8F] {
+            assert!(hidpp_response_matches(
+                &request,
+                &[0x11, 0x01, marker, 0x0A, 0x1E, 0x02]
+            ));
+            assert!(!hidpp_response_matches(
+                &request,
+                &[0x11, 0x01, marker, 0x0B, 0x1E, 0x02]
+            ));
+            assert!(!hidpp_response_matches(
+                &request,
+                &[0x11, 0x01, marker, 0x0A, 0x1F, 0x02]
+            ));
+        }
+        assert!(!hidpp_response_matches(&request, &[0x11, 0x01, 0xFF]));
+    }
+
+    #[test]
     fn auxiliary_charging_frame_uses_its_own_offset_and_values() {
         let rule = ChargingRule {
             offset: Some(5),
@@ -10837,6 +14560,7 @@ mod tests {
                 pid: pid.to_string(),
                 usage_page,
                 usage,
+                feat_len: 0,
                 product: product.to_string(),
                 manufacturer: String::new(),
                 is_bluetooth: false,
@@ -11224,11 +14948,29 @@ mod tests {
         ));
 
         // 只有会读产品串的协议才在枚举时读取字符串。
-        for id in ["mchose-v9-headset", "xiberia-k03s", "nuphy-io"] {
+        for id in [
+            "mchose-v9-headset",
+            "xiberia-k03s",
+            "nuphy-io",
+            "io-graphite-2-pro",
+        ] {
             assert!(profile_needs_product_strings(&table[id]), "{id}");
         }
         assert!(!profile_needs_product_strings(&table["vxe-v3-nk"]));
         assert!(!profile_needs_product_strings(&table["mchose-kb-ff04"]));
+
+        // IO Graphite 2 Pro：4C4A:4155 多品牌共用，必须 64B Feature 且产品串含 graphite 2 pro。
+        let graphite = &table["io-graphite-2-pro"];
+        let mut graphite_iface = virtual_interface(
+            "4C4A", "4155", "Graphite 2 Pro Wireless", 0xFF22, 0x0001, 0, 0,
+        );
+        graphite_iface.feat_len = 64;
+        assert!(profile_interface_ok(graphite, &graphite_iface));
+        graphite_iface.dev.product = "AULA-G7Pro".to_string();
+        assert!(!profile_interface_ok(graphite, &graphite_iface));
+        graphite_iface.dev.product = "Graphite 2 Pro Wireless".to_string();
+        graphite_iface.feat_len = 63;
+        assert!(!profile_interface_ok(graphite, &graphite_iface));
 
         // VXE V3 NK / 艾泰克 ATK 烈空 U2：只认 17/17 集合，拒绝 20/20 COL04。
         let v3nk = &table["vxe-v3-nk"];
@@ -12216,7 +15958,7 @@ mod tests {
         let (table, errors) = profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
 
-        // Fractal Scape：64B report 02，请求 02 F1 21，回包 [15] 电量，无充电位。
+        // Fractal Scape：64B report 02，请求 02 F1 21，回包 [15] 电量、[19]=1 已连接、[23]=1 充电。
         let fractal = &table["fractal-scape"];
         let request = prepare_request_frame(fractal, &fractal.request.payload, 64).unwrap();
         assert_eq!(request.len(), 64);
@@ -12224,12 +15966,19 @@ mod tests {
         let mut report = vec![0u8; 64];
         report[..4].copy_from_slice(&[0x02, 0xF1, 0x21, 0x00]);
         report[15] = 73;
+        report[19] = 1;
         assert_eq!(parse_report(fractal, &report, false), (Some(73), false));
-        report[15] = 0; // min=0：0% 合法
-        assert_eq!(parse_report(fractal, &report, false), (Some(0), false));
+        report[23] = 1;
+        assert_eq!(parse_report(fractal, &report, false), (Some(73), true));
+        report[23] = 0;
+        report[15] = 0; // min=1：0 非法
+        assert_eq!(parse_report(fractal, &report, false).0, None);
         report[15] = 101;
         assert_eq!(parse_report(fractal, &report, false).0, None);
         report[15] = 73;
+        report[19] = 0; // 未连接/关机
+        assert_eq!(parse_report(fractal, &report, false).0, None);
+        report[19] = 1;
         report[2] = 0x22; // 标记不符
         assert_eq!(parse_report(fractal, &report, false).0, None);
         assert_eq!(parse_report(fractal, &report[..15], false).0, None);
@@ -12825,8 +16574,12 @@ mod tests {
     fn plan12g_new_profiles_parse_reports() {
         let (table, errors) = profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
-        // MCHOSE 反码 FF01：整包取反后 [11] 电量 [12] 充电。
+        // MCHOSE 反码 FF01：整包取反后 [1]=06 回显、[2..4]=配对 VID、[11] 电量 [12] 充电。
         let mut mchose = [0xFFu8; 65];
+        mchose[0] = 0x12;
+        mchose[1] = 0xF9;
+        mchose[2] = 0x37 ^ 0xFF;
+        mchose[3] = 0x38 ^ 0xFF;
         mchose[11] = 44 ^ 0xFF;
         mchose[12] = 1 ^ 0xFF;
         assert_eq!(
@@ -12838,14 +16591,28 @@ mod tests {
             parse_report(&table["mchose-inverted-ff01"], &mchose, false).1,
             false
         );
+        // 休眠帧：取反后 payload 全零（原始 [2..=12] 全 0xFF）→ 拒绝。
+        let mut sleeping = [0xFFu8; 65];
+        sleeping[0] = 0x12;
+        sleeping[1] = 0xF9;
+        assert_eq!(
+            parse_report(&table["mchose-inverted-ff01"], &sleeping, false).0,
+            None
+        );
+        // 配对 VID 不符也拒绝。
+        mchose[2] = 0x00;
+        assert_eq!(
+            parse_report(&table["mchose-inverted-ff01"], &mchose, false).0,
+            None
+        );
 
-        // Jabra GNP：05 00 08 00 .. 12 02，[7] bit0 充电、[8] 电量。
+        // Jabra GNP：05 00 <from> 20 C8 12 02 <flags> <percent>，[7] bit0 充电、[8] 电量。
         let mut jabra = [0u8; 64];
-        jabra[..7].copy_from_slice(&[0x05, 0x00, 0x08, 0x00, 0x46, 0x12, 0x02]);
-        jabra[7] = 1;
-        jabra[8] = 66;
+        jabra[..9].copy_from_slice(&[0x05, 0x00, 0x08, 0x20, 0xC8, 0x12, 0x02, 0x01, 0x42]);
         assert_eq!(parse_report(&table["jabra-gnp-headset"], &jabra, false), (Some(66), true));
         jabra[2] = 0x04;
+        assert_eq!(parse_report(&table["jabra-gnp-headset"], &jabra, false), (Some(66), true));
+        jabra[2] = 0x06;
         assert_eq!(parse_report(&table["jabra-gnp-headset"], &jabra, false).0, None);
 
         // 容源鼠标槽：F7 回包 [0]=0、[3] 鼠标电量、[5]=0 在线。
@@ -12935,5 +16702,2078 @@ mod tests {
             );
             report[6] = 0x83;
         }
+    }
+
+    fn epos_payload(percent: u16) -> Vec<u8> {
+        let mut payload = vec![0x12, 0x00, 0x03, 0x00];
+        payload.extend_from_slice(&percent.to_le_bytes());
+        payload
+    }
+
+    fn epos_reply_frame(from: u16, payload: &[u8]) -> Vec<u8> {
+        let mut frame = vec![0u8; EPOS_REPORT_LENGTH];
+        frame[..7].copy_from_slice(&[0x01, 0xEB, 0xFE, 0x01, 0x00, 0x04, 0x00]);
+        frame[7..9].copy_from_slice(&from.to_le_bytes());
+        frame[9..11].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+        frame[11] = epos_crc8(payload);
+        frame[13..13 + payload.len()].copy_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn epos_capricorn_crc8_and_request_frames_match_brimdeck() {
+        let payload = [0x12u8, 0x00, 0x03, 0x00];
+        assert_eq!(epos_crc8(&payload), 0xA5);
+        // BrimDeck 样例：device 40% / H3PRO 60% / asleep 的 CRC 分别为 0x5F / 0x5C / 0xA5。
+        assert_eq!(epos_crc8(&epos_payload(40)), 0x5F);
+        assert_eq!(epos_crc8(&epos_payload(60)), 0x5C);
+
+        for (target, target_bytes) in [
+            (EPOS_TARGET_DEVICE, [0x01u8, 0x00]),
+            (EPOS_TARGET_HEADSET, [0x05u8, 0x00]),
+        ] {
+            let frame = epos_request(target);
+            assert_eq!(frame.len(), 107);
+            assert_eq!(&frame[..7], &[0x01, 0xEB, 0xFE, 0x01, 0x00, 0x04, 0x00][..]);
+            assert_eq!(&frame[7..9], &target_bytes[..]);
+            assert_eq!(
+                &frame[9..17],
+                &[0x04, 0x00, 0xA5, 0x00, 0x12, 0x00, 0x03, 0x00][..]
+            );
+            assert!(frame[17..].iter().all(|&byte| byte == 0));
+        }
+    }
+
+    #[test]
+    fn epos_capricorn_replies_validate_and_decode_percent() {
+        // BrimDeck 样例：device target=1，from=0，40%；H3PRO 耳机 target=5，from=4，60%。
+        let device = epos_reply_frame(0, &epos_payload(40));
+        assert_eq!(device[11], 0x5F);
+        assert_eq!(epos_parse_reply(&device, EPOS_TARGET_DEVICE), EposReply::Level(40));
+        assert_eq!(epos_parse_reply(&device, EPOS_TARGET_HEADSET), EposReply::Invalid);
+
+        let headset = epos_reply_frame(4, &epos_payload(60));
+        assert_eq!(headset[11], 0x5C);
+        assert_eq!(epos_parse_reply(&headset, EPOS_TARGET_HEADSET), EposReply::Level(60));
+        assert_eq!(epos_parse_reply(&headset, EPOS_TARGET_DEVICE), EposReply::Invalid);
+
+        // GSP 670 等返回精确值；0 与 100 均合法（H3PRO 20% 步进也原样返回上报值）。
+        for (target, from, percent) in [
+            (EPOS_TARGET_HEADSET, 4u16, 0u16),
+            (EPOS_TARGET_HEADSET, 4, 75),
+            (EPOS_TARGET_HEADSET, 4, 100),
+            (EPOS_TARGET_DEVICE, 0, 0),
+            (EPOS_TARGET_DEVICE, 0, 85),
+            (EPOS_TARGET_DEVICE, 0, 100),
+        ] {
+            let frame = epos_reply_frame(from, &epos_payload(percent));
+            assert_eq!(
+                epos_parse_reply(&frame, target),
+                EposReply::Level(percent as u8),
+                "target={target} from={from} percent={percent}"
+            );
+        }
+
+        // target=5 收到 from=1 且 len=4：接收器退回请求，判耳机未开/休眠。
+        let asleep = epos_reply_frame(EPOS_TARGET_DEVICE, &[0x12, 0x00, 0x03, 0x00]);
+        assert_eq!(asleep[11], 0xA5);
+        assert_eq!(epos_parse_reply(&asleep, EPOS_TARGET_HEADSET), EposReply::Asleep);
+        assert_eq!(epos_parse_reply(&asleep, EPOS_TARGET_DEVICE), EposReply::Invalid);
+
+        // CRC / 帧头 / 截断逐项拒绝。
+        let mut bad_crc = headset.clone();
+        bad_crc[11] ^= 0x01;
+        assert_eq!(epos_parse_reply(&bad_crc, EPOS_TARGET_HEADSET), EposReply::Invalid);
+        let mut bad_header = headset.clone();
+        bad_header[1] = 0xEC;
+        assert_eq!(epos_parse_reply(&bad_header, EPOS_TARGET_HEADSET), EposReply::Invalid);
+        assert_eq!(epos_parse_reply(&headset[..12], EPOS_TARGET_HEADSET), EposReply::Invalid);
+
+        // from 不匹配：必须为 target-1（5→4、1→0）。
+        assert_eq!(
+            epos_parse_reply(&epos_reply_frame(3, &epos_payload(60)), EPOS_TARGET_HEADSET),
+            EposReply::Invalid
+        );
+        assert_eq!(
+            epos_parse_reply(&epos_reply_frame(4, &epos_payload(60)), EPOS_TARGET_DEVICE),
+            EposReply::Invalid
+        );
+
+        // 长度不合法：奇数、小于 4、不是 6、超出回包长度。
+        assert_eq!(
+            epos_parse_reply(
+                &epos_reply_frame(4, &[0x12, 0x00, 0x03, 0x00, 0x3C]),
+                EPOS_TARGET_HEADSET
+            ),
+            EposReply::Invalid
+        );
+        assert_eq!(
+            epos_parse_reply(&epos_reply_frame(4, &[0x12, 0x00]), EPOS_TARGET_HEADSET),
+            EposReply::Invalid
+        );
+        assert_eq!(
+            epos_parse_reply(
+                &epos_reply_frame(4, &[0x12, 0x00, 0x03, 0x00, 0x3C, 0x00, 0x00, 0x00]),
+                EPOS_TARGET_HEADSET
+            ),
+            EposReply::Invalid
+        );
+        let mut truncated = headset.clone();
+        truncated.truncate(18);
+        assert_eq!(epos_parse_reply(&truncated, EPOS_TARGET_HEADSET), EposReply::Invalid);
+
+        // 电量 > 100 即使 CRC 正确也拒绝。
+        for percent in [101u16, 0x00FF] {
+            let frame = epos_reply_frame(4, &epos_payload(percent));
+            assert_eq!(
+                epos_parse_reply(&frame, EPOS_TARGET_HEADSET),
+                EposReply::Invalid,
+                "percent={percent}"
+            );
+        }
+
+        // group / command 不是 0x12 / 0x03。
+        assert_eq!(
+            epos_parse_reply(
+                &epos_reply_frame(4, &[0x13, 0x00, 0x03, 0x00, 0x3C, 0x00]),
+                EPOS_TARGET_HEADSET
+            ),
+            EposReply::Invalid
+        );
+        assert_eq!(
+            epos_parse_reply(
+                &epos_reply_frame(4, &[0x12, 0x00, 0x04, 0x00, 0x3C, 0x00]),
+                EPOS_TARGET_HEADSET
+            ),
+            EposReply::Invalid
+        );
+    }
+
+    #[test]
+    fn epos_capricorn_link_targets_and_either_fallback_match_brimdeck() {
+        let targets = |pid: &str| epos_targets(pid).map(|plan| plan.to_vec());
+        for pid in ["0303", "0089", "0300", "0301"] {
+            assert_eq!(targets(pid), Some(vec![EPOS_TARGET_HEADSET]), "{pid}");
+        }
+        for pid in ["0101", "008A"] {
+            assert_eq!(targets(pid), Some(vec![EPOS_TARGET_DEVICE]), "{pid}");
+        }
+        for pid in ["009E", "0102"] {
+            assert_eq!(
+                targets(pid),
+                Some(vec![EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE]),
+                "{pid}"
+            );
+        }
+        for pid in ["009A", "00AB", "8089", "808A", "8300", "8303", "0000"] {
+            assert_eq!(epos_targets(pid), None, "PID {pid} 不参与 Capricorn");
+        }
+
+        // Dongle 只问 5；Cable 只问 1。
+        assert_eq!(
+            epos_resolve(&[EPOS_TARGET_HEADSET], |_| EposReply::Level(60)),
+            EposReply::Level(60)
+        );
+        assert_eq!(
+            epos_resolve(&[EPOS_TARGET_HEADSET], |_| EposReply::Asleep),
+            EposReply::Asleep
+        );
+        assert_eq!(
+            epos_resolve(&[EPOS_TARGET_DEVICE], |_| EposReply::Level(40)),
+            EposReply::Level(40)
+        );
+
+        // Either：5 有读数时不再问 1。
+        let mut asked = Vec::new();
+        let result = epos_resolve(&[EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE], |target| {
+            asked.push(target);
+            EposReply::Level(60)
+        });
+        assert_eq!(result, EposReply::Level(60));
+        assert_eq!(asked, vec![EPOS_TARGET_HEADSET]);
+
+        // Either：5 返回休眠只作暂定（ProbeOnAsleep），继续问 1。
+        let mut asked = Vec::new();
+        let result = epos_resolve(&[EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE], |target| {
+            asked.push(target);
+            if target == EPOS_TARGET_HEADSET {
+                EposReply::Asleep
+            } else {
+                EposReply::Level(40)
+            }
+        });
+        assert_eq!(result, EposReply::Level(40));
+        assert_eq!(asked, vec![EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE]);
+
+        // Either：5 无应答也继续问 1。
+        let mut asked = Vec::new();
+        let result = epos_resolve(&[EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE], |target| {
+            asked.push(target);
+            if target == EPOS_TARGET_HEADSET {
+                EposReply::Invalid
+            } else {
+                EposReply::Level(80)
+            }
+        });
+        assert_eq!(result, EposReply::Level(80));
+        assert_eq!(asked, vec![EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE]);
+
+        // Either：5 休眠且 1 无结果 → 保留休眠；两者都无结果才算未应答。
+        assert_eq!(
+            epos_resolve(&[EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE], |target| {
+                if target == EPOS_TARGET_HEADSET {
+                    EposReply::Asleep
+                } else {
+                    EposReply::Invalid
+                }
+            }),
+            EposReply::Asleep
+        );
+        assert_eq!(
+            epos_resolve(&[EPOS_TARGET_HEADSET, EPOS_TARGET_DEVICE], |_| EposReply::Invalid),
+            EposReply::Invalid
+        );
+    }
+
+    #[test]
+    fn epos_capricorn_interface_gate_matches_vendor_pages_and_lengths() {
+        for page in [0xFFFFu16, 0xFFCD, 0xFF00, 0x00FF, 0xCDFF] {
+            assert!(epos_vendor_page(page), "{page:#06X}");
+        }
+        for page in [0x0000u16, 0x0001, 0x000C, 0x00CD] {
+            assert!(!epos_vendor_page(page), "{page:#06X}");
+        }
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["epos-capricorn"];
+        assert!(profile.match_rule.ignore_usage_page);
+        assert_eq!(profile.match_rule.usage, Some(0x0001));
+        for (vid, pid, page, in_len, out_len, ok) in [
+            ("1395", "0303", 0xFFFFu16, 107u16, 107u16, true),
+            ("1395", "0303", 0x00FF, 19, 107, true),
+            ("1395", "0102", 0xCDFF, 19, 107, true),
+            ("1395", "0303", 0xFFFF, 18, 107, false),
+            ("1395", "0303", 0xFFFF, 107, 106, false),
+            ("1395", "0303", 0x000C, 107, 107, false),
+        ] {
+            let interface = virtual_interface(vid, pid, "", page, 0x0001, in_len, out_len);
+            assert_eq!(
+                profile_interface_ok(profile, &interface),
+                ok,
+                "{vid}:{pid} page={page:#06X} in={in_len} out={out_len}"
+            );
+        }
+        let wrong_usage = virtual_interface("1395", "0303", "", 0xFFFF, 0x0002, 107, 107);
+        assert!(!profile_interface_ok(profile, &wrong_usage));
+    }
+
+    fn jabra_reply_frame(from: u8, flags: u8, percent: u8, length: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; 64];
+        raw[..9].copy_from_slice(&[
+            0x05,
+            0x00,
+            from,
+            0x20,
+            0xC0 | (length & 0x3F),
+            0x12,
+            0x02,
+            flags,
+            percent,
+        ]);
+        raw
+    }
+
+    fn jabra_refusal_frame(from: u8, reason: u8) -> Vec<u8> {
+        let mut raw = jabra_reply_frame(from, 0, 0, 7);
+        raw[5] = 0xFE;
+        raw[6] = reason;
+        raw
+    }
+
+    #[test]
+    fn jabra_gnp_requests_and_target_order_match_brimdeck() {
+        for (target, want) in [
+            (JABRA_GNP_TARGET_DONGLE, 0x04u8),
+            (JABRA_GNP_TARGET_USB, 0x08),
+        ] {
+            let frame = jabra_request(target);
+            assert_eq!(frame.len(), 64);
+            assert_eq!(
+                &frame[..7],
+                &[0x05, want, 0x00, 0x20, 0x46, 0x12, 0x02][..],
+                "target={target:#04X}"
+            );
+            assert!(frame[7..].iter().all(|&byte| byte == 0));
+        }
+        // 2519 是 USB 直连：先 08 后 04；其他型号先 04 后 08。
+        assert_eq!(
+            jabra_targets("2519"),
+            [JABRA_GNP_TARGET_USB, JABRA_GNP_TARGET_DONGLE]
+        );
+        assert_eq!(
+            jabra_targets(" 2519 "),
+            [JABRA_GNP_TARGET_USB, JABRA_GNP_TARGET_DONGLE]
+        );
+        for pid in ["2517", "2546", "2548", "2E50", "0000", ""] {
+            assert_eq!(
+                jabra_targets(pid),
+                [JABRA_GNP_TARGET_DONGLE, JABRA_GNP_TARGET_USB],
+                "PID {pid}"
+            );
+        }
+    }
+
+    #[test]
+    fn jabra_gnp_replies_validate_and_decode_percent() {
+        // 正常应答：from=08/04、长度 8、[7] bit0 充电、[8] 1..=100。
+        let usb = jabra_reply_frame(JABRA_GNP_TARGET_USB, 0x01, 66, 8);
+        assert_eq!(
+            jabra_parse_reply(&usb, JABRA_GNP_TARGET_USB),
+            JabraGnpReply::Level {
+                level: 66,
+                charging: true,
+            }
+        );
+        assert_eq!(
+            jabra_parse_reply(&usb, JABRA_GNP_TARGET_DONGLE),
+            JabraGnpReply::Invalid
+        );
+        let dongle = jabra_reply_frame(JABRA_GNP_TARGET_DONGLE, 0x02, 100, 8);
+        assert_eq!(
+            jabra_parse_reply(&dongle, JABRA_GNP_TARGET_DONGLE),
+            JabraGnpReply::Level {
+                level: 100,
+                charging: false,
+            }
+        );
+        // 充电只看 flags bit0。
+        assert_eq!(
+            jabra_parse_reply(
+                &jabra_reply_frame(JABRA_GNP_TARGET_USB, 0x03, 1, 8),
+                JABRA_GNP_TARGET_USB
+            ),
+            JabraGnpReply::Level {
+                level: 1,
+                charging: true,
+            }
+        );
+        // 前导 0 报告 ID 兼容。
+        let mut leading_zero = vec![0x00];
+        leading_zero.extend_from_slice(&usb);
+        assert_eq!(
+            jabra_parse_reply(&leading_zero, JABRA_GNP_TARGET_USB),
+            JabraGnpReply::Level {
+                level: 66,
+                charging: true,
+            }
+        );
+
+        // 拒绝：04 的 F3 为 asleep；F5/其他拒绝、08 的 F3 均无读数。
+        assert_eq!(
+            jabra_parse_reply(
+                &jabra_refusal_frame(JABRA_GNP_TARGET_DONGLE, 0xF3),
+                JABRA_GNP_TARGET_DONGLE
+            ),
+            JabraGnpReply::Asleep
+        );
+        assert_eq!(
+            jabra_parse_reply(
+                &jabra_refusal_frame(JABRA_GNP_TARGET_DONGLE, 0xF5),
+                JABRA_GNP_TARGET_DONGLE
+            ),
+            JabraGnpReply::Invalid
+        );
+        assert_eq!(
+            jabra_parse_reply(
+                &jabra_refusal_frame(JABRA_GNP_TARGET_DONGLE, 0xF4),
+                JABRA_GNP_TARGET_DONGLE
+            ),
+            JabraGnpReply::Invalid
+        );
+        assert_eq!(
+            jabra_parse_reply(
+                &jabra_refusal_frame(JABRA_GNP_TARGET_USB, 0xF3),
+                JABRA_GNP_TARGET_USB
+            ),
+            JabraGnpReply::Invalid
+        );
+
+        // 截断/标记不符/length 越界/电量越界逐项拒绝。
+        assert_eq!(
+            jabra_parse_reply(&usb[..8], JABRA_GNP_TARGET_USB),
+            JabraGnpReply::Invalid
+        );
+        for (offset, value) in [(0, 0x04), (1, 0x01), (3, 0x00), (4, 0x88), (5, 0x13), (6, 0x03)] {
+            let mut bad = usb.clone();
+            bad[offset] = value;
+            assert_eq!(
+                jabra_parse_reply(&bad, JABRA_GNP_TARGET_USB),
+                JabraGnpReply::Invalid,
+                "offset {offset} value {value:#04X}"
+            );
+        }
+        let mut short_length = usb.clone();
+        short_length[4] = 0xC7;
+        assert_eq!(
+            jabra_parse_reply(&short_length, JABRA_GNP_TARGET_USB),
+            JabraGnpReply::Invalid
+        );
+        let mut over_length = usb.clone();
+        over_length.truncate(9);
+        over_length[4] = 0xC9;
+        assert_eq!(
+            jabra_parse_reply(&over_length, JABRA_GNP_TARGET_USB),
+            JabraGnpReply::Invalid
+        );
+        for percent in [0u8, 101, 0xFF] {
+            assert_eq!(
+                jabra_parse_reply(
+                    &jabra_reply_frame(JABRA_GNP_TARGET_USB, 0, percent, 8),
+                    JABRA_GNP_TARGET_USB
+                ),
+                JabraGnpReply::Invalid,
+                "percent {percent}"
+            );
+        }
+    }
+
+    #[test]
+    fn jabra_gnp_resolve_order_fallback_and_asleep_match_brimdeck() {
+        // 2519：08 成功即结束，不再问 04。
+        let mut asked = Vec::new();
+        let result = jabra_resolve(&jabra_targets("2519"), |target| {
+            asked.push(target);
+            if target == JABRA_GNP_TARGET_USB {
+                JabraGnpReply::Level {
+                    level: 66,
+                    charging: true,
+                }
+            } else {
+                JabraGnpReply::Invalid
+            }
+        });
+        assert_eq!(
+            result,
+            JabraGnpReply::Level {
+                level: 66,
+                charging: true,
+            }
+        );
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_USB]);
+
+        // 2519：08 无响应/F5 -> 回退 04。
+        asked.clear();
+        let result = jabra_resolve(&jabra_targets("2519"), |target| {
+            asked.push(target);
+            if target == JABRA_GNP_TARGET_DONGLE {
+                JabraGnpReply::Level {
+                    level: 55,
+                    charging: false,
+                }
+            } else {
+                JabraGnpReply::Invalid
+            }
+        });
+        assert_eq!(
+            result,
+            JabraGnpReply::Level {
+                level: 55,
+                charging: false,
+            }
+        );
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_USB, JABRA_GNP_TARGET_DONGLE]);
+
+        // 2519：08 无效、04 F3 -> asleep。
+        asked.clear();
+        let result = jabra_resolve(&jabra_targets("2519"), |target| {
+            asked.push(target);
+            if target == JABRA_GNP_TARGET_DONGLE {
+                JabraGnpReply::Asleep
+            } else {
+                JabraGnpReply::Invalid
+            }
+        });
+        assert_eq!(result, JabraGnpReply::Asleep);
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_USB, JABRA_GNP_TARGET_DONGLE]);
+
+        // 非 2519：先 04；04 无响应/F5 -> 回退 08。
+        asked.clear();
+        let result = jabra_resolve(&jabra_targets("2517"), |target| {
+            asked.push(target);
+            if target == JABRA_GNP_TARGET_USB {
+                JabraGnpReply::Level {
+                    level: 77,
+                    charging: true,
+                }
+            } else {
+                JabraGnpReply::Invalid
+            }
+        });
+        assert_eq!(
+            result,
+            JabraGnpReply::Level {
+                level: 77,
+                charging: true,
+            }
+        );
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_DONGLE, JABRA_GNP_TARGET_USB]);
+
+        // 非 2519：04 F3 -> 直接 asleep，不再问 08。
+        asked.clear();
+        let result = jabra_resolve(&jabra_targets("2546"), |target| {
+            asked.push(target);
+            if target == JABRA_GNP_TARGET_DONGLE {
+                JabraGnpReply::Asleep
+            } else {
+                JabraGnpReply::Level {
+                    level: 90,
+                    charging: false,
+                }
+            }
+        });
+        assert_eq!(result, JabraGnpReply::Asleep);
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_DONGLE]);
+
+        // 两个地址都无读数 -> Invalid；非 2519 仍按 04、08 顺序问。
+        asked.clear();
+        let result = jabra_resolve(&jabra_targets("2548"), |target| {
+            asked.push(target);
+            JabraGnpReply::Invalid
+        });
+        assert_eq!(result, JabraGnpReply::Invalid);
+        assert_eq!(asked, vec![JABRA_GNP_TARGET_DONGLE, JABRA_GNP_TARGET_USB]);
+    }
+
+    #[test]
+    fn jabra_gnp_interface_gate_and_parse_report_cover_dual_addresses() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["jabra-gnp-headset"];
+        assert_eq!(profile.match_rule.usage_page, 0xFF00);
+        assert_eq!(profile.match_rule.usage, None);
+        for usage in [0x0001u16, 0x0005] {
+            for (in_len, out_len) in [(64u16, 64u16), (65, 64), (64, 65), (65, 65)] {
+                assert!(
+                    profile_interface_ok(
+                        profile,
+                        &virtual_iface_full("0B0E", "2519", 0xFF00, usage, in_len, out_len, 0, None)
+                    ),
+                    "usage={usage:#06X} in={in_len} out={out_len}"
+                );
+            }
+        }
+        for (page, usage, in_len, out_len) in [
+            (0xFF00u16, 0x0002u16, 64u16, 64u16),
+            (0xFF00, 0x0004, 64, 64),
+            (0xFF00, 0x0001, 63, 64),
+            (0xFF00, 0x0001, 64, 63),
+            (0xFF01, 0x0001, 64, 64),
+        ] {
+            assert!(
+                !profile_interface_ok(
+                    profile,
+                    &virtual_iface_full("0B0E", "2519", page, usage, in_len, out_len, 0, None)
+                ),
+                "page={page:#06X} usage={usage:#06X} in={in_len} out={out_len}"
+            );
+        }
+
+        // parse_report 走 BrimDeck 帧并从 0x04/0x08 任一地址解析；前导 0 兼容。
+        for (from, flags, percent, want_charge) in [
+            (0x08u8, 0x01u8, 66u8, true),
+            (0x04, 0x00, 21, false),
+            (0x08, 0x02, 50, false),
+        ] {
+            let frame = jabra_reply_frame(from, flags, percent, 8);
+            assert_eq!(
+                parse_report(profile, &frame, false),
+                (Some(i64::from(percent)), want_charge),
+                "from={from:#04X}"
+            );
+            let mut leading = vec![0x00];
+            leading.extend_from_slice(&frame);
+            assert_eq!(
+                parse_report(profile, &leading, false),
+                (Some(i64::from(percent)), want_charge),
+                "leading zero from={from:#04X}"
+            );
+        }
+        // 非法标记/长度/电量被 parse_report 拒绝。
+        let mut bad = jabra_reply_frame(0x08, 0x01, 66, 8);
+        bad[3] = 0x00;
+        assert_eq!(parse_report(profile, &bad, false).0, None);
+        let mut bad = jabra_reply_frame(0x08, 0x01, 66, 8);
+        bad[4] = 0x88;
+        assert_eq!(parse_report(profile, &bad, false).0, None);
+        let mut bad = jabra_reply_frame(0x08, 0x01, 66, 8);
+        bad[8] = 101;
+        assert_eq!(parse_report(profile, &bad, false).0, None);
+        let mut bad = jabra_reply_frame(0x08, 0x01, 0, 8);
+        assert_eq!(parse_report(profile, &bad, false).0, None);
+        bad[8] = 66;
+        assert_eq!(parse_report(profile, &bad[..8], false).0, None);
+        assert_eq!(
+            parse_report(profile, &jabra_refusal_frame(0x04, 0xF3), false),
+            (None, false)
+        );
+    }
+
+    fn sony_pulse_state(
+        model: u8,
+        linked: bool,
+        left_online: bool,
+        right_online: bool,
+        left_step: u8,
+        right_step: u8,
+    ) -> Vec<u8> {
+        let mut raw = vec![0u8; SONY_PULSE_LENGTH];
+        raw[0] = SONY_PULSE_REPORT;
+        raw[1] = 0x50;
+        raw[2] = 0x01;
+        raw[29] = 0x11;
+        raw[30] = model;
+        raw[39] = u8::from(linked);
+        raw[55] = (left_step & 0x0F) | ((right_step & 0x0F) << 4);
+        if left_online {
+            raw[56] |= 0x10;
+        }
+        if right_online {
+            raw[56] |= 0x20;
+        }
+        raw
+    }
+
+    #[test]
+    fn sony_pulse_explore_wireless_usb_and_header_rules() {
+        assert_eq!(sony_pulse_percent(0), 0);
+        for (step, percent) in [
+            (1u8, 7u8),
+            (2, 13),
+            (7, 47),
+            (10, 67),
+            (13, 87),
+            (14, 93),
+            (15, 100),
+        ] {
+            assert_eq!(sony_pulse_percent(step), percent, "step {step}");
+        }
+
+        // 无线：左右都在线时取较低档位，充电恒为 false。
+        let both = sony_pulse_state(0x00, true, true, true, 14, 10);
+        assert!(sony_pulse_header(&both, 0x00));
+        assert_eq!(
+            sony_pulse_parse(&both, false),
+            SonyPulseReply::Level {
+                level: 67,
+                charging: false,
+            }
+        );
+        // 仅左耳在线时忽略右耳（哪怕右耳档位为 0）；仅右耳在线取右耳。
+        let left_only = sony_pulse_state(0x00, true, true, false, 12, 0);
+        assert_eq!(
+            sony_pulse_parse(&left_only, false),
+            SonyPulseReply::Level {
+                level: 80,
+                charging: false,
+            }
+        );
+        let right_only = sony_pulse_state(0x00, true, false, true, 0, 15);
+        assert_eq!(
+            sony_pulse_parse(&right_only, false),
+            SonyPulseReply::Level {
+                level: 100,
+                charging: false,
+            }
+        );
+        // 链路断开或左右均离线 → 休眠。
+        let unlinked = sony_pulse_state(0x00, false, true, true, 15, 15);
+        assert_eq!(sony_pulse_parse(&unlinked, false), SonyPulseReply::Asleep);
+        let offline = sony_pulse_state(0x00, true, false, false, 12, 12);
+        assert_eq!(sony_pulse_parse(&offline, false), SonyPulseReply::Asleep);
+
+        // USB 盒：取盒内较低档位，<100 判充电；都在盒外则休眠。
+        let case_low = sony_pulse_state(0x01, false, true, true, 14, 15);
+        assert_eq!(
+            sony_pulse_parse(&case_low, true),
+            SonyPulseReply::Level {
+                level: 93,
+                charging: true,
+            }
+        );
+        let case_full = sony_pulse_state(0x01, false, true, true, 15, 15);
+        assert_eq!(
+            sony_pulse_parse(&case_full, true),
+            SonyPulseReply::Level {
+                level: 100,
+                charging: false,
+            }
+        );
+        let case_one = sony_pulse_state(0x01, false, false, true, 9, 15);
+        assert_eq!(
+            sony_pulse_parse(&case_one, true),
+            SonyPulseReply::Level {
+                level: 100,
+                charging: false,
+            }
+        );
+        let case_low_one = sony_pulse_state(0x01, false, false, true, 0, 9);
+        assert_eq!(
+            sony_pulse_parse(&case_low_one, true),
+            SonyPulseReply::Level {
+                level: 60,
+                charging: true,
+            }
+        );
+        let case_empty = sony_pulse_state(0x01, false, false, false, 15, 15);
+        assert_eq!(sony_pulse_parse(&case_empty, true), SonyPulseReply::Asleep);
+
+        // Header 任一位不符、长度不足或型号位不匹配均拒绝。
+        for (index, value) in [(0usize, 0xB1u8), (1, 0x51), (2, 0x02), (29, 0x12)] {
+            let mut bad = both.clone();
+            bad[index] = value;
+            assert!(
+                matches!(sony_pulse_parse(&bad, false), SonyPulseReply::Invalid),
+                "index {index}={value:#04X}"
+            );
+        }
+        assert!(matches!(
+            sony_pulse_parse(&both[..SONY_PULSE_LENGTH - 1], false),
+            SonyPulseReply::Invalid
+        ));
+        assert!(matches!(
+            sony_pulse_parse(&both, true),
+            SonyPulseReply::Invalid
+        ));
+        assert!(matches!(
+            sony_pulse_parse(&case_low, false),
+            SonyPulseReply::Invalid
+        ));
+
+        // 最低在线档位为 0 时拒绝（无线与 USB 盒均如此）。
+        let zero_left = sony_pulse_state(0x00, true, true, true, 0, 15);
+        assert!(matches!(
+            sony_pulse_parse(&zero_left, false),
+            SonyPulseReply::Invalid
+        ));
+        let zero_right = sony_pulse_state(0x00, true, true, true, 15, 0);
+        assert!(matches!(
+            sony_pulse_parse(&zero_right, false),
+            SonyPulseReply::Invalid
+        ));
+        let case_zero = sony_pulse_state(0x01, false, true, false, 0, 15);
+        assert!(matches!(
+            sony_pulse_parse(&case_zero, true),
+            SonyPulseReply::Invalid
+        ));
+    }
+
+    #[test]
+    fn sony_pulse_explore_interface_gate_matches_collections_and_product_string() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["sony-pulse-explore"];
+        assert!(profile_needs_product_strings(profile));
+
+        let receiver = virtual_iface_full("054C", "0ECC", 0xFF01, 0x0020, 64, 0, 64, None);
+        assert!(profile_interface_ok(profile, &receiver));
+        for bad in [
+            virtual_iface_full("054C", "0ECC", 0xFF01, 0x0020, 64, 62, 64, None),
+            virtual_iface_full("054C", "0ECC", 0xFF01, 0x0020, 64, 0, 63, None),
+            virtual_iface_full("054C", "0ECC", 0xFF01, 0x0020, 63, 0, 64, None),
+            virtual_iface_full("054C", "0ECC", 0xFF13, 0x0020, 64, 0, 64, None),
+            virtual_iface_full("054C", "0ECC", 0xFF01, 0x0001, 64, 0, 64, None),
+            virtual_iface_full("054C", "0E4C", 0xFF01, 0x0020, 64, 0, 64, None),
+        ] {
+            assert!(!profile_interface_ok(profile, &bad));
+        }
+
+        let mut case = virtual_iface_full("054C", "0ED0", 0xFF13, 0x0001, 64, 62, 64, None);
+        case.dev.product = "PULSE Explore".to_string();
+        assert!(profile_interface_ok(profile, &case));
+        case.dev.product = "  pulse explore ".to_string();
+        assert!(profile_interface_ok(profile, &case));
+        case.dev.product = "PULSE Elite".to_string();
+        assert!(!profile_interface_ok(profile, &case));
+        case.dev.product = "PULSE Explore".to_string();
+        for bad in [
+            virtual_iface_full("054C", "0ED0", 0xFF13, 0x0001, 64, 64, 64, None),
+            virtual_iface_full("054C", "0ED0", 0xFF13, 0x0001, 64, 62, 63, None),
+            virtual_iface_full("054C", "0ED0", 0xFF13, 0x0001, 63, 62, 64, None),
+            virtual_iface_full("054C", "0ED0", 0xFF01, 0x0001, 64, 62, 64, None),
+            virtual_iface_full("054C", "0ED0", 0xFF13, 0x0002, 64, 62, 64, None),
+        ] {
+            assert!(!profile_interface_ok(profile, &bad));
+        }
+    }
+
+    fn sony_inzone_buds_answer(pairs: [(u8, u8); 3], address: u8) -> Vec<u8> {
+        let mut raw = vec![0u8; 64];
+        raw[0] = 0x02;
+        raw[1] = 18;
+        raw[2] = 0x04;
+        raw[3] = 0xFF;
+        raw[4] = 0x00;
+        raw[5] = 0x00;
+        raw[6] = 0x96;
+        raw[7] = 0xC3;
+        raw[8] = address;
+        raw[9] = 0x04;
+        raw[10] = 0x10;
+        raw[11] = SONY_INZONE_BUD_TRANSACTION;
+        raw[12] = 0x00;
+        raw[13] = pairs[0].0;
+        raw[14] = pairs[0].1;
+        raw[15] = pairs[1].0;
+        raw[16] = pairs[1].1;
+        raw[17] = pairs[2].0;
+        raw[18] = pairs[2].1;
+        raw[19] = raw[5..=18]
+            .iter()
+            .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        raw
+    }
+
+    fn sony_inzone_buds_reseal(mut raw: Vec<u8>) -> Vec<u8> {
+        let length = usize::from(raw[1]);
+        raw[length + 1] = raw[5..=length]
+            .iter()
+            .fold(0u8, |acc, &byte| acc.wrapping_add(byte));
+        raw
+    }
+
+    #[test]
+    fn sony_inzone_buds_request_and_battery_pairs() {
+        let request = sony_inzone_buds_request();
+        assert_eq!(request.len(), SONY_INZONE_BUD_REQUEST_LEN);
+        assert_eq!(
+            request,
+            [
+                0x02, 0x0C, 0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, 0x41, 0x04, 0x01, 0x02, 0x00, 0xA1
+            ]
+        );
+        assert_eq!(
+            request[6..=12]
+                .iter()
+                .fold(0u8, |acc, &byte| acc.wrapping_add(byte)),
+            0xA1
+        );
+
+        // 左右耳机取较低电量，任一充电则 charging=true；盒电量不参与聚合。
+        let answer = sony_inzone_buds_answer([(1, 80), (0, 60), (0, 90)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&answer),
+            SonyInzoneBudsReply::Level {
+                level: 60,
+                charging: true,
+            }
+        );
+        let charging = sony_inzone_buds_answer([(1, 100), (1, 100), (0, 97)], 0x1F);
+        assert_eq!(
+            sony_inzone_buds_parse(&charging),
+            SonyInzoneBudsReply::Level {
+                level: 100,
+                charging: true,
+            }
+        );
+        let idle = sony_inzone_buds_answer([(0, 100), (0, 80), (0, 90)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&idle),
+            SonyInzoneBudsReply::Level {
+                level: 80,
+                charging: false,
+            }
+        );
+        let low = sony_inzone_buds_answer([(0, 50), (0, 30), (0, 100)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&low),
+            SonyInzoneBudsReply::Level {
+                level: 30,
+                charging: false,
+            }
+        );
+        // 充电标志只有 ==1 才算充电。
+        let other_flag = sony_inzone_buds_answer([(2, 80), (0, 60), (0, 90)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&other_flag),
+            SonyInzoneBudsReply::Level {
+                level: 60,
+                charging: false,
+            }
+        );
+        // r[10] 允许 0x10 或 0xA0。
+        let mut alt_event = sony_inzone_buds_answer([(0, 81), (0, 82), (0, 83)], 0x14);
+        alt_event[10] = 0xA0;
+        let alt_event = sony_inzone_buds_reseal(alt_event);
+        assert_eq!(
+            sony_inzone_buds_parse(&alt_event),
+            SonyInzoneBudsReply::Level {
+                level: 81,
+                charging: false,
+            }
+        );
+
+        // 单耳在线 / 不可用：0xFF 视为不可用，左右都不可用判休眠；盒不可用不影响耳机。
+        let left_only = sony_inzone_buds_answer([(1, 85), (0, 0xFF), (0, 0xFF)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&left_only),
+            SonyInzoneBudsReply::Level {
+                level: 85,
+                charging: true,
+            }
+        );
+        let right_only = sony_inzone_buds_answer([(0, 0xFF), (0, 75), (0, 0xFF)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&right_only),
+            SonyInzoneBudsReply::Level {
+                level: 75,
+                charging: false,
+            }
+        );
+        let right_charging = sony_inzone_buds_answer([(0, 0xFF), (1, 75), (0, 0xFF)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&right_charging),
+            SonyInzoneBudsReply::Level {
+                level: 75,
+                charging: true,
+            }
+        );
+        let case_only = sony_inzone_buds_answer([(0, 0xFF), (0, 0xFF), (0, 90)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&case_only),
+            SonyInzoneBudsReply::Asleep
+        );
+        let both_offline = sony_inzone_buds_answer([(0, 0xFF), (0, 0xFF), (0, 0xFF)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&both_offline),
+            SonyInzoneBudsReply::Asleep
+        );
+        let case_unknown =
+            sony_inzone_buds_answer([(0, 90), (0, 80), (0, 0xFF)], 0x14);
+        assert_eq!(
+            sony_inzone_buds_parse(&case_unknown),
+            SonyInzoneBudsReply::Level {
+                level: 80,
+                charging: false,
+            }
+        );
+        // 三对电量 >100 且非 0xFF 一律拒绝。
+        for pairs in [
+            [(0, 101), (0, 80), (0, 90)],
+            [(0, 80), (0, 150), (0, 90)],
+            [(0, 80), (0, 90), (0, 101)],
+        ] {
+            let bad = sony_inzone_buds_answer(pairs, 0x14);
+            assert_eq!(sony_inzone_buds_parse(&bad), SonyInzoneBudsReply::Invalid);
+        }
+    }
+
+    #[test]
+    fn sony_inzone_buds_rejects_bad_checksum_length_and_header() {
+        let good = sony_inzone_buds_answer([(1, 80), (0, 60), (0, 90)], 0x14);
+        assert_eq!(good[1], 18);
+        assert_eq!(good[19], good[5..=18].iter().fold(0u8, |a, &b| a.wrapping_add(b)));
+
+        // 校验和错误。
+        let mut bad_sum = good.clone();
+        bad_sum[19] ^= 0x01;
+        assert_eq!(
+            sony_inzone_buds_parse(&bad_sum),
+            SonyInzoneBudsReply::Invalid
+        );
+        let mut bad_data = good.clone();
+        bad_data[14] = 61;
+        assert_eq!(
+            sony_inzone_buds_parse(&bad_data),
+            SonyInzoneBudsReply::Invalid
+        );
+
+        // 长度不足、len 过小/过大或校验和字节越界。
+        assert_eq!(
+            sony_inzone_buds_parse(&good[..14]),
+            SonyInzoneBudsReply::Invalid
+        );
+        assert_eq!(
+            sony_inzone_buds_parse(&good[..19]),
+            SonyInzoneBudsReply::Invalid
+        );
+        let mut short_len = good.clone();
+        short_len[1] = 17;
+        assert_eq!(
+            sony_inzone_buds_parse(&short_len),
+            SonyInzoneBudsReply::Invalid
+        );
+        let mut long_len = good.clone();
+        long_len[1] = 63;
+        assert_eq!(
+            sony_inzone_buds_parse(&long_len),
+            SonyInzoneBudsReply::Invalid
+        );
+
+        // 事件头 / 地址高 4 位 / 子命令 / transaction / 保留位逐项拒绝。
+        for (index, value) in [
+            (0usize, 0x03u8),
+            (2, 0x05),
+            (3, 0x00),
+            (5, 0x01),
+            (6, 0x97),
+            (7, 0xC2),
+            (8, 0x24),
+            (9, 0x05),
+            (10, 0x20),
+            (11, 0x01),
+            (12, 0x01),
+        ] {
+            let mut bad = good.clone();
+            bad[index] = value;
+            let bad = sony_inzone_buds_reseal(bad);
+            assert_eq!(
+                sony_inzone_buds_parse(&bad),
+                SonyInzoneBudsReply::Invalid,
+                "index {index}={value:#04X}"
+            );
+        }
+    }
+
+    #[test]
+    fn sony_inzone_buds_interface_gate_requires_ff04_usage1_and_64b() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["sony-inzone-buds"];
+        assert!(!profile_needs_product_strings(profile));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("054C", "0EC2", 0xFF04, 0x0001, 64, 64, 0, None)
+        ));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("054C", "0EC2", 0xFF04, 0x0001, 65, 64, 0, None)
+        ));
+        for bad in [
+            virtual_iface_full("054C", "0EC2", 0xFF04, 0x0001, 63, 64, 0, None),
+            virtual_iface_full("054C", "0EC2", 0xFF04, 0x0001, 64, 63, 0, None),
+            virtual_iface_full("054C", "0EC2", 0xFF04, 0x0002, 64, 64, 0, None),
+            virtual_iface_full("054C", "0EC2", 0xFF01, 0x0001, 64, 64, 0, None),
+            virtual_iface_full("054C", "0FA8", 0xFF04, 0x0001, 64, 64, 0, None),
+        ] {
+            assert!(!profile_interface_ok(profile, &bad));
+        }
+    }
+
+    fn centurion_report(payload: &[u8]) -> Vec<u8> {
+        let mut raw = vec![0u8; 64];
+        raw[0] = 0x50;
+        raw[1] = 0x23;
+        raw[2] = (payload.len() + 1) as u8;
+        raw[3] = 0;
+        raw[4..4 + payload.len()].copy_from_slice(payload);
+        raw
+    }
+
+    struct CenturionScript {
+        sent: Vec<Vec<u8>>,
+        turns: std::collections::VecDeque<std::collections::VecDeque<Vec<u8>>>,
+        current: std::collections::VecDeque<Vec<u8>>,
+    }
+
+    impl CenturionScript {
+        fn new(turns: Vec<Vec<Vec<u8>>>) -> Self {
+            Self {
+                sent: Vec::new(),
+                turns: turns
+                    .into_iter()
+                    .map(std::collections::VecDeque::from)
+                    .collect(),
+                current: std::collections::VecDeque::new(),
+            }
+        }
+    }
+
+    impl CenturionIo for CenturionScript {
+        fn write(&mut self, frame: &[u8]) -> bool {
+            self.sent.push(frame.to_vec());
+            self.current = self.turns.pop_front().unwrap_or_default();
+            true
+        }
+
+        fn read(&mut self, _timeout_ms: u32) -> Option<Vec<u8>> {
+            self.current.pop_front()
+        }
+    }
+
+    #[test]
+    fn logitech_centurion_frames_and_payload_match_brimdeck() {
+        // 根索引 0 function 0 查特性 ID：payload [00, 01, hi, lo]。
+        assert_eq!(centurion_feature_params(0x0104), [0x01, 0x04]);
+        let direct = centurion_direct_frame(0, 0, &[0x01, 0x04]).unwrap();
+        assert_eq!(direct.len(), 64);
+        assert_eq!(
+            &direct[..8],
+            &[0x50, 0x23, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04]
+        );
+        assert!(direct[8..].iter().all(|&byte| byte == 0));
+        let battery = centurion_direct_frame(5, 0, &[]).unwrap();
+        assert_eq!(&battery[..6], &[0x50, 0x23, 0x03, 0x00, 0x05, 0x01]);
+        // 经桥转发：桥 3、function 1、message=[00,index,fn,params]，message 长度 5。
+        let bridged = centurion_bridged_frame(3, 0, 0, &[0x01, 0x04]).unwrap();
+        assert_eq!(
+            &bridged[..13],
+            &[
+                0x50, 0x23, 0x0A, 0x00, 0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04
+            ]
+        );
+        assert!(bridged[13..].iter().all(|&byte| byte == 0));
+        let read = centurion_bridged_frame(3, 4, 0, &[]).unwrap();
+        assert_eq!(
+            &read[..11],
+            &[0x50, 0x23, 0x08, 0x00, 0x03, 0x11, 0x00, 0x03, 0x00, 0x04, 0x01]
+        );
+        // 50 23 <len> <flags=0> <payload> 解析；长度含 flags。
+        let report = centurion_report(&[0x00, 0x01, 0x05, 0x00, 0x03]);
+        assert_eq!(
+            centurion_payload(&report),
+            Some(&[0x00, 0x01, 0x05, 0x00, 0x03][..])
+        );
+        assert_eq!(centurion_payload(&[0x50, 0x23, 0x05, 0x00, 0x01]), None);
+        assert_eq!(centurion_payload(&[0x50, 0x23, 0x01, 0x00]), None);
+        assert_eq!(
+            centurion_payload(&[0x51, 0x23, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04]),
+            None
+        );
+        assert_eq!(
+            centurion_payload(&[0x50, 0x23, 0x05, 0x01, 0x00, 0x01, 0x01, 0x04]),
+            None
+        );
+        // 过长的 payload 拒绝（最多 60B 载荷），空 payload 同样拒绝。
+        assert!(centurion_frame(&[0u8; 61]).is_none());
+        assert!(centurion_frame(&[]).is_none());
+        assert!(centurion_frame(&[0u8; 60]).is_some());
+    }
+
+    #[test]
+    fn logitech_centurion_feature_and_battery_decoding() {
+        // 直连应答回显 index + function|swId，错误为 [FF, index, fn, code]。
+        assert_eq!(
+            centurion_direct_reply(&[0x00, 0x01, 0x05, 0x00, 0x03], 0, 0, 3, None),
+            CenturionDirectReply::Data(vec![0x05, 0x00, 0x03])
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0x00, 0x01, 0x05], 0, 0, 3, None),
+            CenturionDirectReply::Other,
+            "短于 need 的应答继续等待"
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0x00, 0x01, 0x05], 0, 0, 1, None),
+            CenturionDirectReply::Data(vec![0x05])
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0xFF, 0x00, 0x01, 0x0A], 0, 0, 1, None),
+            CenturionDirectReply::Error
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0x03, 0x00, 0x00, 0x00], 0, 0, 1, Some(3)),
+            CenturionDirectReply::Off
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0x03, 0x00, 0x00, 0x01], 0, 0, 1, Some(3)),
+            CenturionDirectReply::Other
+        );
+        assert_eq!(
+            centurion_direct_reply(&[0x03, 0x00, 0x00, 0x00], 0, 0, 1, None),
+            CenturionDirectReply::Other
+        );
+        // 根特性回答 [index, type, version]，index 0/FF 或长度不足为无。
+        let data = |bytes: &[u8]| CenturionResult::Data(bytes.to_vec());
+        assert_eq!(
+            centurion_feature_index(&data(&[0x05, 0x00, 0x03])),
+            Some(0x05)
+        );
+        assert_eq!(centurion_feature_index(&data(&[0x00, 0x00, 0x03])), None);
+        assert_eq!(centurion_feature_index(&data(&[0xFF, 0x00, 0x03])), None);
+        assert_eq!(centurion_feature_index(&data(&[0x05, 0x00])), None);
+        assert_eq!(centurion_feature_index(&CenturionResult::Error), None);
+        assert_eq!(
+            centurion_feature_index(&CenturionResult::Silent { acked: false }),
+            None
+        );
+        // 电量 SoC：percent 0..=100；state 0 电池 / 1、2 充电 / 3 充满（视为充电）。
+        assert_eq!(centurion_soc(&[80, 80, 0]), Some((80, false)));
+        for state in [0u8, 1, 2, 3] {
+            assert_eq!(
+                centurion_soc(&[75, 75, state]),
+                Some((75, state != 0)),
+                "state {state}"
+            );
+        }
+        assert_eq!(centurion_soc(&[0, 0, 0]), Some((0, false)));
+        assert_eq!(centurion_soc(&[100, 100, 3]), Some((100, true)));
+        assert_eq!(centurion_soc(&[80]), Some((80, false)), "缺少 state 视为未充电");
+        assert_eq!(centurion_soc(&[80, 80]), Some((80, false)));
+        assert_eq!(centurion_soc(&[101, 100, 0]), None);
+        assert_eq!(centurion_soc(&[]), None);
+    }
+
+    #[test]
+    fn logitech_centurion_bridge_replies_decode_ack_answer_off_and_refusal() {
+        // 桥确认 [bridge, 1<<4|sw]。
+        assert_eq!(
+            centurion_bridge_reply(&[0x03, 0x11, 0x00, 0x05], 3, 4, 0, 1),
+            CenturionBridgeReply::Ack
+        );
+        // 耳机应答 [bridge, 0x10, len_hi, len_lo, 00, answer...]：index=4 function=0。
+        let answer = centurion_bridge_reply(
+            &[0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x01, 75, 0x00, 0x00],
+            3,
+            4,
+            0,
+            1,
+        );
+        assert_eq!(answer, CenturionBridgeReply::Data(vec![75, 0x00, 0x00]));
+        // 特征发现（root index 0，data 3B）。
+        let lookup = centurion_bridge_reply(
+            &[0x03, 0x10, 0x00, 0x06, 0x00, 0x00, 0x01, 0x04, 0x00, 0x01],
+            3,
+            0,
+            0,
+            3,
+        );
+        assert_eq!(lookup, CenturionBridgeReply::Data(vec![0x04, 0x00, 0x01]));
+        // 内层错误 [FF, index, fn, code]。
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x05, 0x00, 0xFF, 0x04, 0x01, 0x05],
+                3,
+                4,
+                0,
+                1,
+            ),
+            CenturionBridgeReply::Error
+        );
+        // 桥拒绝 [FF, bridge, 1<<4|sw, code]。
+        assert_eq!(
+            centurion_bridge_reply(&[0xFF, 0x03, 0x11, 0x05], 3, 4, 0, 1),
+            CenturionBridgeReply::Refused
+        );
+        // 耳机下线/上线事件。
+        assert_eq!(
+            centurion_bridge_reply(&[0x03, 0x00, 0x00, 0x00], 3, 4, 0, 1),
+            CenturionBridgeReply::Off
+        );
+        assert_eq!(
+            centurion_bridge_reply(&[0x03, 0x00, 0x00, 0x01], 3, 4, 0, 1),
+            CenturionBridgeReply::On
+        );
+        // 其他软件 ID、其他 index、外层高位长度非 0、目标非 0、截断均忽略。
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x0B, 75, 0x00, 0x00],
+                3,
+                4,
+                0,
+                1,
+            ),
+            CenturionBridgeReply::Other
+        );
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x06, 0x00, 0x05, 0x01, 75, 0x00, 0x00],
+                3,
+                4,
+                0,
+                1,
+            ),
+            CenturionBridgeReply::Other
+        );
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x10, 0x06, 0x00, 0x04, 0x01, 75, 0x00, 0x00],
+                3,
+                4,
+                0,
+                1,
+            ),
+            CenturionBridgeReply::Other
+        );
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x06, 0x01, 0x04, 0x01, 75, 0x00, 0x00],
+                3,
+                4,
+                0,
+                1,
+            ),
+            CenturionBridgeReply::Other
+        );
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x01],
+                3,
+                4,
+                0,
+                1
+            ),
+            CenturionBridgeReply::Other
+        );
+        // 数据短于 need：忽略（answer 4B，data 2B，need 3）。
+        assert_eq!(
+            centurion_bridge_reply(
+                &[0x03, 0x10, 0x00, 0x05, 0x00, 0x04, 0x01, 75, 0x00],
+                3,
+                4,
+                0,
+                3,
+            ),
+            CenturionBridgeReply::Other
+        );
+    }
+
+    #[test]
+    fn logitech_centurion_direct_reads_level_and_errors() {
+        let root = centurion_report(&[0x00, 0x01, 0x05, 0x00, 0x03]);
+        let battery = centurion_report(&[0x05, 0x01, 0x4B, 0x4B, 0x02]);
+        let mut io = CenturionScript::new(vec![vec![root], vec![battery]]);
+        assert_eq!(
+            centurion_read(&mut io, false, 1500),
+            CenturionBattery::Level {
+                level: 75,
+                charging: true
+            }
+        );
+        assert_eq!(io.sent.len(), 2);
+        assert_eq!(
+            &io.sent[0][..8],
+            &[0x50, 0x23, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04]
+        );
+        assert_eq!(
+            &io.sent[1][..6],
+            &[0x50, 0x23, 0x03, 0x00, 0x05, 0x01]
+        );
+        // 充满 state=3 同样按充电返回。
+        let root = centurion_report(&[0x00, 0x01, 0x05, 0x00, 0x03]);
+        let full = centurion_report(&[0x05, 0x01, 0x64, 0x64, 0x03]);
+        let mut io = CenturionScript::new(vec![vec![root], vec![full]]);
+        assert_eq!(
+            centurion_read(&mut io, false, 1500),
+            CenturionBattery::Level {
+                level: 100,
+                charging: true
+            }
+        );
+        // 特性不存在（index=0）→ Missing，不再发第二次请求。
+        let missing = centurion_report(&[0x00, 0x01, 0x00, 0x00, 0x00]);
+        let mut io = CenturionScript::new(vec![vec![missing]]);
+        assert_eq!(centurion_read(&mut io, false, 1500), CenturionBattery::Missing);
+        assert_eq!(io.sent.len(), 1);
+        // 错误帧 / 无应答 / 电量越界。
+        let error = centurion_report(&[0xFF, 0x00, 0x01, 0x05]);
+        let mut io = CenturionScript::new(vec![vec![error]]);
+        assert_eq!(centurion_read(&mut io, false, 1500), CenturionBattery::Missing);
+        let mut io = CenturionScript::new(vec![Vec::new()]);
+        assert_eq!(centurion_read(&mut io, false, 1500), CenturionBattery::Missing);
+        let root = centurion_report(&[0x00, 0x01, 0x05, 0x00, 0x03]);
+        let over = centurion_report(&[0x05, 0x01, 0x65, 0x64, 0x00]);
+        let mut io = CenturionScript::new(vec![vec![root], vec![over]]);
+        assert_eq!(centurion_read(&mut io, false, 1500), CenturionBattery::Missing);
+        let root = centurion_report(&[0x00, 0x01, 0x05, 0x00, 0x03]);
+        let error = centurion_report(&[0xFF, 0x05, 0x01, 0x05]);
+        let mut io = CenturionScript::new(vec![vec![root], vec![error]]);
+        assert_eq!(centurion_read(&mut io, false, 1500), CenturionBattery::Missing);
+    }
+
+    #[test]
+    fn logitech_centurion_bridged_reads_and_offline_paths() {
+        let root_bridge = centurion_report(&[0x00, 0x01, 0x03, 0x00, 0x00]);
+        let ack = centurion_report(&[0x03, 0x11, 0x00, 0x05]);
+        let feature_answer = centurion_report(&[
+            0x03, 0x10, 0x00, 0x06, 0x00, 0x00, 0x01, 0x04, 0x00, 0x01,
+        ]);
+        let battery_answer = centurion_report(&[
+            0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x01, 0x43, 0x43, 0x02,
+        ]);
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge.clone()],
+            vec![ack.clone(), feature_answer],
+            vec![ack.clone(), battery_answer],
+        ]);
+        assert_eq!(
+            centurion_read(&mut io, true, 1500),
+            CenturionBattery::Level {
+                level: 67,
+                charging: true
+            }
+        );
+        assert_eq!(io.sent.len(), 3);
+        assert_eq!(
+            &io.sent[0][..8],
+            &[0x50, 0x23, 0x05, 0x00, 0x00, 0x01, 0x00, 0x03]
+        );
+        assert_eq!(
+            &io.sent[1][..13],
+            &[
+                0x50, 0x23, 0x0A, 0x00, 0x03, 0x11, 0x00, 0x05, 0x00, 0x00, 0x01, 0x01, 0x04
+            ]
+        );
+        assert_eq!(
+            &io.sent[2][..11],
+            &[0x50, 0x23, 0x08, 0x00, 0x03, 0x11, 0x00, 0x03, 0x00, 0x04, 0x01]
+        );
+
+        // 耳机下线事件 → Asleep。
+        let off = centurion_report(&[0x03, 0x00, 0x00, 0x00]);
+        let mut io = CenturionScript::new(vec![vec![root_bridge.clone()], vec![off]]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Asleep);
+        assert_eq!(io.sent.len(), 2);
+
+        // 拒绝 → 查桥状态：连接数 0 判 Asleep，非 0 判 Missing。
+        let refused = centurion_report(&[0xFF, 0x03, 0x11, 0x05]);
+        let status_zero = centurion_report(&[0x03, 0x01, 0x00, 0x00, 0x00, 0x00]);
+        let status_one = centurion_report(&[0x03, 0x01, 0x00, 0x00, 0x00, 0x01]);
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge.clone()],
+            vec![refused.clone()],
+            vec![status_zero.clone()],
+        ]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Asleep);
+        assert_eq!(io.sent.len(), 3);
+        assert_eq!(
+            &io.sent[2][..6],
+            &[0x50, 0x23, 0x03, 0x00, 0x03, 0x01]
+        );
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge.clone()],
+            vec![refused],
+            vec![status_one.clone()],
+        ]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Missing);
+
+        // ack 后不应答：查桥状态，计数 0 → Asleep，非 0 → Missing。
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge.clone()],
+            vec![ack.clone()],
+            vec![status_zero],
+        ]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Asleep);
+        assert_eq!(io.sent.len(), 3);
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge.clone()],
+            vec![ack],
+            vec![status_one],
+        ]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Missing);
+
+        // 无 ack 静默：不再查桥状态。
+        let mut io = CenturionScript::new(vec![vec![root_bridge.clone()], Vec::new()]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Missing);
+        assert_eq!(io.sent.len(), 2, "未收到 ack 不应再问桥状态");
+
+        // 耳机特性查询返回内层错误 → Missing，不再查桥状态。
+        let error = centurion_report(&[0x03, 0x10, 0x00, 0x05, 0x00, 0xFF, 0x00, 0x01, 0x05]);
+        let mut io = CenturionScript::new(vec![vec![root_bridge.clone()], vec![error]]);
+        assert_eq!(centurion_read(&mut io, true, 1500), CenturionBattery::Missing);
+        assert_eq!(io.sent.len(), 2);
+
+        // 多帧/无关帧/其他 feature 应答应被忽略，直到收到匹配应答。
+        let stray_raw = vec![0x51u8; 64];
+        let stray_feature = centurion_report(&[
+            0x03, 0x10, 0x00, 0x06, 0x00, 0x05, 0x01, 0x50, 0x00, 0x00,
+        ]);
+        let ack = centurion_report(&[0x03, 0x11, 0x00, 0x05]);
+        let feature_answer = centurion_report(&[
+            0x03, 0x10, 0x00, 0x06, 0x00, 0x00, 0x01, 0x04, 0x00, 0x01,
+        ]);
+        let battery_answer = centurion_report(&[
+            0x03, 0x10, 0x00, 0x06, 0x00, 0x04, 0x01, 0x43, 0x43, 0x00,
+        ]);
+        let mut io = CenturionScript::new(vec![
+            vec![root_bridge],
+            vec![stray_raw, stray_feature, ack.clone(), feature_answer],
+            vec![ack, battery_answer],
+        ]);
+        assert_eq!(
+            centurion_read(&mut io, true, 1500),
+            CenturionBattery::Level {
+                level: 67,
+                charging: false
+            }
+        );
+    }
+
+    #[test]
+    fn logitech_centurion_interface_gate_and_bridged_pids() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["logitech-centurion"];
+        assert!(!profile_needs_product_strings(profile));
+        for (pid, interface) in [
+            ("0B18", Some(3u8)),
+            ("0B45", Some(3)),
+            ("0B2E", Some(3)),
+            ("0B35", Some(5)),
+            ("0B18", None),
+            ("0B45", None),
+            ("0B2E", None),
+            ("0B35", None),
+        ] {
+            assert!(
+                profile_interface_ok(
+                    profile,
+                    &virtual_iface_full("046D", pid, 0xFFA0, 0x0001, 64, 64, 0, interface)
+                ),
+                "{pid} iface={interface:?} 应放行"
+            );
+        }
+        for (vid, pid, page, usage, in_len, out_len, interface) in [
+            ("046D", "0B45", 0xFFA0u16, 0x0001u16, 63u16, 64u16, Some(3u8)),
+            ("046D", "0B45", 0xFFA0, 0x0001, 64, 63, Some(3)),
+            ("046D", "0B45", 0xFFA0, 0x0002, 64, 64, Some(3)),
+            ("046D", "0B45", 0xFF00, 0x0001, 64, 64, Some(3)),
+            ("046D", "0B45", 0xFFA0, 0x0001, 64, 64, Some(5)),
+            ("046D", "0B35", 0xFFA0, 0x0001, 64, 64, Some(3)),
+            ("046D", "0B21", 0xFFA0, 0x0001, 64, 64, Some(3)),
+            ("0461", "0B45", 0xFFA0, 0x0001, 64, 64, Some(3)),
+        ] {
+            assert!(
+                !profile_interface_ok(
+                    profile,
+                    &virtual_iface_full(vid, pid, page, usage, in_len, out_len, 0, interface)
+                ),
+                "{vid}:{pid} page={page:#06X} usage={usage:#06X} in={in_len} out={out_len} iface={interface:?} 应拒绝"
+            );
+        }
+        for (pid, bridged) in [
+            ("0B18", true),
+            ("0B45", true),
+            ("0B35", true),
+            (" 0b35 ", true),
+            ("0B2E", false),
+            ("0B21", false),
+            ("", false),
+        ] {
+            assert_eq!(logitech_centurion_is_bridged(pid), bridged, "PID {pid}");
+        }
+    }
+
+    #[test]
+    fn ajazz_ahub_frames_parse_and_gate() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["ajazz-ahub"];
+        assert_eq!(profile.known_ids.len(), 60);
+
+        // 64B 输出报告 0B <cmd>，其余补零。
+        let request = ajazz_ahub_request(0x13);
+        assert_eq!((request.len(), request[0], request[1]), (64, 0x0B, 0x13));
+        assert!(request[2..].iter().all(|&byte| byte == 0));
+        assert_eq!(ajazz_ahub_request(0x14)[1], 0x14);
+
+        // 14 awake / asleep；长度/结果/命令不符拒绝。
+        assert_eq!(
+            parse_ajazz_ahub_awake(&[0x0A, 0x14, 0x03, 0x00, 0x01]),
+            Some(true)
+        );
+        assert_eq!(
+            parse_ajazz_ahub_awake(&[0x0A, 0x14, 0x03, 0x00, 0x00]),
+            Some(false)
+        );
+        for bad in [
+            vec![0x0A, 0x14, 0x03, 0x00],
+            vec![0x0A, 0x14, 0x00, 0x00, 0x01],
+            vec![0x0A, 0x14, 0x03, 0x01, 0x01],
+            vec![0x0B, 0x14, 0x03, 0x00, 0x01],
+            vec![0x0A, 0x13, 0x03, 0x00, 0x01],
+            vec![0x0B, 0x14],
+        ] {
+            assert_eq!(parse_ajazz_ahub_awake(&bad), None, "{bad:02X?}");
+        }
+
+        // 13 应答：BrimDeck #509 实测帧模板。
+        let info = |charging: u8, level: u8, linked: u8| {
+            let mut r = vec![
+                0x0A, 0x13, 0x37, 0x00, 0x00, 0xFE, 0xF6, 0x98, 0xCD, 0xE3, 0x85, 0x2B, 0x01,
+                0x2B, 0x01, 0x02, 0x01, 0x01, 0x48, 0x00, 0x01,
+            ];
+            r[17] = charging;
+            r[18] = level;
+            r[20] = linked;
+            r
+        };
+        assert_eq!(
+            parse_ajazz_ahub_battery(&info(0, 0x48, 1), true),
+            Some(AhubReply::Level {
+                level: 72,
+                charging: false
+            })
+        );
+        assert_eq!(
+            parse_ajazz_ahub_battery(&info(1, 0x60, 1), true),
+            Some(AhubReply::Level {
+                level: 96,
+                charging: true
+            })
+        );
+        assert_eq!(
+            parse_ajazz_ahub_battery(&info(0, 0x48, 0), true),
+            Some(AhubReply::Asleep)
+        );
+        // 线材忽略接收器可及位（[20] 不作为休眠判据）。
+        assert_eq!(
+            parse_ajazz_ahub_battery(&info(1, 0x48, 0), false),
+            Some(AhubReply::Level {
+                level: 72,
+                charging: true
+            })
+        );
+        assert_eq!(parse_ajazz_ahub_battery(&info(0, 0, 1), true), None);
+        assert_eq!(parse_ajazz_ahub_battery(&info(0, 101, 1), true), None);
+        let mut failed_result = info(0, 0x48, 1);
+        failed_result[3] = 0x01;
+        let mut zero_length = info(0, 0x48, 1);
+        zero_length[2] = 0x00;
+        let mut short = info(0, 0x48, 1);
+        short.truncate(20);
+        let mut wrong_command = info(0, 0x48, 1);
+        wrong_command[1] = 0x14;
+        for bad in [
+            vec![0x0B, 0x13],
+            failed_result,
+            zero_length,
+            short,
+            wrong_command,
+            ajazz_ahub_request(0x13).to_vec(),
+            vec![0x0A, 0x13, 0x37, 0x00, 0x00],
+        ] {
+            assert_eq!(parse_ajazz_ahub_battery(&bad, true), None, "{bad:02X?}");
+        }
+
+        // 线材/接收器分组：每组首 PID 为线材（BrimDeck AhubModels）。
+        for cable in ["ED06", "ed01", "EF01", "ED52", "ED17"] {
+            assert!(ajazz_ahub_is_cable(cable), "{cable}");
+        }
+        for receiver in ["ED00", "ED05", "EF02", "ED20"] {
+            assert!(!ajazz_ahub_is_cable(receiver), "{receiver}");
+        }
+
+        // 接口门控：363C、FFA0:0002、in>=21、out>=64。
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("363C", "ED00", 0xFFA0, 0x0002, 21, 64, 0, None)
+        ));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("363C", "FC08", 0xFFA0, 0x0002, 64, 64, 0, None)
+        ));
+        for bad in [
+            virtual_iface_full("363D", "ED00", 0xFFA0, 0x0002, 21, 64, 0, None),
+            virtual_iface_full("363C", "ED00", 0xFFA0, 0x0001, 21, 64, 0, None),
+            virtual_iface_full("363C", "ED00", 0xFF00, 0x0002, 21, 64, 0, None),
+            virtual_iface_full("363C", "ED00", 0xFFA0, 0x0002, 20, 64, 0, None),
+            virtual_iface_full("363C", "ED00", 0xFFA0, 0x0002, 21, 63, 0, None),
+        ] {
+            assert!(!profile_interface_ok(profile, &bad));
+        }
+        // 0xED20 是 K203 键盘，不在 AHUB 集合。
+        assert!(for_ids("363C", "ED20", "", &table).is_none());
+        assert!(profile.known_ids.iter().all(|known| known.pid != "ED20"));
+        assert_eq!(
+            for_ids("363C", "ED00", "", &table).map(|item| item.id.as_str()),
+            Some("ajazz-ahub")
+        );
+        assert!(
+            !table["thunderobot-ml903"]
+                .known_ids
+                .iter()
+                .any(|known| known.vid == "363C" && known.pid == "ED00")
+        );
+    }
+
+    #[test]
+    fn alienware_pro_keyboard_parser_and_gate() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["alienware-pro-wireless"];
+        assert_eq!(profile.label, "外星人 Alienware Pro Wireless 键盘");
+        assert_eq!(profile.vendor, "外星人 Alienware");
+        assert_eq!(profile.known_ids.len(), 1);
+        assert_eq!(profile.known_ids[0].vid, "413C");
+        assert_eq!(profile.known_ids[0].pid, "211D");
+        assert!(
+            profile.notes.contains("来源") && profile.notes.contains("未实机验证")
+        );
+        assert!(!table.contains_key("alienware-aw920h"));
+
+        for (raw, want) in [
+            (vec![0x0E, 0xA1, 37, 0x00], Some((37, false))),
+            (vec![0x0E, 0xA1, 92, 0x04], Some((92, true))),
+            (vec![0x00, 0x0E, 0xA1, 55, 0x04], Some((55, true))),
+            (vec![0x0E, 0xA1, 1, 0x00], Some((1, false))),
+            (vec![0x0E, 0xA1, 100, 0x00], Some((100, false))),
+            (vec![0x0E, 0xA1, 0, 0x00], None),
+            (vec![0x0E, 0xA1, 101, 0x00], None),
+            (vec![0x0E, 0xA2, 37, 0x00], None),
+            (vec![0x0F, 0xA1, 37, 0x00], None),
+            (vec![0x0E, 0xA1, 37], None),
+            (vec![0x00, 0x0E, 0xA1], None),
+            (vec![0x00, 0x0E, 0xA1, 0, 0, 0, 0], None),
+        ] {
+            assert_eq!(parse_alienware_pro(&raw), want, "{raw:02X?}");
+        }
+
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("413C", "211D", 0xFF00, 0x0001, 5, 0, 65, Some(1))
+        ));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_iface_full("413C", "211D", 0xFF00, 0x0001, 64, 64, 65, Some(1))
+        ));
+        for bad in [
+            virtual_iface_full("413C", "211D", 0xFF00, 0x0001, 5, 0, 64, Some(1)),
+            virtual_iface_full("413C", "211D", 0xFF00, 0x0001, 4, 0, 65, Some(1)),
+            virtual_iface_full("413C", "211D", 0xFF00, 0x0001, 5, 0, 65, Some(0)),
+            virtual_iface_full("413C", "211D", 0xFF00, 0x0002, 5, 0, 65, Some(1)),
+            virtual_iface_full("413C", "211D", 0xFF01, 0x0001, 5, 0, 65, Some(1)),
+            virtual_iface_full("413D", "211D", 0xFF00, 0x0001, 5, 0, 65, Some(1)),
+            virtual_iface_full("413C", "211E", 0xFF00, 0x0001, 5, 0, 65, Some(1)),
+        ] {
+            assert!(!profile_interface_ok(profile, &bad));
+        }
+    }
+    #[test]
+    fn nuphy_offsets_prefer_mode_then_func1_and_func0() {
+        assert_eq!(nuphy_offsets(Some(0)), vec![0x20, 0x60]);
+        assert_eq!(nuphy_offsets(Some(1)), vec![0x60, 0x20]);
+        assert_eq!(nuphy_offsets(Some(2)), vec![0xA0, 0x60, 0x20]);
+        assert_eq!(nuphy_offsets(None), vec![0x60, 0x20]);
+    }
+
+    #[test]
+    fn rk_gcome_profile_uses_fixed_offset_20() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["rk-gcome"];
+        assert_eq!(
+            profile.request.payload,
+            vec![0x00, 0x55, 0x05, 0x00, 0x21, 0x01, 0x20, 0x00, 0x00]
+        );
+        assert_eq!(profile.match_rule.usage_page, 0x0001);
+        assert_eq!(profile.match_rule.usage, Some(0x0000));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_interface("19F5", "8F1F", "", 0x0001, 0x0000, 65, 65)
+        ));
+        assert!(!profile_interface_ok(
+            profile,
+            &virtual_interface("19F5", "8F1F", "", 0x0001, 0x0000, 64, 64)
+        ));
+        let mut reply = vec![0u8; 64];
+        reply[..8].copy_from_slice(&[0xAA, 0x05, 0x00, 0x00, 0x01, 0x20, 0x00, 0x00]);
+        reply[8] = 0x80 | 65;
+        reply[3] = reply[4..].iter().fold(0u8, |acc, byte| acc.wrapping_add(*byte));
+        assert_eq!(parse_nuphy_battery(&reply, 0x20), Some((65, true)));
+        assert_eq!(parse_report(profile, &reply, false), (Some(65), true));
+        // 带前导 0 报告 ID 的 65B 缓冲也按 G-COME 解析。
+        let mut prefixed = vec![0x00];
+        prefixed.extend_from_slice(&reply);
+        assert_eq!(parse_nuphy_battery(&prefixed, 0x20), Some((65, true)));
+    }
+
+    #[test]
+    fn dareu_togran_report_zero_and_cable_detection() {
+        assert!(dareu_togran_is_cable("0046"));
+        assert!(dareu_togran_is_cable("1082"));
+        assert!(dareu_togran_is_cable("1129"));
+        assert!(!dareu_togran_is_cable("0042"));
+        assert!(!dareu_togran_is_cable("0112"));
+        assert!(!dareu_togran_is_cable("1131"));
+        assert!(!dareu_togran_is_cable("0078"));
+        let mut reply = dareu_togran_request_with_report(0x00, 0, [0x04, 0x07, 0x80]);
+        reply[1] |= 2;
+        reply[7..10].copy_from_slice(&[1, 82, 100]);
+        assert!(dareu_togran_answered_with_report(
+            &reply,
+            0x00,
+            0x00,
+            [0x04, 0x07, 0x80]
+        ));
+        assert!(!dareu_togran_answered_with_report(
+            &reply,
+            0x00,
+            0x10,
+            [0x04, 0x07, 0x80]
+        ));
+        assert_eq!(dareu_togran_battery(&reply), Some((82, true)));
+        // report 0 的应答不能被 report 0x0A 误认。
+        assert!(!dareu_togran_answered(&reply, [0x04, 0x07, 0x80]));
+    }
+
+    #[test]
+    fn iqunix_itx_pro_parser_and_profile_gate() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["iqunix-itx-pro"];
+        let mut frame = vec![0x55u8, 0x65, 60, 0x03];
+        frame.resize(64, 0);
+        assert_eq!(parse_report(profile, &frame, false), (Some(60), true));
+        assert_eq!(parse_iqunix_itx_pro(&frame), (Some(60), true));
+        frame[3] = 0x04;
+        assert_eq!(parse_report(profile, &frame, false), (Some(60), false));
+        frame[3] = 0x1A;
+        assert_eq!(parse_report(profile, &frame, false).0, None);
+        let mut echo = vec![0x55u8, 0x65, 0x01, 0x00];
+        echo.resize(64, 0);
+        assert_eq!(parse_report(profile, &echo, false).0, None);
+        let mut disconnected = vec![0x55u8, 0x65, 0xFE, 0x00];
+        disconnected.resize(64, 0);
+        assert_eq!(parse_report(profile, &disconnected, false).0, None);
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_interface("3869", "60EA", "", 0xFF90, 0x0001, 8, 64)
+        ));
+        assert!(!profile_interface_ok(
+            profile,
+            &virtual_interface("3869", "60EA", "", 0xFF90, 0x0001, 7, 64)
+        ));
+    }
+
+    #[test]
+    fn gravastar_kc_profile_gate_rejects_standard_collections() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let profile = &table["gravastar-kc"];
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_interface("362D", "FF1C", "", 0xFFC1, 0x0001, 64, 64)
+        ));
+        assert!(profile_interface_ok(
+            profile,
+            &virtual_interface("362D", "FF1C", "", 0xFF00, 0x0001, 21, 21)
+        ));
+        assert!(!profile_interface_ok(
+            profile,
+            &virtual_interface("362D", "FF1C", "", 0x0001, 0x0002, 64, 64)
+        ));
+        assert!(!profile_interface_ok(
+            profile,
+            &virtual_interface("362D", "FF1C", "", 0xFFC1, 0x0001, 20, 64)
+        ));
+    }
+    #[test]
+    fn shinetek_and_gravastar_kc_profiles_parse_frames() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        // Shinetek 鼠标线材：AA 55 CC 33 <cmd> <percent> <link> <charging>，前导 0 报告 ID。
+        let mouse = &table["shinetek-mouse"];
+        let mut frame = vec![0u8; 65];
+        frame[1..5].copy_from_slice(&[0xAA, 0x55, 0xCC, 0x33]);
+        frame[5] = 0xFD;
+        frame[6] = 64;
+        frame[7] = 3;
+        frame[8] = 1;
+        assert_eq!(parse_report(mouse, &frame, false), (Some(64), true));
+        frame[8] = 0;
+        assert_eq!(parse_report(mouse, &frame, false), (Some(64), false));
+        frame[7] = 0;
+        assert_eq!(parse_report(mouse, &frame, false).0, None);
+        frame[7] = 1;
+        frame[6] = 0;
+        assert_eq!(parse_report(mouse, &frame, false).0, None);
+        // Shinetek 键盘（复用 ajazz-ak820-max-plus）：[6] 电量 / [7] 链路 / [8] 充电。
+        let keyboard = &table["ajazz-ak820-max-plus"];
+        let mut kb = vec![0u8; 65];
+        kb[1..6].copy_from_slice(&[0xAA, 0x55, 0xCC, 0x33, 0x0E]);
+        kb[6] = 58;
+        kb[7] = 1;
+        kb[8] = 1;
+        assert_eq!(parse_report(keyboard, &kb, false), (Some(58), true));
+        kb[8] = 0;
+        assert_eq!(parse_report(keyboard, &kb, false), (Some(58), false));
+        // GravaStar KC 鼠：B4 06 … [20] 低 7 位电量、bit7 充电。
+        let kc = &table["gravastar-kc"];
+        let mut kc_frame = vec![0u8; 64];
+        kc_frame[0] = 0xB4;
+        kc_frame[1] = 0x06;
+        kc_frame[20] = 0x80 | 73;
+        assert_eq!(parse_report(kc, &kc_frame, false), (Some(73), true));
+        kc_frame[20] = 73;
+        assert_eq!(parse_report(kc, &kc_frame, false), (Some(73), false));
+    }
+
+    #[test]
+    fn battery_hub_214_protocol_fixes_parse() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        // HyperX Cloud III S：06 回包 [6] 电量、[6..8] 全零为无读数；48 回包 [6] 1 充电。
+        let cloud3s = &table["hyperx-cloud-iii-s-02cc"];
+        let mut c3s = vec![0u8; 52];
+        c3s[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, 0x06]);
+        c3s[6] = 78;
+        assert_eq!(parse_report(cloud3s, &c3s, false), (Some(78), false));
+        let mut zero = c3s.clone();
+        zero[6] = 0;
+        assert_eq!(parse_report(cloud3s, &zero, false).0, None);
+        let mut charge = vec![0u8; 52];
+        charge[..6].copy_from_slice(&[0x0C, 0x02, 0x03, 0x01, 0x00, 0x48]);
+        charge[6] = 1;
+        assert_eq!(parse_frames(cloud3s, &[c3s.clone(), charge.clone()], false), (Some(78), true));
+        charge[6] = 2;
+        assert_eq!(parse_frames(cloud3s, &[c3s, charge], false), (Some(78), false));
+
+        // Cloud III / II Core：66 89 零帧跳过；66 8A 充电。
+        let cloud3 = &table["hyperx-cloud3-wireless"];
+        let mut c3 = vec![0u8; 62];
+        c3[..5].copy_from_slice(&[0x66, 0x89, 0x00, 0x01, 77]);
+        assert_eq!(parse_report(cloud3, &c3, false), (Some(77), false));
+        let mut zero66 = vec![0u8; 62];
+        zero66[..5].copy_from_slice(&[0x66, 0x89, 0, 0, 0]);
+        assert_eq!(parse_report(cloud3, &zero66, false).0, None);
+        let mut charging66 = vec![0u8; 62];
+        charging66[..3].copy_from_slice(&[0x66, 0x8A, 1]);
+        assert_eq!(parse_frames(cloud3, &[c3, charging66], false), (Some(77), true));
+
+        // Cloud II Wireless：[5..7] 全零零帧拒绝。
+        let cloud2 = &table["hyperx-cloud2-wireless"];
+        let mut c2 = vec![0u8; 52];
+        c2[..4].copy_from_slice(&[0x06, 0xFF, 0xBB, 0x02]);
+        c2[5] = 1;
+        c2[6] = 1;
+        c2[7] = 64;
+        assert_eq!(parse_report(cloud2, &c2, false), (Some(64), false));
+        c2[5] = 0;
+        c2[6] = 0;
+        c2[7] = 0;
+        assert_eq!(parse_report(cloud2, &c2, false).0, None);
+
+        // ROG Cetra SpeedNova：左右耳取有效较低值；CC 12 08 [5]&3 充电，0xFF 未知。
+        let cetra = &table["asus-rog-cetra"];
+        let mut ct = vec![0u8; 64];
+        ct[..3].copy_from_slice(&[0xCC, 0x12, 0x07]);
+        ct[6] = 60;
+        ct[7] = 41;
+        assert_eq!(parse_report(cetra, &ct, false), (Some(41), false));
+        ct[6] = 0;
+        ct[7] = 0;
+        assert_eq!(parse_report(cetra, &ct, false).0, None);
+        let mut nak = vec![0u8; 64];
+        nak[..3].copy_from_slice(&[0xCC, 0xFF, 0xAA]);
+        assert_eq!(parse_report(cetra, &nak, false).0, None);
+        let mut ctc = vec![0u8; 64];
+        ctc[..3].copy_from_slice(&[0xCC, 0x12, 0x07]);
+        ctc[6] = 60;
+        ctc[7] = 41;
+        let mut chg = vec![0u8; 64];
+        chg[..3].copy_from_slice(&[0xCC, 0x12, 0x08]);
+        chg[5] = 1;
+        assert_eq!(parse_frames(cetra, &[ctc.clone(), chg.clone()], false), (Some(41), true));
+        chg[5] = 0xFF;
+        assert_eq!(parse_frames(cetra, &[ctc.clone(), chg], false), (Some(41), false));
+        assert!(asus_rog_cetra_charging(&[0xCC, 0x12, 0x08, 0, 0, 0x02]));
+
+        // SteelSeries Rival 3 / 650：离线、越界、1830 充电字节约束。
+        let rival3 = &table["steelseries-rival3-wireless"];
+        assert_eq!(parse_report(rival3, &[25, 0, 1], false), (Some(25), true));
+        assert_eq!(parse_report(rival3, &[25, 0xFF, 1], false).0, None);
+        assert_eq!(parse_report(rival3, &[0x40, 0xFF, 1], false).0, None);
+        assert_eq!(parse_report(rival3, &[0, 0, 0], false).0, None);
+        assert_eq!(rival3_reply(&[25, 0, 1], "1830"), Some((25, true)));
+        assert_eq!(rival3_reply(&[25, 0, 2], "1830"), None);
+        assert_eq!(rival3_reply(&[25, 0, 2], "1872"), Some((25, true)));
+        let rival650 = &table["steelseries-rival650-wireless"];
+        assert_eq!(parse_report(rival650, &[80, 0, 1], false), (Some(80), true));
+        assert_eq!(parse_report(rival650, &[0x40, 0xFF, 1], false).0, None);
+        assert_eq!(parse_report(rival650, &[0, 0, 0], false).0, None);
+        assert_eq!(parse_report(rival650, &[101, 0, 0], false).0, None);
+
+        // Cloud Flight：电压低于 3000mV 视为无活电池。
+        let flight = &table["hyperx-cloud-flight-16c4"];
+        let mut cf = vec![0u8; 20];
+        cf[..3].copy_from_slice(&[0x21, 0xFF, 0x05]);
+        cf[3] = 0x0B;
+        cf[4] = 0xB7; // 2999mV
+        assert_eq!(parse_report(flight, &cf, false).0, None);
+        cf[3] = 0x0F;
+        cf[4] = 0xA0; // 4000mV
+        assert_eq!(parse_report(flight, &cf, false).0, Some(100));
+
+        // MCHOSE 反码：配对 VID/休眠/电量校验，支持 0x12/0x11 与 5253 L7 Ultra+。
+        let mut p = [0u8; 11];
+        p[0] = 0x37;
+        p[1] = 0x38;
+        p[9] = 55;
+        p[10] = 1;
+        let mut raw = [0u8; 65];
+        raw[0] = 0x12;
+        raw[1] = 0xF9;
+        for (index, byte) in p.iter().enumerate() {
+            raw[2 + index] = byte ^ 0xFF;
+        }
+        assert_eq!(
+            parse_mchose_inverted_reply(&raw, 0x12, "3837", "4011"),
+            MchoseInvertedReply::Reading { level: 55, charging: true }
+        );
+        assert_eq!(
+            parse_mchose_inverted_reply(&raw, 0x11, "3837", "4011"),
+            MchoseInvertedReply::Invalid
+        );
+        assert_eq!(
+            parse_mchose_inverted_reply(&raw, 0x12, "5253", "1001"),
+            MchoseInvertedReply::Invalid
+        );
+        let mut l7 = p;
+        l7[2] = 0x16;
+        l7[3] = 0x40; // model 0x4016
+        let mut l7_raw = raw;
+        for (index, byte) in l7.iter().enumerate() {
+            l7_raw[2 + index] = byte ^ 0xFF;
+        }
+        assert_eq!(
+            parse_mchose_inverted_reply(&l7_raw, 0x12, "5253", "1020"),
+            MchoseInvertedReply::Reading { level: 55, charging: true }
+        );
+        let mut sleeping = [0u8; 65];
+        sleeping[0] = 0x12;
+        sleeping[1] = 0xF9;
+        sleeping[2..13].fill(0xFF);
+        assert_eq!(
+            parse_mchose_inverted_reply(&sleeping, 0x12, "3837", "4011"),
+            MchoseInvertedReply::Asleep
+        );
+        let mut decoded = [0u8; 65];
+        decoded[0] = 0xEE;
+        decoded[1] = 0x06;
+        decoded[2..13].copy_from_slice(&p);
+        assert_eq!(parse_mchose_inverted_decoded(&decoded), Ok((55, true)));
+
+        // Delux M800 Pro 帧解析与 NVIDIA SHIELD / Arctis 7 2018 应答解析。
+        let mut delux = [0u8; 33];
+        delux[0] = 0x0C;
+        delux[2] = 0x20;
+        delux[18] = 55;
+        delux[19] = 1;
+        assert_eq!(parse_delux_m800_reply(&delux), Some((55, true)));
+        delux[19] = 0;
+        assert_eq!(parse_delux_m800_reply(&delux), Some((55, false)));
+        delux[18] = 0;
+        assert_eq!(parse_delux_m800_reply(&delux), None);
+
+        let mut shield = [0u8; 64];
+        shield[0] = 0x03;
+        shield[1] = 0x07;
+        shield[5] = 3;
+        assert_eq!(nvidia_shield_level_reply(&shield, "7210"), Some((60, false)));
+        shield[14] = 88;
+        assert_eq!(nvidia_shield_level_reply(&shield, "7214"), Some((88, false)));
+        assert_eq!(nvidia_shield_level_reply(&shield, "7210"), Some((60, false)));
+        let mut shield_chg = [0u8; 64];
+        shield_chg[..2].copy_from_slice(&[0x03, 0x3A]);
+        shield_chg[3] = 1;
+        assert_eq!(nvidia_shield_charging_reply(&shield_chg), Some(true));
+        shield_chg[3] = 0;
+        assert_eq!(nvidia_shield_charging_reply(&shield_chg), Some(false));
+
+        assert_eq!(arctis7_2018_link_reply(&[0x06, 0x14, 0x03]), Some(true));
+        assert_eq!(arctis7_2018_link_reply(&[0x06, 0x14, 0x02]), Some(false));
+        assert_eq!(arctis7_2018_level_reply(&[0x06, 0x18, 0]), Some(None));
+        assert_eq!(arctis7_2018_level_reply(&[0x06, 0x18, 85]), Some(Some(85)));
+        assert_eq!(arctis7_2018_level_reply(&[0x06, 0x18, 0xFF]), Some(Some(100)));
     }
 }
