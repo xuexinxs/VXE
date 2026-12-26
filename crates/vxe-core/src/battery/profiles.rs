@@ -5223,7 +5223,7 @@ const COMMUNITY_JSON: &str = r#"
     "label": "万灵竞记 WLmouse Beast X 鼠标",
     "vendor": "万灵竞记 WLmouse",
     "keywords": "WLmouse Beast X Mini Pro Max 鼠标",
-    "notes": "myfinder：FFFF:0000 Feature 65B，00 00 02 02 00 83；a1 00 02 02 00 83 <charging><level>。",
+    "notes": "myfinder：FFFF:0000 Feature 65B，请求 00 00 00 02 02 00 83（含 report ID 0）；回包 00 A1/A2 00 02 02 00 83 <charging><level>，level[8]、charging[7]。",
     "known_ids": [
       {
         "vid": "36A7",
@@ -5243,16 +5243,16 @@ const COMMUNITY_JSON: &str = r#"
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "00 00 02 02 00 83",
+      "payload_hex": "00 00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 65,
       "in_len": 65,
       "report_id": 0
     },
     "response": {
-      "min_length": 8,
+      "min_length": 9,
       "markers": [
         [
-          2,
+          4,
           2
         ],
         [
@@ -5261,16 +5261,17 @@ const COMMUNITY_JSON: &str = r#"
         ]
       ],
       "status": {
-        "offset": 0,
+        "offset": 1,
         "ok_values": [
-          161
+          161,
+          162
         ]
       },
       "level": {
-        "offset": 7
+        "offset": 8
       },
       "charging": {
-        "offset": 6,
+        "offset": 7,
         "nonzero": true
       }
     }
@@ -6817,7 +6818,7 @@ const COMMUNITY2_JSON: &str = r#"{
     "label": "游狼 G-Wolves 新协议无线鼠标",
     "vendor": "游狼 G-Wolves",
     "keywords": "G-Wolves HTM HSK HTX Fenrir 鼠标 无线鼠标 新协议",
-    "notes": "myfinder：Feature 0/65B，00 00 02 02 00 83；A1/A2 状态，level[8]、charging[7]。按 feature_len 65 选集合。",
+    "notes": "myfinder：Feature 0/65B，请求 00 00 00 02 02 00 83（含 report ID 0）；回包 00 A1/A2 00 02 02 00 83 <charging><level>，状态在 [1]、level[8]、charging[7]。按 feature_len 65 选集合。",
     "known_ids": [
       {
         "vid": "33E4",
@@ -6859,15 +6860,15 @@ const COMMUNITY2_JSON: &str = r#"{
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "payload_hex": "00 00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 65,
       "in_len": 65,
       "report_id": 0
     },
     "response": {
-      "min_length": 8,
+      "min_length": 9,
       "status": {
-        "offset": 0,
+        "offset": 1,
         "ok_values": [
           161,
           162
@@ -6894,7 +6895,7 @@ const COMMUNITY2_JSON: &str = r#"{
     "label": "游狼 G-Wolves 旧协议无线鼠标",
     "vendor": "游狼 G-Wolves",
     "keywords": "G-Wolves HTS HTR HSK 鼠标 无线鼠标 旧协议",
-    "notes": "myfinder：Feature 0/65B，00 00 02 8F 01；A1 状态，level[6]、charging[5]。",
+    "notes": "myfinder：Feature 0/65B，请求 00 00 02 8F 01；回包含 report ID 0：00 A1 02 8F ..，状态 [1]=A1、level[6]、charging[5]。",
     "known_ids": [
       {
         "vid": "33E4",
@@ -7015,15 +7016,15 @@ const COMMUNITY2_JSON: &str = r#"{
       "min_length": 7,
       "markers": [
         [
-          0,
+          1,
           161
         ],
         [
-          1,
+          2,
           2
         ],
         [
-          2,
+          3,
           143
         ]
       ],
@@ -11632,7 +11633,7 @@ const COMMUNITY5_JSON: &str = r#"{
     "label": "雷蛇 Razer 无线鼠标 / 键盘（90 字节 Feature）",
     "vendor": "雷蛇 Razer",
     "keywords": "Razer 雷蛇 Viper DeathAdder Basilisk BlackWidow 鼠标 键盘",
-    "notes": "来源 quiet-battery（PolyForm，仅取协议事实）、OpenRazer、Vigil-watt、myfinder、LargeAkon、Voltide、artnway（GPL-3.0，仅取协议事实）、HaloBattery（MIT）：1532 约 90 个 PID，只开 MI00 + Feature 长度 91、零权限句柄；class 0x07、id 0x80 电量 / 0x84 充电，data-size 02，transaction id 0x1F，CRC = XOR(bytes[2..87])；args[1] 0..255。无线需 340ms settle。按 Feature 长度 91 匹配（不限定 usage page，ignore_usage_page=true）：真机 Viper V3 Pro SE 00DE/00DF 在 MI_00 0001:0002 91B，Viper V4 Pro 00E5/00E6 在 MI_03 000C:0001 91B（同设备 MI_04 FF13:0001 61B 是干扰通道不使用）；按 VID 通配收录，2026-12 补齐 10 个明确 PID（Viper V2/V3 Pro、DA V3 Pro、Basilisk V3 Pro），2026-12-23 补 Basilisk V3 Pro 35K 00CC/00CD/00D6；充电命令 0x84 尚未接入。2026-12-23 补 00E6（Viper V4 Pro）；2026-12-25 补 Viper V3 Pro SE 00DE/00DF 与 Viper V4 Pro 有线 00E5。VXE 侧未实机验证。",
+    "notes": "来源 quiet-battery（PolyForm，仅取协议事实）、OpenRazer、Vigil-watt、myfinder、LargeAkon、Voltide、artnway（GPL-3.0，仅取协议事实）、HaloBattery（MIT）：1532 约 90 个 PID，只开 MI00 + Feature 长度 91、零权限句柄；class 0x07、id 0x80 电量 / 0x84 充电，data-size 02，transaction id 0x1F，CRC = XOR(bytes[2..87])；args[1] 0..255。无线需 340ms settle。按 Feature 长度 91 匹配（不限定 usage page，ignore_usage_page=true）：真机 Viper V3 Pro SE 00DE/00DF 在 MI_00 0001:0002 91B，Viper V4 Pro 00E5/00E6 在 MI_03 000C:0001 91B（同设备 MI_04 FF13:0001 61B 是干扰通道不使用）；按 VID 通配收录，2026-12 补齐 10 个明确 PID（Viper V2/V3 Pro、DA V3 Pro、Basilisk V3 Pro），2026-12-23 补 Basilisk V3 Pro 35K 00CC/00CD/00D6；充电命令 0x84 已接入；2026-12-26 修正 91B 请求帧缺少前导 0x00（原帧整体左移 1 字节，真机回 status=0x05 NOT_SUPPORTED）：[0]=report ID 00、[1]=status 00、[2]=txid、[5]=protocol 00、[6]=data-size 02、[7]=class 07、[8]=80/84、[89]=CRC（XOR [3..89]）、[90]=reserved。2026-12-23 补 00E6（Viper V4 Pro）；2026-12-25 补 Viper V3 Pro SE 00DE/00DF 与 Viper V4 Pro 有线 00E5。VXE 侧未实机验证。",
     "known_ids": [
       {
         "vid": "1532",
@@ -11883,7 +11884,7 @@ const COMMUNITY5_JSON: &str = r#"{
       "steps": [
         {
           "action": "set_feature",
-          "payload_hex": "00 1F 00 00 00 02 07 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 85 00 00",
+          "payload_hex": "00 00 1F 00 00 00 02 07 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 85 00",
           "wait_ms": 60
         },
         {
@@ -11907,7 +11908,7 @@ const COMMUNITY5_JSON: &str = r#"{
         },
         {
           "action": "set_feature",
-          "payload_hex": "00 1F 00 00 00 02 07 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 81 00 00",
+          "payload_hex": "00 00 1F 00 00 00 02 07 84 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 81 00",
           "wait_ms": 60
         },
         {
@@ -12051,7 +12052,7 @@ const COMMUNITY5_JSON: &str = r#"{
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "payload_hex": "00 00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 65,
       "in_len": 65
     },
@@ -12076,7 +12077,7 @@ const COMMUNITY5_JSON: &str = r#"{
     "label": "迈从 MCHOSE 旧 A7 鼠标",
     "vendor": "迈从 MCHOSE",
     "keywords": "MCHOSE 迈从 A7 旧版 鼠标",
-    "notes": "来源 aliezzzz/mchose-battery（MIT）与 offline-mchose（GPL-3.0，仅取协议事实）：5253:1021，Feature 0x11 21B，载荷 [0x06, 0×19] 全部 ^0xFF → 等 200ms → GetFeature；整帧 ^0xFF 后 payload[9] 电量、[10] 充电；新固件直报 0–100；旧固件原始值 1–10 需 ×10，解析层对 ≤10 的原始字节兼容乘 10。VXE 侧未实机验证。",
+    "notes": "来源 aliezzzz/mchose-battery（MIT）与 offline-mchose（GPL-3.0，仅取协议事实）：5253:1021，Feature 0x11 21B，请求帧 21B 11 F9 FF×19（report ID 0x11 不取反，载荷 [0x06, 0×19] 全部 ^0xFF）→ 等 200ms → GetFeature；回包整帧 ^0xFF 后 [1]=06 命令回显、payload[9] 电量（整包下标 11）、payload[10] 充电（下标 12）；新固件直报 0–100；旧固件原始值 1–10 需 ×10，解析层对 ≤10 的原始字节兼容乘 10。VXE 侧未实机验证。",
     "known_ids": [
       {
         "vid": "5253",
@@ -12091,16 +12092,15 @@ const COMMUNITY5_JSON: &str = r#"{
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "11 F9 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF",
+      "payload_hex": "11 F9 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF",
       "out_len": 21,
-      "in_len": 21,
-      "transform": "invert"
+      "in_len": 21
     },
     "response": {
-      "min_length": 11,
+      "min_length": 13,
       "transform": "invert",
       "level": {
-        "offset": 9,
+        "offset": 11,
         "encoding": "u8",
         "min": 0,
         "max": 100,
@@ -12108,7 +12108,7 @@ const COMMUNITY5_JSON: &str = r#"{
         "add": 0
       },
       "charging": {
-        "offset": 10,
+        "offset": 12,
         "nonzero": true
       }
     }
@@ -12118,7 +12118,7 @@ const COMMUNITY5_JSON: &str = r#"{
     "label": "迈从 MCHOSE A7 V2 Ultra / Pro / AX5 / L7 / M7 鼠标（Feature 0x11）",
     "vendor": "迈从 MCHOSE",
     "keywords": "MCHOSE 迈从 A7 V2 Ultra Pro AX5 L7 M7 鼠标",
-    "notes": "来源 Tensyd/mchose-battery（无 LICENSE，仅取协议事实）与 offline-mchose（GPL-3.0，仅取协议事实）：3837:100B，Feature 0x11，命令 06 反码 0xF9；应答整包按位取反后 [1]=0x06 命令回显、payload[9]（整包下标 11）电量、payload[10]（下标 12）充电。休眠时短 21B 请求会被忽略，必须发满 81B 才唤醒——本条按 81B 发。与 mchose-a7v2-input-passive、mchose-v2-protocol 共用 3837:100B，靠添加页的型号选择分流。VXE 侧未实机验证。",
+    "notes": "来源 Tensyd/mchose-battery（无 LICENSE，仅取协议事实）与 offline-mchose（GPL-3.0，仅取协议事实）：3837:100B，Feature 0x11，命令 06 反码 0xF9；应答整包按位取反后 [1]=0x06 命令回显、payload[9]（整包下标 11）电量、payload[10]（下标 12）充电。休眠时短 21B 请求会被忽略，必须发满 81B 才唤醒——本条按 81B 发（请求帧 11 F9 FF×79：report ID 0x11 不取反，其余 79 字节全反码；2026-12-26 修正尾字节由 00 改为 FF）。与 mchose-a7v2-input-passive、mchose-v2-protocol 共用 3837:100B，靠添加页的型号选择分流。VXE 侧未实机验证。",
     "known_ids": [
       {
         "vid": "3837",
@@ -12133,7 +12133,7 @@ const COMMUNITY5_JSON: &str = r#"{
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "11 F9 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF",
+      "payload_hex": "11 F9 FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF FF",
       "out_len": 81,
       "in_len": 81
     },
@@ -13594,7 +13594,7 @@ const COMMUNITY6_JSON: &str = r#"
     "label": "0x83 特征报告通用帧（中颖 / 万灵 / 兰族 / 游狼 / 迈从贴牌）",
     "vendor": "0x83 通用",
     "keywords": "0x83 通用 中颖 万灵 兰族 游狼 迈从 贴牌 鼠标",
-    "notes": "来源 LargeAkon：一次覆盖 258A 中颖 / 36A7 万灵 / 373E·37B0 兰族 / 33E4 游狼 / 2023·3837·5253 迈从，Feature 65B 00 00 02 02 00 83；0x83 在 [6]（或 [5]，report id 被剥时）→ 电量 = mark+2、充电 = mark+1。用 anchor 定位 0x83 再取其后两字节。VXE 侧未实机验证。",
+    "notes": "来源 LargeAkon：一次覆盖 258A 中颖 / 36A7 万灵 / 373E·37B0 兰族 / 33E4 游狼 / 2023·3837·5253 迈从，Feature 65B（含 report ID 0）00 00 00 02 02 00 83；0x83 在 [6]（或 [5]，report id 被剥时）→ 电量 = mark+2、充电 = mark+1。用 anchor 定位 0x83 再取其后两字节。VXE 侧未实机验证。",
     "known_ids": [
       {
         "vid": "36A7",
@@ -13774,7 +13774,7 @@ const COMMUNITY6_JSON: &str = r#"
     },
     "request": {
       "transport": "feature_write_read",
-      "payload_hex": "00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "payload_hex": "00 00 00 02 02 00 83 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
       "out_len": 65,
       "in_len": 65
     },

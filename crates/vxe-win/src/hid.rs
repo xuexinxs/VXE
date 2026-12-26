@@ -4248,11 +4248,11 @@ fn razer_txid_variant(profile: &Profile, txid: u8) -> Option<Profile> {
     let mut variant = profile.clone();
     for step in variant.request.steps.as_mut()? {
         if matches!(step.action, StepAction::SetFeature)
-            && step.payload.len() >= 89
-            && step.payload[1] == 0x1F
+            && step.payload.len() >= 90
+            && step.payload[2] == 0x1F
         {
-            step.payload[1] = txid;
-            step.payload[88] = step.payload[2..88]
+            step.payload[2] = txid;
+            step.payload[89] = step.payload[3..89]
                 .iter()
                 .fold(0u8, |acc, byte| acc ^ byte);
         }
@@ -13983,16 +13983,139 @@ mod tests {
         let (table, errors) = profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
         let profile = &table["mchose-a7-compatible"];
+        // 完整 21B 请求帧：report ID 0x11 不取反，后 20 字节 [0x06, 0x00×19] 取反为
+        // [0xF9, 0xFF×19]。
+        let request = prepare_request_frame(profile, &profile.request.payload, 21).expect("frame");
+        assert_eq!(request.len(), 21);
+        assert_eq!(&request[..2], &[0x11, 0xF9]);
+        assert!(request[2..].iter().all(|byte| *byte == 0xFF));
+
+        // 回包含 report ID 0x11；整帧 ^0xFF 后 [11]=电量、[12]=充电。
         let mut report = [0xFFu8; 21]; // response transform=invert
-        report[9] = !85u8;
+        report[0] = 0x11;
+        report[1] = 0xF9;
+        report[11] = !85u8;
         assert_eq!(parse_report(profile, &report, false), (Some(85), false));
-        report[9] = !8u8;
+        report[12] = !1u8;
+        assert_eq!(parse_report(profile, &report, false), (Some(85), true));
+        report[12] = 0xFF;
+        report[11] = !8u8;
         assert_eq!(parse_report(profile, &report, false), (Some(80), false));
-        report[9] = !0u8;
+        report[11] = !0u8;
         assert_eq!(parse_report(profile, &report, false), (Some(0), false));
         // 超过 100 的原始值仍应拒绝。
-        report[9] = !120u8;
+        report[11] = !120u8;
         assert_eq!(parse_report(profile, &report, false), (None, false));
+    }
+
+    #[test]
+    fn virtual_0x83_family_and_mchose_feature_frames_match_standard_layouts() {
+        let (table, errors) = profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut standard_83 = vec![0u8, 0x00, 0x00, 0x02, 0x02, 0x00, 0x83];
+        standard_83.resize(65, 0);
+        for id in [
+            "feature-0x83-generic",
+            "wlmouse-beast",
+            "g-wolves-new",
+            "mchose-a5-ax5-legacy",
+        ] {
+            let profile = &table[id];
+            let request = prepare_request_frame(profile, &profile.request.payload, 65)
+                .unwrap_or_else(|_| panic!("{id} 请求帧构造失败"));
+            assert_eq!(request, standard_83, "{id} 请求帧布局不符");
+        }
+        let reply_83 = |status: u8, charging: u8, level: u8| -> Vec<u8> {
+            let mut frame = vec![0u8; 65];
+            frame[1] = status;
+            frame[3] = 0x02;
+            frame[4] = 0x02;
+            frame[6] = 0x83;
+            frame[7] = charging;
+            frame[8] = level;
+            frame
+        };
+        assert_eq!(
+            parse_report(
+                &table["feature-0x83-generic"],
+                &reply_83(0xA1, 0, 57),
+                false
+            ),
+            (Some(57), false)
+        );
+        assert_eq!(
+            parse_report(
+                &table["feature-0x83-generic"],
+                &reply_83(0xA2, 1, 66),
+                false
+            ),
+            (Some(66), true)
+        );
+        for id in ["wlmouse-beast", "g-wolves-new"] {
+            let profile = &table[id];
+            assert_eq!(
+                parse_report(profile, &reply_83(0xA1, 0, 57), false),
+                (Some(57), false),
+                "{id}"
+            );
+            assert_eq!(
+                parse_report(profile, &reply_83(0xA2, 1, 66), false),
+                (Some(66), true),
+                "{id}"
+            );
+            assert_eq!(
+                parse_report(profile, &reply_83(0xA4, 0, 57), false),
+                (None, false),
+                "{id} 状态非 A1/A2 应拒绝"
+            );
+        }
+        let a5 = &table["mchose-a5-ax5-legacy"];
+        let mut reply = vec![0u8; 65];
+        reply[1] = 0xA1;
+        reply[3] = 0x02;
+        reply[4] = 0x02;
+        reply[6] = 0x83;
+        reply[8] = 66;
+        assert_eq!(parse_report(a5, &reply, false), (Some(66), false));
+        reply[7] = 1;
+        assert_eq!(parse_report(a5, &reply, false), (Some(66), true));
+
+        // g-wolves-old 请求不变，回包按含 report ID 布局（[1]=A1 [2]=02 [3]=8F）。
+        let old = &table["g-wolves-old"];
+        let old_request = prepare_request_frame(old, &old.request.payload, 65).expect("frame");
+        assert_eq!(old_request.len(), 65);
+        assert_eq!(&old_request[..5], &[0x00, 0x00, 0x02, 0x8F, 0x01]);
+        assert!(old_request[5..].iter().all(|byte| *byte == 0));
+        let mut reply = vec![0u8; 65];
+        reply[1] = 0xA1;
+        reply[2] = 0x02;
+        reply[3] = 0x8F;
+        reply[5] = 1;
+        reply[6] = 61;
+        assert_eq!(parse_report(old, &reply, false), (Some(61), true));
+        reply[5] = 0;
+        assert_eq!(parse_report(old, &reply, false), (Some(61), false));
+        // 旧的无 report ID 布局（A1 在 [0]）标记不符，应拒绝。
+        let mut shifted = vec![0u8; 65];
+        shifted[0] = 0xA1;
+        shifted[1] = 0x02;
+        shifted[2] = 0x8F;
+        shifted[6] = 61;
+        assert_eq!(parse_report(old, &shifted, false), (None, false));
+
+        // mchose-a7-v2-feature：81B 全反码请求 11 F9 FF×79；应答整包取反后 [11]/[12]。
+        let a7v2 = &table["mchose-a7-v2-feature"];
+        let request = prepare_request_frame(a7v2, &a7v2.request.payload, 81).expect("frame");
+        assert_eq!(request.len(), 81);
+        assert_eq!(&request[..2], &[0x11, 0xF9]);
+        assert!(request[2..].iter().all(|byte| *byte == 0xFF));
+        let mut report = vec![0xFFu8; 81];
+        report[0] = 0x11;
+        report[1] = 0xF9;
+        report[11] = !75u8;
+        assert_eq!(parse_report(a7v2, &report, false), (Some(75), false));
+        report[12] = !1u8;
+        assert_eq!(parse_report(a7v2, &report, false), (Some(75), true));
     }
 
     #[test]
@@ -14341,11 +14464,21 @@ mod tests {
         let profile = &table["razer-90b-feature"];
         let variant = super::razer_txid_variant(profile, 0x3F).expect("steps present");
         let steps = variant.request.steps.as_ref().unwrap();
-        for step in steps.iter().filter(|step| matches!(step.action, profiles::StepAction::SetFeature)) {
+        for step in steps
+            .iter()
+            .filter(|step| matches!(step.action, profiles::StepAction::SetFeature))
+        {
             assert_eq!(step.payload.len(), 91);
-            assert_eq!(step.payload[1], 0x3F);
-            let xor = step.payload[2..88].iter().fold(0u8, |a, b| a ^ b);
-            assert_eq!(step.payload[88], xor);
+            // 91B 标准布局：[0]=report ID 0、[1]=status 0、[2]=txid、[6]=data-size 2、
+            // [7]=class 7、[8]=0x80/0x84、[89]=CRC=XOR([3..89])。
+            assert_eq!(step.payload[0], 0x00);
+            assert_eq!(step.payload[1], 0x00);
+            assert_eq!(step.payload[2], 0x3F);
+            assert_eq!(step.payload[6], 0x02);
+            assert_eq!(step.payload[7], 0x07);
+            assert!(matches!(step.payload[8], 0x80 | 0x84));
+            let xor = step.payload[3..89].iter().fold(0u8, |a, b| a ^ b);
+            assert_eq!(step.payload[89], xor);
         }
     }
 
@@ -14659,7 +14792,27 @@ mod tests {
         let (table, errors) = profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
         let profile = &table["razer-90b-feature"];
-        // 重试序列 1F→3F→9F→FF：每个变体重算 XOR，原 profile 不被改动。
+        // 请求帧完整布局：91B 含 report ID 0x00，[2]=txid、[6]=02、[7]=07、[8]=80/84、
+        // [89]=CRC=XOR([3..89])、[90]=reserved，其余全 0。
+        let steps = profile.request.steps.as_ref().unwrap();
+        let set_steps: Vec<_> = steps
+            .iter()
+            .filter(|step| matches!(step.action, profiles::StepAction::SetFeature))
+            .collect();
+        assert_eq!(set_steps.len(), 2);
+        for (step, (command, crc)) in set_steps
+            .iter()
+            .zip([(0x80u8, 0x85u8), (0x84, 0x81)])
+        {
+            let mut expected = vec![0u8; 91];
+            expected[2] = 0x1F;
+            expected[6] = 0x02;
+            expected[7] = 0x07;
+            expected[8] = command;
+            expected[89] = crc;
+            assert_eq!(step.payload, expected, "命令 0x{command:02X} 请求帧布局不符");
+        }
+        // 重试序列 1F→3F→9F→FF：每个变体只改 [2] 并重算 [89]=XOR([3..89])，原 profile 不被改动。
         for txid in [0x3Fu8, 0x9F, 0xFF] {
             let variant = super::razer_txid_variant(profile, txid).expect("steps present");
             for step in variant
@@ -14670,14 +14823,19 @@ mod tests {
                 .iter()
                 .filter(|step| matches!(step.action, profiles::StepAction::SetFeature))
             {
-                assert_eq!(step.payload[1], txid);
+                assert_eq!(step.payload[0], 0x00);
+                assert_eq!(step.payload[1], 0x00);
+                assert_eq!(step.payload[2], txid);
+                assert_eq!(step.payload[6], 0x02);
+                assert_eq!(step.payload[7], 0x07);
+                assert!(matches!(step.payload[8], 0x80 | 0x84));
                 assert_eq!(
-                    step.payload[88],
-                    step.payload[2..88].iter().fold(0u8, |a, b| a ^ b)
+                    step.payload[89],
+                    step.payload[3..89].iter().fold(0u8, |a, b| a ^ b)
                 );
             }
         }
-        assert_eq!(profile.request.steps.as_ref().unwrap()[0].payload[1], 0x1F);
+        assert_eq!(profile.request.steps.as_ref().unwrap()[0].payload[2], 0x1F);
 
         // 虚拟鼠标：两帧 91B get_feature 应答，帧0 电量 204/255≈80%，帧1 充电位=1。
         let mut level_frame = vec![0u8; 91];
@@ -14709,6 +14867,17 @@ mod tests {
         assert_eq!(
             parse_frames(profile, &[level_frame, charge_frame], false).0,
             None
+        );
+        // 真机日志里的拒绝回包（status=0x05 NOT_SUPPORTED，其余保留旧偏移字节）不能出电量。
+        let mut rejected = vec![0u8; 91];
+        rejected[1] = 0x05;
+        rejected[5] = 0x02;
+        rejected[6] = 0x07;
+        rejected[7] = 0x80;
+        rejected[88] = 0x85;
+        assert_eq!(
+            parse_frames(profile, &[rejected.clone(), rejected], false),
+            (None, false)
         );
     }
 
