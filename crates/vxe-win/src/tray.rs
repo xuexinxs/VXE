@@ -20,6 +20,7 @@
 //! Events flow the other way through the [`TrayEvent`] receiver.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -34,9 +35,10 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, HGDIOBJ,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_POPUPCLOSE, NIN_POPUPOPEN, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS, NOTIFYICON_VERSION_4,
-    NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_STATE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIM_SETVERSION, NIN_POPUPCLOSE, NIN_POPUPOPEN, NIN_SELECT, NOTIFY_ICON_DATA_FLAGS,
+    NOTIFY_ICON_STATE, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateIconIndirect, DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE,
@@ -71,6 +73,16 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// it as `NIN_SELECT + 1`.
 const NIN_KEYSELECT: u32 = 1025;
 
+/// `NIS_HIDDEN` (shellapi.h) used in `NOTIFYICONDATAW::dwState`: keeps a shell
+/// tray slot registered while hiding its icon. Clearing the state later
+/// restores the same slot/uID without creating a new icon that the shell would
+/// collapse into the overflow panel.
+const NIS_HIDDEN: NOTIFY_ICON_STATE = NOTIFY_ICON_STATE(0x0000_0001);
+const NIS_VISIBLE: NOTIFY_ICON_STATE = NOTIFY_ICON_STATE(0);
+
+/// First uID assigned to per-device tray slots (uID 1 stays the classic icon).
+const DEVICE_UID_BASE: u32 = 100;
+
 /// User-visible tray interactions. The raw icon rect is queried on demand via
 /// [`TrayHandle::icon_rect`] instead of being pushed with every event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +95,17 @@ pub enum TrayEvent {
     HoverLeave,
     /// USB / HID 设备插拔（`WM_DEVICECHANGE`）：请求应用刷新一次设备状态。
     DeviceChanged,
+}
+
+/// One per-device tray icon payload (64×64 straight-alpha RGBA).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayIconPayload {
+    pub key: String,
+    pub rgba: Vec<u8>,
+    pub tooltip: String,
+    pub visible: bool,
+    /// Low-battery slot: blinks red when the tray blink command fires.
+    pub alert: bool,
 }
 
 /// Startup options. `icon_rgba` must be exactly 64×64 straight-alpha RGBA
@@ -242,6 +265,23 @@ impl TrayHandle {
         self.exec_bool(TrayCommand::SetVisible { visible, reply }, reply_rx)
     }
 
+    /// Synchronizes the per-device tray slots. Each key owns a stable uID for
+    /// the lifetime of the tray thread; `visible: false` hides the slot via
+    /// `NIS_HIDDEN` instead of deleting it so reconnecting reuses its slot.
+    pub fn set_icons(&self, payloads: &[TrayIconPayload]) -> bool {
+        if payloads.iter().any(|payload| !icon_len_ok(payload.rgba.len())) {
+            return false;
+        }
+        let (reply, reply_rx) = mpsc::channel();
+        self.exec_bool(
+            TrayCommand::SetIcons {
+                payloads: payloads.to_vec(),
+                reply,
+            },
+            reply_rx,
+        )
+    }
+
     /// Starts (or restarts) a blink with explicit alert frames.
     pub fn blink_with_style(&self, seconds: u32, style: IconStyle) -> bool {
         if seconds == 0 {
@@ -347,6 +387,10 @@ enum TrayCommand {
         rgba: Vec<u8>,
         reply: Sender<bool>,
     },
+    SetIcons {
+        payloads: Vec<TrayIconPayload>,
+        reply: Sender<bool>,
+    },
     SetTooltip {
         text: String,
         reply: Sender<bool>,
@@ -389,6 +433,9 @@ impl TrayState {
                 TrayCommand::SetIcon { rgba, reply } => {
                     let _ = reply.send(self.tray.set_icon(&rgba));
                 }
+                TrayCommand::SetIcons { payloads, reply } => {
+                    let _ = reply.send(self.tray.set_icons(&payloads));
+                }
                 TrayCommand::SetTooltip { text, reply } => {
                     let _ = reply.send(self.tray.set_tooltip(&text));
                 }
@@ -411,6 +458,21 @@ impl TrayState {
     }
 }
 
+/// One per-device tray slot. The uID is assigned once per key and kept across
+/// hide/show transitions so Windows preserves the slot's promoted placement.
+struct DeviceSlot {
+    key: String,
+    uid: u32,
+    icon: HICON,
+    rgba: Vec<u8>,
+    tooltip: String,
+    visible: bool,
+    added: bool,
+    alert: bool,
+    blink_on: Option<HICON>,
+    blink_off: Option<HICON>,
+}
+
 struct Tray {
     window: HiddenWindow,
     device_notify: Vec<HDEVNOTIFY>,
@@ -424,16 +486,105 @@ struct Tray {
     blink_on: Option<HICON>,
     blink_off: Option<HICON>,
     blink_timer: bool,
+    device_mode: bool,
+    device_slots: Vec<DeviceSlot>,
+    device_uids: HashMap<String, u32>,
+    next_device_uid: u32,
+    hovered_uid: Option<u32>,
 }
 
 impl Tray {
-    fn base_nid(&self) -> NOTIFYICONDATAW {
+    fn nid(&self, uid: u32) -> NOTIFYICONDATAW {
         NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.window.hwnd,
-            uID: ICON_ID,
+            uID: uid,
             ..Default::default()
         }
+    }
+
+    fn base_nid(&self) -> NOTIFYICONDATAW {
+        self.nid(ICON_ID)
+    }
+
+    fn shell_add(
+        &self,
+        uid: u32,
+        icon: HICON,
+        tooltip: &str,
+        hidden: bool,
+    ) -> bool {
+        let mut nid = self.nid(uid);
+        nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+        if hidden {
+            nid.uFlags |= NIF_STATE;
+            nid.dwState = NIS_HIDDEN;
+            nid.dwStateMask = NIS_HIDDEN;
+        }
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = icon;
+        nid.szTip = tip_units(tooltip);
+        // SAFETY: `nid` is fully initialized and only read by the shell.
+        unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool()
+    }
+
+    fn shell_modify(
+        &self,
+        uid: u32,
+        flags: NOTIFY_ICON_DATA_FLAGS,
+        icon: HICON,
+        tooltip: &str,
+    ) -> bool {
+        self.shell_modify_state(uid, flags, icon, tooltip, None)
+    }
+
+    /// `hidden: Some(true)` sets `NIS_HIDDEN`, `Some(false)` clears it while
+    /// keeping the same shell slot/uID.
+    fn shell_modify_state(
+        &self,
+        uid: u32,
+        flags: NOTIFY_ICON_DATA_FLAGS,
+        icon: HICON,
+        tooltip: &str,
+        hidden: Option<bool>,
+    ) -> bool {
+        let mut nid = self.nid(uid);
+        nid.uFlags = flags;
+        if let Some(hidden) = hidden {
+            nid.uFlags |= NIF_STATE;
+            nid.dwState = if hidden { NIS_HIDDEN } else { NIS_VISIBLE };
+            nid.dwStateMask = NIS_HIDDEN;
+        }
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = icon;
+        nid.szTip = tip_units(tooltip);
+        // SAFETY: `nid` is fully initialized and only read by the shell.
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid) }.as_bool()
+    }
+
+    fn shell_set_version(&self, uid: u32) -> bool {
+        let mut nid = self.nid(uid);
+        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        // SAFETY: `nid` is fully initialized; NIM_SETVERSION only reads it.
+        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) }.as_bool()
+    }
+
+    fn shell_delete(&self, uid: u32) -> bool {
+        let nid = self.nid(uid);
+        // SAFETY: `nid` is fully initialized and only read by the shell.
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) }.as_bool()
+    }
+
+    fn shell_rect(&self, uid: u32) -> Option<(i32, i32, i32, i32)> {
+        let identifier = NOTIFYICONIDENTIFIER {
+            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: self.window.hwnd,
+            uID: uid,
+            guidItem: GUID::default(),
+        };
+        // SAFETY: `identifier` is fully initialized; the API writes one RECT.
+        let rect = unsafe { Shell_NotifyIconGetRect(&identifier) }.ok()?;
+        Some((rect.left, rect.top, rect.right, rect.bottom))
     }
 
     /// `NIM_ADD` + v4 version + standard tooltip. Safe to call again after
@@ -441,7 +592,35 @@ impl Tray {
     fn readd(&mut self) -> bool {
         if !self.visible {
             self.added = false;
+            for slot in &mut self.device_slots {
+                slot.added = false;
+            }
             return false;
+        }
+        if self.device_mode {
+            let mut ok = true;
+            for index in 0..self.device_slots.len() {
+                let uid = self.device_slots[index].uid;
+                let icon = self.device_slots[index].icon;
+                let tooltip = self.device_slots[index].tooltip.clone();
+                let visible = self.device_slots[index].visible;
+                let added = self.shell_add(uid, icon, &tooltip, !visible);
+                self.device_slots[index].added = added;
+                if added {
+                    let _ = self.shell_set_version(uid);
+                    if visible {
+                        let _ = self.shell_modify(
+                            uid,
+                            NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+                            icon,
+                            &tooltip,
+                        );
+                    }
+                } else {
+                    ok = false;
+                }
+            }
+            return ok;
         }
         let added = self.add_icon();
         self.added = added;
@@ -454,18 +633,32 @@ impl Tray {
 
     fn set_visible(&mut self, visible: bool) -> bool {
         if self.visible == visible {
-            return if visible && !self.added {
-                self.readd()
-            } else {
-                true
-            };
+            if !visible {
+                return true;
+            }
+            if self.device_mode {
+                return if self.device_slots.iter().any(|slot| !slot.added) {
+                    self.readd()
+                } else {
+                    true
+                };
+            }
+            return if !self.added { self.readd() } else { true };
         }
         self.visible = visible;
         if visible {
             self.readd()
         } else {
             self.clear_blink();
-            if self.added {
+            if self.device_mode {
+                for index in 0..self.device_slots.len() {
+                    if self.device_slots[index].added {
+                        let uid = self.device_slots[index].uid;
+                        let _ = self.shell_delete(uid);
+                        self.device_slots[index].added = false;
+                    }
+                }
+            } else if self.added {
                 let _ = self.delete_icon();
                 self.added = false;
             }
@@ -484,10 +677,7 @@ impl Tray {
     }
 
     fn set_version(&self) -> bool {
-        let mut nid = self.base_nid();
-        nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        // SAFETY: `nid` is fully initialized; NIM_SETVERSION only reads it.
-        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &nid) }.as_bool()
+        self.shell_set_version(ICON_ID)
     }
 
     fn show_standard_tooltip(&self) -> bool {
@@ -505,6 +695,7 @@ impl Tray {
     fn modify_with_icon(&self, flags: NOTIFY_ICON_DATA_FLAGS, hicon: HICON) -> bool {
         let mut nid = self.base_nid();
         nid.uFlags = flags;
+        nid.uCallbackMessage = WM_APP_TRAY;
         nid.hIcon = hicon;
         nid.szTip = tip_units(&self.tooltip);
         // SAFETY: `nid` is fully initialized and only read by the shell.
@@ -512,9 +703,179 @@ impl Tray {
     }
 
     fn delete_icon(&self) -> bool {
-        let nid = self.base_nid();
-        // SAFETY: `nid` is fully initialized and only read by the shell.
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) }.as_bool()
+        self.shell_delete(ICON_ID)
+    }
+
+    /// Synchronizes the per-device tray slots. Unchanged keys/visible flags
+    /// skip shell calls; hidden slots stay registered with `NIS_HIDDEN`.
+    fn set_icons(&mut self, payloads: &[TrayIconPayload]) -> bool {
+        let was_blinking = self.blink_timer;
+        if was_blinking {
+            self.clear_blink();
+        }
+        if !self.device_mode {
+            if self.added {
+                let _ = self.delete_icon();
+                self.added = false;
+            }
+            self.device_mode = true;
+        }
+
+        let mut ok = true;
+        let mut index = 0;
+        while index < self.device_slots.len() {
+            if payloads.iter().any(|payload| payload.key == self.device_slots[index].key) {
+                index += 1;
+                continue;
+            }
+            let mut slot = self.device_slots.remove(index);
+            if slot.added {
+                let _ = self.shell_delete(slot.uid);
+            }
+            destroy_slot_icons(&mut slot);
+        }
+
+        for payload in payloads {
+            let uid = if let Some(&uid) = self.device_uids.get(&payload.key) {
+                uid
+            } else {
+                let uid = self.next_device_uid;
+                self.next_device_uid = self.next_device_uid.saturating_add(1);
+                self.device_uids.insert(payload.key.clone(), uid);
+                uid
+            };
+            let existing = self
+                .device_slots
+                .iter()
+                .position(|slot| slot.key == payload.key);
+            if let Some(index) = existing {
+                let changed_rgba = self.device_slots[index].rgba != payload.rgba;
+                let changed_tip = self.device_slots[index].tooltip != payload.tooltip;
+                let changed_alert = self.device_slots[index].alert != payload.alert;
+                let changed_vis = self.device_slots[index].visible != payload.visible;
+                let slot_added = self.device_slots[index].added;
+                if changed_alert {
+                    self.device_slots[index].alert = payload.alert;
+                }
+                if !changed_rgba && !changed_tip && !changed_vis && !was_blinking {
+                    continue;
+                }
+                let next_icon = if changed_rgba {
+                    let Some(next) = make_hicon(&payload.rgba) else {
+                        ok = false;
+                        continue;
+                    };
+                    Some(next)
+                } else {
+                    None
+                };
+                let icon = next_icon.unwrap_or(self.device_slots[index].icon);
+                let visible = payload.visible;
+                let applied = if !slot_added {
+                    let added = self.shell_add(uid, icon, &payload.tooltip, !visible);
+                    if added {
+                        let _ = self.shell_set_version(uid);
+                        if visible {
+                            let _ = self.shell_modify(
+                                uid,
+                                NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+                                icon,
+                                &payload.tooltip,
+                            );
+                        }
+                    }
+                    added
+                } else if visible {
+                    self.shell_modify_state(
+                        uid,
+                        NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP,
+                        icon,
+                        &payload.tooltip,
+                        Some(false),
+                    )
+                } else {
+                    self.shell_modify_state(
+                        uid,
+                        NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+                        icon,
+                        &payload.tooltip,
+                        Some(true),
+                    )
+                };
+                if !applied {
+                    if let Some(next) = next_icon {
+                        // SAFETY: `next` was created above and never exposed.
+                        unsafe {
+                            let _ = DestroyIcon(next);
+                        }
+                    }
+                    ok = false;
+                    continue;
+                }
+                if !slot_added {
+                    self.device_slots[index].added = true;
+                }
+                self.device_slots[index].rgba = payload.rgba.clone();
+                self.device_slots[index].tooltip = payload.tooltip.clone();
+                self.device_slots[index].visible = visible;
+                if let Some(next) = next_icon {
+                    let previous = self.device_slots[index].icon;
+                    self.device_slots[index].icon = next;
+                    // SAFETY: previous is no longer referenced by the shell.
+                    unsafe {
+                        let _ = DestroyIcon(previous);
+                    }
+                }
+            } else {
+                let Some(icon) = make_hicon(&payload.rgba) else {
+                    ok = false;
+                    continue;
+                };
+                let added = self.shell_add(uid, icon, &payload.tooltip, !payload.visible);
+                if added {
+                    let _ = self.shell_set_version(uid);
+                    if payload.visible {
+                        let _ = self.shell_modify(
+                            uid,
+                            NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+                            icon,
+                            &payload.tooltip,
+                        );
+                    }
+                } else {
+                    // SAFETY: `icon` was never accepted by the shell.
+                    unsafe {
+                        let _ = DestroyIcon(icon);
+                    }
+                    ok = false;
+                    continue;
+                }
+                self.device_slots.push(DeviceSlot {
+                    key: payload.key.clone(),
+                    uid,
+                    icon,
+                    rgba: payload.rgba.clone(),
+                    tooltip: payload.tooltip.clone(),
+                    visible: payload.visible,
+                    added,
+                    alert: payload.alert,
+                    blink_on: None,
+                    blink_off: None,
+                });
+            }
+        }
+        ok
+    }
+
+    fn clear_device_slots(&mut self) {
+        self.clear_blink();
+        self.hovered_uid = None;
+        while let Some(mut slot) = self.device_slots.pop() {
+            if slot.added {
+                let _ = self.shell_delete(slot.uid);
+            }
+            destroy_slot_icons(&mut slot);
+        }
     }
 
     fn set_tooltip(&mut self, text: &str) -> bool {
@@ -529,6 +890,18 @@ impl Tray {
         let Some(next) = make_hicon(rgba) else {
             return false;
         };
+        if self.device_mode {
+            self.clear_device_slots();
+            self.device_mode = false;
+            self.added = false;
+            let previous = self.icon;
+            self.icon = next;
+            // SAFETY: `previous` is no longer referenced.
+            unsafe {
+                let _ = DestroyIcon(previous);
+            }
+            return if self.visible { self.readd() } else { true };
+        }
         let previous = self.icon;
         if self.blink_timer || !self.added {
             // 闪烁中或图标隐藏/未挂上：只替换存图标，显示时再 `NIM_ADD`/切回。
@@ -559,6 +932,9 @@ impl Tray {
     fn start_blink(&mut self, seconds: u32, style: IconStyle) -> bool {
         if seconds == 0 || !self.visible || blink_frames(seconds) == 0 {
             return false;
+        }
+        if self.device_mode {
+            return self.start_device_blink(seconds);
         }
         self.clear_blink();
         let Some(on) = make_hicon(&tray_icon::render_alert_on(style)) else {
@@ -600,6 +976,71 @@ impl Tray {
         true
     }
 
+    /// Per-device blink: every low-battery (`alert`) visible slot flashes red
+    /// while other slots keep their normal frames.
+    fn start_device_blink(&mut self, seconds: u32) -> bool {
+        if seconds == 0 || !self.visible || blink_frames(seconds) == 0 {
+            return false;
+        }
+        self.clear_blink();
+        let targets: Vec<usize> = self
+            .device_slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.alert && slot.visible && slot.added)
+            .map(|(index, _)| index)
+            .collect();
+        if targets.is_empty() {
+            return false;
+        }
+        for &index in &targets {
+            let Some(on) = make_hicon(&tint_color(&self.device_slots[index].rgba, tray_icon::RED))
+            else {
+                self.clear_blink();
+                return false;
+            };
+            let Some(off) = make_hicon(&tray_icon::blank()) else {
+                // SAFETY: `on` was created above and not exposed.
+                unsafe {
+                    let _ = DestroyIcon(on);
+                }
+                self.clear_blink();
+                return false;
+            };
+            self.device_slots[index].blink_on = Some(on);
+            self.device_slots[index].blink_off = Some(off);
+        }
+        // SAFETY: the timer id is scoped to our live hidden window and WM_TIMER
+        // is handled on this thread.
+        let timer = unsafe {
+            SetTimer(
+                Some(self.window.hwnd),
+                BLINK_TIMER_ID,
+                BLINK_INTERVAL_MS,
+                None,
+            )
+        };
+        if timer == 0 {
+            self.clear_blink();
+            return false;
+        }
+        self.blink_left = blink_frames(seconds);
+        self.blink_tick = 0;
+        self.blink_timer = true;
+        for &index in &targets {
+            let Some(on) = self.device_slots[index].blink_on else {
+                continue;
+            };
+            let uid = self.device_slots[index].uid;
+            let tooltip = self.device_slots[index].tooltip.clone();
+            if !self.shell_modify(uid, NIF_ICON | NIF_TIP | NIF_SHOWTIP, on, &tooltip) {
+                self.finish_blink();
+                return false;
+            }
+        }
+        true
+    }
+
     fn blink_tick(&mut self) {
         if !self.blink_timer {
             return;
@@ -611,6 +1052,23 @@ impl Tray {
             return;
         }
         let frame = BlinkFrame::for_tick(self.blink_tick);
+        if self.device_mode {
+            for index in 0..self.device_slots.len() {
+                if !self.device_slots[index].visible || !self.device_slots[index].added {
+                    continue;
+                }
+                let hicon = match frame {
+                    BlinkFrame::AlertOn => self.device_slots[index].blink_on,
+                    BlinkFrame::AlertOff => self.device_slots[index].blink_off,
+                };
+                if let Some(hicon) = hicon {
+                    let uid = self.device_slots[index].uid;
+                    let tooltip = self.device_slots[index].tooltip.clone();
+                    let _ = self.shell_modify(uid, NIF_ICON | NIF_TIP | NIF_SHOWTIP, hicon, &tooltip);
+                }
+            }
+            return;
+        }
         let hicon = match frame {
             BlinkFrame::AlertOn => self.blink_on,
             BlinkFrame::AlertOff => self.blink_off,
@@ -622,6 +1080,18 @@ impl Tray {
 
     fn finish_blink(&mut self) {
         self.clear_blink();
+        if self.device_mode {
+            for index in 0..self.device_slots.len() {
+                if !self.device_slots[index].visible || !self.device_slots[index].added {
+                    continue;
+                }
+                let uid = self.device_slots[index].uid;
+                let icon = self.device_slots[index].icon;
+                let tooltip = self.device_slots[index].tooltip.clone();
+                let _ = self.shell_modify(uid, NIF_ICON | NIF_TIP | NIF_SHOWTIP, icon, &tooltip);
+            }
+            return;
+        }
         let icon = self.icon;
         let _ = self.modify_icon(icon);
     }
@@ -671,6 +1141,10 @@ impl Tray {
         self.blink_tick = 0;
         destroy_hicon(&mut self.blink_on);
         destroy_hicon(&mut self.blink_off);
+        for slot in &mut self.device_slots {
+            destroy_hicon(&mut slot.blink_on);
+            destroy_hicon(&mut slot.blink_off);
+        }
     }
 
     /// Icon to display right now (blink frame or the stored icon).
@@ -689,24 +1163,52 @@ impl Tray {
     }
 
     fn icon_rect(&self) -> Option<(i32, i32, i32, i32)> {
-        if !self.added || !self.visible {
+        if !self.visible {
             return None;
         }
-        let identifier = NOTIFYICONIDENTIFIER {
-            cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
-            hWnd: self.window.hwnd,
-            uID: ICON_ID,
-            guidItem: GUID::default(),
-        };
-        // SAFETY: `identifier` is fully initialized; the API writes one RECT.
-        let rect = unsafe { Shell_NotifyIconGetRect(&identifier) }.ok()?;
-        Some((rect.left, rect.top, rect.right, rect.bottom))
+        if self.device_mode {
+            let cursor = crate::winutil::cursor_pos();
+            let mut fallback = None;
+            for slot in &self.device_slots {
+                if !slot.added || !slot.visible {
+                    continue;
+                }
+                if let Some(rect) = self.shell_rect(slot.uid) {
+                    if let Some((x, y)) = cursor
+                        && x >= rect.0
+                        && x < rect.2
+                        && y >= rect.1
+                        && y < rect.3
+                    {
+                        return Some(rect);
+                    }
+                    if self.hovered_uid == Some(slot.uid) {
+                        fallback = Some(rect);
+                    } else if fallback.is_none() {
+                        fallback = Some(rect);
+                    }
+                }
+            }
+            return fallback;
+        }
+        if !self.added {
+            return None;
+        }
+        self.shell_rect(ICON_ID)
     }
 
     /// Deletes the shell icon before the window is destroyed.
     fn shutdown_icon(&mut self) {
         self.clear_blink();
-        if self.added {
+        if self.device_mode {
+            for index in 0..self.device_slots.len() {
+                if self.device_slots[index].added {
+                    let uid = self.device_slots[index].uid;
+                    let _ = self.shell_delete(uid);
+                    self.device_slots[index].added = false;
+                }
+            }
+        } else if self.added {
             let _ = self.delete_icon();
             self.added = false;
         }
@@ -720,7 +1222,16 @@ impl Drop for Tray {
             let _ = unsafe { UnregisterDeviceNotification(notify) };
         }
         self.clear_blink();
-        if self.added {
+        if self.device_mode {
+            for index in 0..self.device_slots.len() {
+                if self.device_slots[index].added {
+                    let uid = self.device_slots[index].uid;
+                    let _ = self.shell_delete(uid);
+                    self.device_slots[index].added = false;
+                }
+                destroy_slot_icons(&mut self.device_slots[index]);
+            }
+        } else if self.added {
             let _ = self.delete_icon();
             self.added = false;
         }
@@ -729,6 +1240,15 @@ impl Drop for Tray {
         unsafe {
             let _ = DestroyIcon(self.icon);
         }
+    }
+}
+
+fn destroy_slot_icons(slot: &mut DeviceSlot) {
+    destroy_hicon(&mut slot.blink_on);
+    destroy_hicon(&mut slot.blink_off);
+    // SAFETY: slot.icon was created by `make_hicon` on the tray thread.
+    unsafe {
+        let _ = DestroyIcon(slot.icon);
     }
 }
 
@@ -801,6 +1321,11 @@ fn build_state(
         blink_on: None,
         blink_off: None,
         blink_timer: false,
+        device_mode: false,
+        device_slots: Vec::new(),
+        device_uids: HashMap::new(),
+        next_device_uid: DEVICE_UID_BASE,
+        hovered_uid: None,
     };
     let _ = tray.readd();
     tray.register_device_notify();
@@ -844,10 +1369,22 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_APP_TRAY => {
-            let code = (lparam.0 as u32) & 0xFFFF;
+            let raw = lparam.0 as u32;
+            let code = raw & 0xFFFF;
+            // NOTIFYICON_VERSION_4 carries the icon uID in lParam's high word.
+            let uid = (raw >> 16) & 0xFFFF;
             if let Some(event) = classify_notify(code) {
                 TRAY.with(|slot| {
-                    if let Some(state) = slot.borrow().as_ref() {
+                    if let Some(state) = slot.borrow_mut().as_mut() {
+                        match event {
+                            TrayEvent::HoverEnter => state.tray.hovered_uid = Some(uid),
+                            TrayEvent::HoverLeave => {
+                                if state.tray.hovered_uid == Some(uid) {
+                                    state.tray.hovered_uid = None;
+                                }
+                            }
+                            _ => {}
+                        }
                         let _ = state.events.send(event);
                     }
                 });
@@ -955,6 +1492,17 @@ fn tip_units(text: &str) -> [u16; TIP_UNITS] {
         index += encoded.len();
     }
     tip
+}
+
+/// Replaces every pixel's RGB with `color`, keeping its alpha (blink frame).
+fn tint_color(rgba: &[u8], color: [u8; 3]) -> Vec<u8> {
+    let mut tinted = rgba.to_vec();
+    for pixel in tinted.as_chunks_mut::<4>().0 {
+        pixel[0] = color[0];
+        pixel[1] = color[1];
+        pixel[2] = color[2];
+    }
+    tinted
 }
 
 /// Straight-alpha RGBA → BGRA. Alpha and colour are copied verbatim: no

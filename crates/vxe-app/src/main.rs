@@ -777,6 +777,7 @@ fn main() {
                 let mut popup_blur = PopupBlur::default();
                 let mut tooltip_dwell = TooltipDwell::default();
                 let mut tray_hovered = false;
+                let mut taskbar_hover: Option<(String, (i32, i32, i32, i32))> = None;
                 let mut hover_poll = Instant::now();
                 let prewarming = Rc::new(Cell::new(false));
                 let mut last_theme_check = Instant::now() - Duration::from_secs(5);
@@ -1625,6 +1626,21 @@ fn main() {
                                         });
                                     });
                                 }
+                                vxe_win::taskbar::TaskbarEvent::HoverEnter { id, rect } => {
+                                    taskbar_hover = Some((id, rect));
+                                }
+                                vxe_win::taskbar::TaskbarEvent::HoverLeave { id } => {
+                                    if taskbar_hover
+                                        .as_ref()
+                                        .is_some_and(|(hovered, _)| *hovered == id)
+                                    {
+                                        taskbar_hover = None;
+                                    }
+                                }
+                                // 左键短按与托盘左键一致：打开设备弹层并触发刷新。
+                                vxe_win::taskbar::TaskbarEvent::Click { .. } => {
+                                    open_tray_popup(cx, &shell, &refresh_state).await;
+                                }
                             }
                         }
                     }
@@ -1648,13 +1664,18 @@ fn main() {
                             let app = refresh_state.read(cx);
                             let current = shell.borrow();
                             let current = current.as_ref();
+                            let target = current.and_then(|shell| {
+                                hover_target(shell, tray_hovered, taskbar_hover.as_ref())
+                            });
+                            let device = target.as_ref().and_then(|(_, device)| device.clone());
+                            let rows = tooltip_rows_for(app, device.as_deref());
                             (
-                                current.and_then(|shell| tray_hover_target(shell, tray_hovered)),
+                                target.map(|(rect, _)| rect),
                                 app.scale_preview == Some(SurfaceId::Tooltip),
                                 current.is_some_and(|s| s.surface_visible(SurfaceId::Tooltip)),
                                 app.window_is_leaving(SurfaceId::Tooltip),
                                 Duration::from_secs_f64(app.store.hover_delay()),
-                                tooltip_rows(app),
+                                rows,
                             )
                         });
                         let action = tooltip_dwell.update(
@@ -1683,10 +1704,32 @@ fn main() {
                         if action == HoverAction::Show && gpu_attached(&shell) {
                             cx.update(|cx| {
                                 if let Some(current) = shell.borrow_mut().as_mut()
-                                    && let Some(rect) = tray_hover_target(current, tray_hovered)
+                                    && let Some((rect, device)) = hover_target(
+                                        current,
+                                        tray_hovered,
+                                        taskbar_hover.as_ref(),
+                                    )
                                 {
-                                    current.open_hover(cx, rows, rect);
+                                    current.open_hover(cx, rows, rect, device.as_deref());
                                     start_motion_ticker(cx, &refresh_state);
+                                }
+                            });
+                        } else if open
+                            && !hold
+                            && !leaving
+                            && action != HoverAction::Hide
+                            && gpu_attached(&shell)
+                        {
+                            // 卡片已打开：芯片切换或锚点移动时更新过滤设备并重新贴位。
+                            cx.update(|cx| {
+                                if let Some(current) = shell.borrow_mut().as_mut()
+                                    && let Some((rect, device)) = hover_target(
+                                        current,
+                                        tray_hovered,
+                                        taskbar_hover.as_ref(),
+                                    )
+                                {
+                                    current.open_hover(cx, rows, rect, device.as_deref());
                                 }
                             });
                         }
@@ -1964,11 +2007,35 @@ fn gpu_attached(shell: &SharedShell) -> bool {
 
 /// Tooltip row count: 悬停面板始终隐去未连接条目，限制在卡片的 1..=6 行。
 fn tooltip_rows(app: &AppState) -> usize {
+    tooltip_rows_for(app, app.hover_device.as_deref())
+}
+
+/// 指定设备过滤下的悬停卡行数；`device` 为 `None` 时统计全部在线设备。
+fn tooltip_rows_for(app: &AppState, device: Option<&str>) -> usize {
     app.statuses
         .iter()
         .filter(|status| status.state != BatteryState::Absent)
+        .filter(|status| device.is_none_or(|id| status.id == id))
         .count()
         .clamp(1, 6)
+}
+
+/// 悬停卡锚点与设备过滤：任务栏芯片悬停优先，否则回落到托盘图标悬停。
+fn hover_target(
+    shell: &Shell,
+    tray_hovered: bool,
+    taskbar_hover: Option<&(String, (i32, i32, i32, i32))>,
+) -> Option<((i32, i32, i32, i32), Option<String>)> {
+    if [SurfaceId::Popup, SurfaceId::Menu, SurfaceId::Add]
+        .into_iter()
+        .any(|id| shell.surface_visible(id))
+    {
+        return None;
+    }
+    if let Some((id, rect)) = taskbar_hover {
+        return Some((*rect, Some(id.clone())));
+    }
+    tray_hover_target(shell, tray_hovered).map(|rect| (rect, None))
 }
 
 fn tray_hover_target(shell: &Shell, tray_hovered: bool) -> Option<(i32, i32, i32, i32)> {
@@ -2250,6 +2317,16 @@ fn finish_leave(
         } else {
             shell.hide(id);
         }
+        if id == SurfaceId::Tooltip {
+            shell.clear_hover_anchor();
+        }
+    }
+    if id == SurfaceId::Tooltip {
+        state.update(cx, |app, cx| {
+            if app.hover_device.take().is_some() {
+                cx.notify();
+            }
+        });
     }
     if fluid::panel(id) {
         cx.default_global::<fluid::Triggers>().release(id);

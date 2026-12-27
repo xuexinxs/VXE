@@ -65,6 +65,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "tray_level_mode": "average",
         "tray_level_device": "",
         "tray_icon_style": "bolt",
+        "tray_device_count": 3,
         "tray_taskbar_mode": "both",
         "taskbar_style": "value",
         "taskbar_color": "color",
@@ -464,13 +465,20 @@ impl Store {
             .to_string()
     }
 
-    /// 托盘图标样式：`bolt` / `ring` / `battery`，脏值回落闪电。
+    /// 托盘图标样式：`bolt` / `ring` / `battery` / `device`（每台设备一个图标），
+    /// 脏值回落闪电。
     pub fn tray_icon_style(&self) -> &'static str {
         match self.get("tray_icon_style").and_then(Value::as_str) {
             Some("ring") => "ring",
             Some("battery") => "battery",
+            Some("device") => "device",
             _ => "bolt",
         }
+    }
+
+    /// 分设备托盘模式最多显示的设备数（1–5 台）。
+    pub fn tray_device_count(&self) -> usize {
+        clamp_i(self.int_or("tray_device_count", 3), 1, 5) as usize
     }
 
     /// 托盘-任务栏生效组：`both` / `tray` / `taskbar`，脏值回落 `both`。
@@ -1603,6 +1611,29 @@ mod tests {
         assert!(store.taskbar_selected().is_empty());
         assert_eq!(store.taskbar_offset(), 0);
         assert_eq!(store.tray_taskbar_mode(), "both");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn device_tray_style_and_count_clamp() {
+        let path = temp_config("tray-device");
+        let store = Store::load_at(&path);
+        assert_eq!(store.tray_icon_style(), "bolt");
+        assert_eq!(store.tray_device_count(), 3);
+
+        fs::write(
+            &path,
+            r#"{"tray_icon_style":"device","tray_device_count":9}"#,
+        )
+        .unwrap();
+        let store = Store::load_at(&path);
+        assert_eq!(store.tray_icon_style(), "device");
+        assert_eq!(store.tray_device_count(), 5);
+
+        let mut data = store.data().clone();
+        data.insert("tray_device_count".into(), json!(0));
+        fs::write(&path, serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(Store::load_at(&path).tray_device_count(), 1);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

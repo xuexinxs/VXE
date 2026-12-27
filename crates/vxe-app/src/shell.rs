@@ -22,10 +22,12 @@ use vxe_win::hotkey::{self, HotkeyCombo, HotkeyEvent, HotkeyHandle};
 use vxe_win::hwnd::Surface;
 use vxe_win::sound;
 use vxe_win::taskbar::{BrandIcon, TaskbarHandle, TaskbarUpdate};
-use vxe_win::tray::{TrayHandle, rect_looks_like_chevron};
+use vxe_win::tray::{TrayHandle, TrayIconPayload, rect_looks_like_chevron};
 use vxe_win::winutil;
 
-use crate::services::refresh::{TrayKey, tray_key};
+use crate::services::refresh::{
+    TrayKey, device_tray_entries, render_tray_device_icons, taskbar_is_light, tray_key,
+};
 use crate::state::{AppAction, AppState};
 use crate::views::MainView;
 use crate::views::surfaces::add::AddView;
@@ -299,10 +301,14 @@ pub struct Shell {
     last_window_gone: Option<Instant>,
     /// Last tray icon key + tooltip applied, so unchanged refreshes skip GDI.
     tray_key: RefCell<Option<(TrayKey, String)>>,
+    /// Last per-device tray payloads applied (device mode cache).
+    tray_device_icons: RefCell<Option<Vec<TrayIconPayload>>>,
     /// Notification-area icon visibility currently applied to the tray thread.
     tray_visible: Cell<bool>,
     /// Last taskbar effect key + visibility pushed to the overlay.
     taskbar_key: RefCell<Option<(TaskbarEffectKey, bool)>>,
+    /// 任务栏覆盖窗芯片悬停时的锚点矩形（屏幕物理像素）；`None` = 贴托盘图标。
+    hover_chip: RefCell<Option<(i32, i32, i32, i32)>>,
     /// Pre-expansion Add window size while an Add-flow test window is open.
     diag_fit_restore: Option<(f64, f64)>,
 }
@@ -323,8 +329,10 @@ impl Shell {
             gpu_attached,
             last_window_gone: None,
             tray_key: RefCell::new(None),
+            tray_device_icons: RefCell::new(None),
             tray_visible: Cell::new(true),
             taskbar_key: RefCell::new(None),
+            hover_chip: RefCell::new(None),
             diag_fit_restore: None,
         }
     }
@@ -415,8 +423,42 @@ impl Shell {
         }
         if !visible {
             // 隐藏时清缓存，恢复显示后强制重推当前 icon/tip。
-            let had_cache = self.tray_key.borrow_mut().take().is_some();
-            return acted || had_cache;
+            let had_key = self.tray_key.borrow_mut().take().is_some();
+            let had_devices = self.tray_device_icons.borrow_mut().take().is_some();
+            return acted || had_key || had_devices;
+        }
+        if state.store.tray_icon_style() == "device" {
+            // The single-icon cache must not short-circuit after returning
+            // from device mode.
+            *self.tray_key.borrow_mut() = None;
+            let entries = device_tray_entries(
+                &state.devices,
+                &state.statuses,
+                state.store.tray_device_count(),
+            );
+            let warn = state.store.warn_level().clamp(0, 100) as u8;
+            let payloads = render_tray_device_icons(&entries, taskbar_is_light(), warn);
+            if self.tray_device_icons.borrow().as_ref() == Some(&payloads) {
+                return acted;
+            }
+            let ok = self
+                .tray
+                .as_ref()
+                .is_some_and(|tray| tray.set_icons(&payloads));
+            if ok {
+                println!(
+                    "[shell] tray device icons={} visible={}",
+                    payloads.len(),
+                    payloads.iter().filter(|icon| icon.visible).count()
+                );
+                *self.tray_device_icons.borrow_mut() = Some(payloads);
+                acted = true;
+            }
+            return ok || acted;
+        }
+        if self.tray_device_icons.borrow().is_some() {
+            *self.tray_device_icons.borrow_mut() = None;
+            *self.tray_key.borrow_mut() = None;
         }
         let (key, tooltip) = tray_key(&state.store, &state.statuses);
         let (icon_changed, tip_changed) = match self.tray_key.borrow().as_ref() {
@@ -705,8 +747,41 @@ impl Shell {
         self.open(cx, id, 1, None);
     }
 
-    pub fn open_hover(&mut self, cx: &mut App, rows: usize, tray: (i32, i32, i32, i32)) {
-        self.open_surface(cx, SurfaceId::Tooltip, rows, None, Some(tray));
+    /// 打开（或更新）悬停卡。`anchor` 为触发悬停的托盘图标或任务栏芯片矩形；
+    /// `device` 为 `Some(id)` 时卡片只显示该设备（任务栏芯片悬停），`None` 显示全部。
+    pub fn open_hover(
+        &mut self,
+        cx: &mut App,
+        rows: usize,
+        anchor: (i32, i32, i32, i32),
+        device: Option<&str>,
+    ) {
+        let chip = device.map(|_| anchor);
+        let chip_changed = *self.hover_chip.borrow() != chip;
+        *self.hover_chip.borrow_mut() = chip;
+        let device = device.map(str::to_owned);
+        let device_changed = self.state.update(cx, |app, cx| {
+            if app.hover_device == device {
+                return false;
+            }
+            app.hover_device = device;
+            cx.notify();
+            true
+        });
+        let visible = self.surface_visible(SurfaceId::Tooltip)
+            && !self.state.read(cx).window_is_leaving(SurfaceId::Tooltip);
+        if visible {
+            if chip_changed || device_changed {
+                self.resize_surface(cx, SurfaceId::Tooltip, Some(rows));
+            }
+            return;
+        }
+        self.open_surface(cx, SurfaceId::Tooltip, rows, None, Some(anchor));
+    }
+
+    /// 悬停卡完全关闭后清除芯片锚点（下次托盘悬停回落贴托盘图标）。
+    pub fn clear_hover_anchor(&mut self) {
+        *self.hover_chip.borrow_mut() = None;
     }
 
     pub fn flight(&self, cx: &App, id: SurfaceId, closing: bool) -> Option<crate::fluid::Flight> {
@@ -1632,12 +1707,19 @@ impl Shell {
         let AnchorRule::Tray { gap } = spec.anchor else {
             return None;
         };
-        let anchor = if held {
-            self.tray_rect().or_else(winutil::notification_area_rect)
+        let chip_anchor = if spec.id == SurfaceId::Tooltip {
+            *self.hover_chip.borrow()
         } else {
-            self.tray_anchor_rect()
-                .map(|(r, _, _)| (r.left, r.top, r.right, r.bottom))
-        }?;
+            None
+        };
+        let anchor = if let Some(rect) = chip_anchor {
+            rect
+        } else if held {
+            self.tray_rect().or_else(winutil::notification_area_rect)?
+        } else {
+            let (r, _, _) = self.tray_anchor_rect()?;
+            (r.left, r.top, r.right, r.bottom)
+        };
         let (left, top, right, bottom) = anchor;
         let (cx, cy) = ((left + right) / 2, (top + bottom) / 2);
         let (monitor, work) = winutil::monitor_and_work_area_for_point(cx, cy)?;

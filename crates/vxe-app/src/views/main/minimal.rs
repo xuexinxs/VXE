@@ -2400,16 +2400,47 @@ impl MainView {
                 rows.push(row(
                     "min-tray-style-row",
                     "托盘图标样式",
-                    Some("托盘图标外观：闪电 / 圆环 / 电池".to_owned()),
+                    Some("托盘图标外观：闪电 / 圆环 / 电池 / 设备（每台设备独立图标）".to_owned()),
                     seg_control(
                         "min-tray-style",
-                        &[("bolt", "闪电"), ("ring", "圆环"), ("battery", "电池")],
+                        &[
+                            ("bolt", "闪电"),
+                            ("ring", "圆环"),
+                            ("battery", "电池"),
+                            ("device", "设备"),
+                        ],
                         &snap.tray_icon_style,
                         pal,
                         metrics,
                         move |id, _, cx| {
                             persist_store(&st, "tray_icon_style", serde_json::json!(id), cx);
                         },
+                    ),
+                    pal,
+                    metrics,
+                ));
+            }
+            if snap.tray_icon_style == "device" {
+                let st = state.clone();
+                rows.push(row(
+                    "min-tray-count-row",
+                    "显示数量",
+                    Some("分设备托盘模式下最多显示的设备数（1–5 台）".to_owned()),
+                    stepper_control(
+                        "min-tray-count",
+                        format!("{} 台", snap.tray_device_count),
+                        false,
+                        pal,
+                        metrics,
+                        persist_step_closure(
+                            st,
+                            "tray_device_count",
+                            snap.tray_device_count as f32,
+                            1.0,
+                            1.0,
+                            5.0,
+                            true,
+                        ),
                     ),
                     pal,
                     metrics,

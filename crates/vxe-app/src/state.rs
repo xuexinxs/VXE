@@ -338,6 +338,8 @@ pub struct AppState {
     pub(crate) devices_revision: u64,
     /// Pseudo status vector derived from `devices` + `last_levels`.
     pub statuses: Vec<DeviceStatus>,
+    /// 任务栏覆盖窗芯片悬停时只显示该设备；`None` = 托盘悬停显示全部。
+    pub hover_device: Option<String>,
     /// Effective UI theme.
     pub theme: ThemeId,
     /// Per-surface window enter / leave animations (logical surface id).
@@ -620,6 +622,7 @@ impl AppState {
             devices,
             devices_revision: 0,
             statuses,
+            hover_device: None,
             theme,
             window_motion: HashMap::new(),
             motion_generation: 0,

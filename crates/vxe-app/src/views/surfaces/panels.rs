@@ -10,14 +10,16 @@
 //! - hover: `TipRow` (8.5 arrow, 32.3 header,
 //!   42.5 rows, 3.825 bar).
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement,
-    Pixels, SharedString, Subscription, Window, div, px, svg,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FontWeight, Hsla, ImageSource,
+    IntoElement, ObjectFit, Pixels, RenderImage, SharedString, Subscription, Window, div, img, px,
+    svg,
 };
 use serde_json::{Map, Value};
 use vxe_core::battery::{BatteryState, DeviceStatus};
@@ -222,7 +224,10 @@ impl PanelView {
             (
                 app.theme,
                 PanelSettings::from_state(app),
-                app.statuses.clone(),
+                match self.mode {
+                    PanelMode::Hover => hover_scoped_statuses(app),
+                    PanelMode::Preview => app.statuses.clone(),
+                },
                 app.last_refresh.clone(),
                 app.refresh_started,
                 base_metrics,
@@ -916,7 +921,10 @@ impl Render for PanelView {
             (
                 Theme::from_id(app.theme),
                 PanelSettings::from_state(app),
-                app.statuses.clone(),
+                match self.mode {
+                    PanelMode::Hover => hover_scoped_statuses(app),
+                    PanelMode::Preview => app.statuses.clone(),
+                },
                 app.refresh_started,
                 match self.mode {
                     PanelMode::Preview => {
@@ -1624,6 +1632,58 @@ fn hero_stat_row(
         ))
 }
 
+struct ThumbEntry {
+    modified: Option<SystemTime>,
+    len: u64,
+    image: Option<Arc<RenderImage>>,
+}
+
+static THUMB_CACHE: LazyLock<Mutex<HashMap<String, ThumbEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 读取托盘面板行用的设备缩略图（来自 `card-images/<id>.dat`），按文件修改时间缓存。
+fn device_thumbnail(id: &str) -> Option<Arc<RenderImage>> {
+    use crate::services::images;
+
+    let path = images::card_image_path(id);
+    let meta = std::fs::metadata(&path).ok()?;
+    let modified = meta.modified().ok();
+    let len = meta.len();
+    let mut cache = THUMB_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = cache.get(id)
+        && entry.modified == modified
+        && entry.len == len
+    {
+        return entry.image.clone();
+    }
+    let image = images::read_card_picture(id).and_then(|rgba| {
+        let (w, h) = rgba.dimensions();
+        let scaled = if w.max(h) > 96 {
+            image::DynamicImage::ImageRgba8(rgba)
+                .resize(96, 96, image::imageops::FilterType::Lanczos3)
+                .into_rgba8()
+        } else {
+            rgba
+        };
+        let (tw, th) = scaled.dimensions();
+        let mut raw = scaled.into_raw();
+        for pixel in raw.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let bgra = image::RgbaImage::from_raw(tw, th, raw)?;
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(bgra)])))
+    });
+    cache.insert(
+        id.to_owned(),
+        ThumbEntry {
+            modified,
+            len,
+            image: image.clone(),
+        },
+    );
+    image
+}
+
 fn preview_row(
     status: &DeviceStatus,
     theme: Theme,
@@ -1690,38 +1750,54 @@ fn preview_row(
         .rounded(px(metrics.s(14.0)))
         .border_1()
         .border_color(tokens.color("card-line"))
-        .child(
+        .child({
+            let icon: AnyElement = if let Some(image) = device_thumbnail(&status.id) {
+                div()
+                    .size_full()
+                    .child(
+                        img(ImageSource::Render(image))
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ring_gauge(
+                        &theme,
+                        metrics,
+                        level,
+                        ring_color,
+                        track,
+                        RingGaugeSpec {
+                            size: 30.0,
+                            thickness: 3.0,
+                            show_text: false,
+                            ..Default::default()
+                        },
+                    ))
+                    .child(
+                        svg()
+                            .data(BOLT_SVG.as_bytes())
+                            .absolute()
+                            .left(px(metrics.s(9.75)))
+                            .top(px(metrics.s(9.75)))
+                            .size(px(metrics.s(13.5)))
+                            .text_color(bolt_color),
+                    )
+                    .into_any_element()
+            };
             div()
                 .absolute()
                 .top(px(metrics.s(10.5)))
                 .left(px(metrics.s(12.0)))
                 .size(px(metrics.s(33.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(ring_gauge(
-                    &theme,
-                    metrics,
-                    level,
-                    ring_color,
-                    track,
-                    RingGaugeSpec {
-                        size: 30.0,
-                        thickness: 3.0,
-                        show_text: false,
-                        ..Default::default()
-                    },
-                ))
-                .child(
-                    svg()
-                        .data(BOLT_SVG.as_bytes())
-                        .absolute()
-                        .left(px(metrics.s(9.75)))
-                        .top(px(metrics.s(9.75)))
-                        .size(px(metrics.s(13.5)))
-                        .text_color(bolt_color),
-                ),
-        )
+                .child(icon)
+        })
         .child(
             div()
                 .absolute()
@@ -2055,6 +2131,19 @@ fn connected_first(mut statuses: Vec<DeviceStatus>) -> Vec<DeviceStatus> {
         BatteryState::Absent => 3u8,
     });
     statuses
+}
+
+/// 悬停卡使用的状态：任务栏芯片悬停时只保留该设备，托盘悬停时保留全部。
+fn hover_scoped_statuses(app: &AppState) -> Vec<DeviceStatus> {
+    match app.hover_device.as_deref() {
+        Some(id) => app
+            .statuses
+            .iter()
+            .filter(|status| status.id == id)
+            .cloned()
+            .collect(),
+        None => app.statuses.clone(),
+    }
 }
 
 /// 悬停面板：隐去未连接条目，其余按 connected_first 排序。

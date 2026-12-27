@@ -51,8 +51,10 @@ use windows::Win32::Graphics::Gdi::{
     HGDIOBJ, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_LBUTTON,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TRACKMOUSEEVENT_FLAGS,
+    TrackMouseEvent, VK_LBUTTON,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -123,6 +125,19 @@ pub enum TaskbarEvent {
     /// 按住沿任务栏拖动结束；`offset` 为相对默认贴托盘位置的逻辑 px 偏移。
     Dragged {
         offset: i32,
+    },
+    /// 指针悬停在某个设备芯片上；`rect` 为该芯片的屏幕矩形（物理像素）。
+    HoverEnter {
+        id: String,
+        rect: (i32, i32, i32, i32),
+    },
+    /// 指针离开此前悬停的设备芯片（移出覆盖窗、移到缝隙或芯片被移除）。
+    HoverLeave {
+        id: String,
+    },
+    /// 左键短按（未达到拖动阈值）命中某个设备芯片。
+    Click {
+        id: String,
     },
 }
 
@@ -846,6 +861,24 @@ struct Frame {
     width: u32,
     height: u32,
     ops: Vec<DrawOp>,
+    /// 每个设备芯片的命中矩形（帧局部物理像素），按 `items` 顺序。
+    hits: Vec<ChipHit>,
+}
+
+/// 单个设备芯片在覆盖窗内的命中矩形（物理像素，帧局部坐标）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChipHit {
+    id: String,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl ChipHit {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
 }
 
 struct Chip {
@@ -1072,6 +1105,12 @@ fn build_frame(gfx: &mut Gfx, update: &TaskbarUpdate, vertical: bool) -> Option<
     let hit_color = [1.0, 1.0, 1.0, 1.0 / 255.0];
     let chip_h = px(24.0);
     let side_pad = px(6.0);
+    let item_ids: Vec<&str> = if update.empty {
+        Vec::new()
+    } else {
+        update.items.iter().map(|item| item.id.as_str()).collect()
+    };
+    let mut hits: Vec<ChipHit> = Vec::new();
     let mut ops: Vec<DrawOp> = Vec::new();
     let (width, height);
     if vertical {
@@ -1100,6 +1139,15 @@ fn build_frame(gfx: &mut Gfx, update: &TaskbarUpdate, vertical: bool) -> Option<
                 y = sep_y + sep_thick + margin + gap;
             }
             let chip_x = ((width as f32 - chip.width) / 2.0).max(0.0);
+            if let Some(id) = item_ids.get(index) {
+                hits.push(ChipHit {
+                    id: (*id).to_owned(),
+                    left: chip_x.floor() as i32,
+                    top: y.floor() as i32,
+                    right: (chip_x + chip.width).ceil() as i32,
+                    bottom: (y + chip_h).ceil() as i32,
+                });
+            }
             for mut op in chip.ops {
                 translate_op(&mut op, chip_x, y);
                 ops.push(op);
@@ -1151,6 +1199,15 @@ fn build_frame(gfx: &mut Gfx, update: &TaskbarUpdate, vertical: bool) -> Option<
                 x += margin * 2.0 + sep_w;
             }
             let chip_x = x;
+            if let Some(id) = item_ids.get(index) {
+                hits.push(ChipHit {
+                    id: (*id).to_owned(),
+                    left: chip_x.floor() as i32,
+                    top: chip_y.floor() as i32,
+                    right: (chip_x + chip.width).ceil() as i32,
+                    bottom: (chip_y + chip_h).ceil() as i32,
+                });
+            }
             for mut op in chip.ops {
                 translate_op(&mut op, chip_x, chip_y);
                 ops.push(op);
@@ -1162,6 +1219,7 @@ fn build_frame(gfx: &mut Gfx, update: &TaskbarUpdate, vertical: bool) -> Option<
         width,
         height,
         ops,
+        hits,
     })
 }
 
@@ -1233,6 +1291,12 @@ struct OverlayState {
     shown: bool,
     vertical: bool,
     drag: Option<DragState>,
+    /// 当前帧各设备芯片的命中矩形（帧局部物理像素）。
+    hits: Vec<ChipHit>,
+    /// 当前悬停的芯片：`(设备 id, 屏幕矩形)`。
+    hovered: Option<(String, (i32, i32, i32, i32))>,
+    /// 已向系统登记 `WM_MOUSELEAVE` 追踪（离开后系统会清掉，需要重新登记）。
+    mouse_tracked: bool,
 }
 
 impl OverlayState {
@@ -1341,11 +1405,72 @@ impl OverlayState {
             shown: false,
             vertical: false,
             drag: None,
+            hits: Vec::new(),
+            hovered: None,
+            mouse_tracked: false,
         })
     }
 
     fn emit(&self, event: TaskbarEvent) {
         let _ = self.events.send(event);
+    }
+
+    /// 切换悬停芯片，按需发出 `HoverLeave` / `HoverEnter`。
+    fn set_hover(&mut self, next: Option<(String, (i32, i32, i32, i32))>) {
+        if self.hovered == next {
+            return;
+        }
+        if let Some((id, _)) = self.hovered.take() {
+            self.emit(TaskbarEvent::HoverLeave { id });
+        }
+        if let Some((id, rect)) = &next {
+            self.emit(TaskbarEvent::HoverEnter {
+                id: id.clone(),
+                rect: *rect,
+            });
+        }
+        self.hovered = next;
+    }
+
+    /// 按当前光标位置与命中矩形重算悬停芯片（拖动中或隐藏时清空）。
+    fn refresh_hover(&mut self) {
+        if self.drag.is_some() || !self.shown {
+            self.set_hover(None);
+            return;
+        }
+        let (cx, cy) = cursor_screen_pos();
+        let local_x = cx - self.pos.0;
+        let local_y = cy - self.pos.1;
+        let next = self.hits.iter().find(|hit| hit.contains(local_x, local_y)).map(|hit| {
+            (
+                hit.id.clone(),
+                (
+                    self.pos.0 + hit.left,
+                    self.pos.1 + hit.top,
+                    self.pos.0 + hit.right,
+                    self.pos.1 + hit.bottom,
+                ),
+            )
+        });
+        self.set_hover(next);
+    }
+
+    /// 登记一次 `WM_MOUSELEAVE` 追踪；每次进入窗口只需登记一次。
+    fn arm_mouse_leave(&mut self) {
+        if self.mouse_tracked {
+            return;
+        }
+        self.mouse_tracked = true;
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TRACKMOUSEEVENT_FLAGS(TME_LEAVE.0),
+            hwndTrack: self.hwnd,
+            dwHoverTime: 0,
+        };
+        // SAFETY: track is a valid TRACKMOUSEEVENT for the owned window on this thread.
+        unsafe {
+            let _ = TrackMouseEvent(&mut track);
+        }
     }
 
     fn drain_commands(&mut self) -> bool {
@@ -1369,6 +1494,8 @@ impl OverlayState {
     }
 
     fn hide(&mut self) {
+        self.set_hover(None);
+        self.mouse_tracked = false;
         if self.shown {
             self.shown = false;
             // SAFETY: owned top-level window.
@@ -1460,6 +1587,7 @@ impl OverlayState {
                 return;
             }
             self.window_size = (frame.width, frame.height);
+            self.hits = frame.hits;
             self.visual_key = Some(visual_key);
             redrawn = true;
         }
@@ -1491,6 +1619,7 @@ impl OverlayState {
                 self.hide();
             }
         }
+        self.refresh_hover();
     }
 
     fn begin_drag(&mut self) {
@@ -1506,6 +1635,7 @@ impl OverlayState {
         let scale = (update.scale_percent.max(10) as f32) / 100.0;
         let (min_axis, max_axis) =
             axis_limits(state.taskbar, self.window_size, scale, state.vertical);
+        self.set_hover(None);
         self.drag = Some(DragState {
             start_cursor: cursor_screen_pos(),
             start_pos: self.pos,
@@ -1577,7 +1707,13 @@ impl OverlayState {
             let _ = KillTimer(Some(self.hwnd), DRAG_TIMER_ID);
         }
         if !drag.moved {
-            // 短按不触发任何内容；左键只用于拖动。
+            // 短按视为点击命中的设备芯片（左键按住并移动仍是拖动）。
+            let local_x = drag.start_cursor.0 - self.pos.0;
+            let local_y = drag.start_cursor.1 - self.pos.1;
+            if let Some(hit) = self.hits.iter().find(|hit| hit.contains(local_x, local_y)) {
+                self.emit(TaskbarEvent::Click { id: hit.id.clone() });
+            }
+            self.refresh_hover();
             return;
         }
         let Some(update) = self.update.as_ref() else {
@@ -1603,6 +1739,7 @@ impl OverlayState {
             update.offset = offset;
         }
         self.emit(TaskbarEvent::Dragged { offset });
+        self.refresh_hover();
     }
 
     fn drag_tick(&mut self) {
@@ -1622,9 +1759,9 @@ impl OverlayState {
         }
     }
 
-    /// 任务栏被激活/前台变化（开始菜单、点击任务栏等）时会抬到覆盖窗之上；Z 序巡检
-    /// 直接把覆盖窗重新置顶（只调 z 序）。不先用 `GetWindow`/`EnumWindows` 判断当前次序：
-    /// 任务栏刚被激活的瞬间这些枚举拿不到任务栏窗口，判断会失效。
+    /// 任务栏被激活/前台变化（开始菜单、点击任务栏等）时会抬到覆盖窗之上；不先用
+    /// `GetWindow`/`EnumWindows` 判断当前次序：任务栏刚被激活的瞬间这些枚举拿不到
+    /// 任务栏窗口，判断会失效。由 Z 序巡检重放分层内容后调用。
     fn ensure_above_taskbar(&self) {
         if !self.shown {
             return;
@@ -1742,7 +1879,11 @@ unsafe extern "system" fn overlay_proc(
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == ZORDER_TIMER_ID => {
-                state.ensure_above_taskbar();
+                // 开始菜单/快速设置等系统界面弹出时，任务栏会临时盖住分层覆盖窗，
+                // 仅调 SetWindowPos 无法把已置顶的覆盖窗抬回；重放一次分层内容可恢复。
+                if state.shown && !state.present(state.pos) {
+                    state.hide();
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == DRAG_TIMER_ID => {
@@ -1770,7 +1911,15 @@ unsafe extern "system" fn overlay_proc(
             WM_MOUSEMOVE => {
                 if state.drag.is_some() {
                     state.drag_move();
+                } else {
+                    state.refresh_hover();
+                    state.arm_mouse_leave();
                 }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                state.mouse_tracked = false;
+                state.set_hover(None);
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
@@ -2165,6 +2314,42 @@ mod tests {
             assert!(frame.width as i32 > 0 && frame.height as i32 > 0);
             assert!(gfx.draw_frame(&frame));
         }
+    }
+
+    #[test]
+    fn chip_hits_follow_layout_and_skip_empty_chip() {
+        let mut gfx = Gfx::new().expect("gfx");
+        for style in [TaskbarStyle::Value, TaskbarStyle::Fill, TaskbarStyle::Ring] {
+            for vertical in [false, true] {
+                let update = sample_update(style, false);
+                let frame = build_frame(&mut gfx, &update, vertical).expect("frame");
+                assert_eq!(frame.hits.len(), 2, "{style:?} vertical={vertical}");
+                assert_eq!(frame.hits[0].id, "mouse");
+                assert_eq!(frame.hits[1].id, "keyboard");
+                let (a, b) = (&frame.hits[0], &frame.hits[1]);
+                for hit in [a, b] {
+                    assert!(hit.left >= 0 && hit.top >= 0, "{style:?} {hit:?}");
+                    assert!(
+                        hit.right <= frame.width as i32 && hit.bottom <= frame.height as i32,
+                        "{style:?} {hit:?} outside {}x{}",
+                        frame.width,
+                        frame.height
+                    );
+                }
+                if vertical {
+                    assert!(b.top >= a.bottom, "{style:?} vertical chips overlap");
+                } else {
+                    assert!(b.left >= a.right, "{style:?} horizontal chips overlap");
+                }
+                let (ax, ay) = ((a.left + a.right) / 2, (a.top + a.bottom) / 2);
+                assert!(a.contains(ax, ay));
+                assert!(!a.contains(b.left, b.top));
+                assert!(b.contains(b.left, b.top));
+            }
+        }
+        let empty = sample_update(TaskbarStyle::Value, true);
+        let frame = build_frame(&mut gfx, &empty, false).expect("empty frame");
+        assert!(frame.hits.is_empty(), "empty chip is not hoverable");
     }
 
     #[test]
