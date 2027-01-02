@@ -379,12 +379,18 @@ const MODELS_JSON: &str = r#"{
         "vid": "258A",
         "pid": "01BB",
         "wired_pid": ""
+      },
+      {
+        "vid": "05AC",
+        "pid": "024F",
+        "wired_pid": ""
       }
     ],
+    "model_code": 119,
     "products": [
       "K99"
     ],
-    "keywords": "K99 迈从"
+    "keywords": "K99 迈从 05AC 024F 0x0077"
   },
   "mchose-gx87": {
     "label": "迈从 MCHOSE GX87 键盘",
@@ -3000,12 +3006,17 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "34F0",
         "pid": "3210",
         "wired_pid": ""
+      },
+      {
+        "vid": "34F0",
+        "pid": "3311",
+        "wired_pid": ""
       }
     ],
     "products": [
       "plyr"
     ],
-    "keywords": "Skullcandy PLYR 骷髅头"
+    "keywords": "Skullcandy PLYR 骷髅头 3210 3311"
   },
   "skullcandy-crusher-plyr-720": {
     "id": "skullcandy-crusher-plyr-720",
@@ -3154,12 +3165,17 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "1B1C",
         "pid": "0A6B",
         "wired_pid": ""
+      },
+      {
+        "vid": "1B1C",
+        "pid": "0A73",
+        "wired_pid": ""
       }
     ],
     "products": [
       "hs80 rgb wireless"
     ],
-    "keywords": "Corsair HS80 RGB Wireless"
+    "keywords": "Corsair HS80 RGB Wireless 0A6B 0A73"
   },
   "corsair-virtuoso-rgb-wireless": {
     "id": "corsair-virtuoso-rgb-wireless",
@@ -10434,13 +10450,23 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "vid": "9886",
         "pid": "0062",
         "wired_pid": ""
+      },
+      {
+        "vid": "9886",
+        "pid": "0050",
+        "wired_pid": ""
+      },
+      {
+        "vid": "9886",
+        "pid": "004F",
+        "wired_pid": ""
       }
     ],
     "products": [
       "a30",
       "astro"
     ],
-    "keywords": "ASTRO A30 LIGHTSPEED 9886 0062 耳机"
+    "keywords": "ASTRO A30 LIGHTSPEED 9886 0062 0050 004F 耳机"
   },
   "razer-nari-essential": {
     "id": "razer-nari-essential",
@@ -12513,11 +12539,11 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       {
         "vid": "3662",
         "pid": "2012",
-        "wired_pid": ""
+        "wired_pid": "2011"
       }
     ],
     "products": [],
-    "keywords": "PWNage Symm 3 2012 鼠标",
+    "keywords": "PWNage Symm 3 2011 2012 鼠标",
     "id": "pwnage-symm-3"
   },
   "pulsar-link-2": {
@@ -13552,6 +13578,25 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     ],
     "keywords": "御斧 ROYALAXE Y98 键盘 艾酷 Akko"
   },
+  "akko-royalaxe-2g4-kb": {
+    "id": "akko-royalaxe-2g4-kb",
+    "label": "艾酷 Akko / 御斧 ROYALAXE 2.4G 键盘（25A7:2420 接收器）",
+    "vendor": "艾酷 Akko",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "akko-hfd-receiver",
+    "known_ids": [
+      {
+        "vid": "25A7",
+        "pid": "2420",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "2.4g wireless device"
+    ],
+    "keywords": "艾酷 Akko 御斧 ROYALAXE 2.4G 键盘 接收器 25A7 2420"
+  },
   "xiaomi-mi-mouse-4-pro": {
     "label": "小米 Xiaomi Mi Mouse 4 Pro 鼠标",
     "vendor": "小米 Xiaomi",
@@ -13706,6 +13751,26 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "g3"
     ],
     "keywords": "戴灵 DaiLing G3 耳机 竹林鸟 ZhuAudio 3654 5055"
+  },
+  "dailing-g4": {
+    "id": "dailing-g4",
+    "label": "戴灵 DaiLing G4 耳机",
+    "vendor": "戴灵 DaiLing",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "dailing-g4",
+    "known_ids": [
+      {
+        "vid": "3654",
+        "pid": "4255",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "dailing",
+      "g4"
+    ],
+    "keywords": "戴灵 DaiLing G4 耳机 3654 4255"
   },
   "durgod-k330w": {
     "label": "杜伽 DURGOD K330W 键盘",
@@ -18187,7 +18252,7 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "id": "p12b-atk-vxe-nordic54-373b-12dc"
   },
   "p12b-feature-0x83-generic-3662-2004": {
-    "label": "PWNage StormBreaker 鼠标",
+    "label": "PWNage StormBreaker Max CF 鼠标",
     "vendor": "PWNage",
     "icon": "mouse",
     "link": "2.4G",
@@ -18195,12 +18260,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "known_ids": [
       {
         "vid": "3662",
-        "pid": "2004",
-        "wired_pid": ""
+        "pid": "2003",
+        "wired_pid": "2004"
       }
     ],
     "products": [],
-    "keywords": "PWNage StormBreaker 鼠标 3662 2004",
+    "keywords": "PWNage StormBreaker Max CF 鼠标 3662 2003 2004",
     "id": "p12b-feature-0x83-generic-3662-2004"
   },
   "p12b-feature-0x83-generic-3662-2006": {
@@ -18212,12 +18277,12 @@ const COMMUNITY_MODELS_JSON: &str = r#"
     "known_ids": [
       {
         "vid": "3662",
-        "pid": "2006",
-        "wired_pid": ""
+        "pid": "2005",
+        "wired_pid": "2006"
       }
     ],
     "products": [],
-    "keywords": "PWNage Trinity CF 鼠标 3662 2006",
+    "keywords": "PWNage Trinity CF 鼠标 3662 2005 2006",
     "id": "p12b-feature-0x83-generic-3662-2006"
   },
   "p12b-feature-0x83-generic-2022-2865": {
@@ -29006,7 +29071,9 @@ const COMMUNITY_MODELS_JSON: &str = r#"
         "wired_pid": ""
       }
     ],
-    "products": [],
+    "products": [
+      "2.4g wireless keyboard"
+    ],
     "keywords": "艾酷 Akko 魔极客 MonsGeek 2.4G 键盘 3151 5038",
     "id": "akko-monsgeek-2g4-kb"
   },
@@ -34490,6 +34557,263 @@ const COMMUNITY_MODELS_JSON: &str = r#"
       "xtrfy k63w"
     ],
     "keywords": "CHERRY 樱桃 XTRFY K63W Pro 键盘 046A 0144 0142"
+  },
+  "aula-f99-nonpro": {
+    "label": "狼蛛 AULA F99 普通版 键盘",
+    "vendor": "狼蛛 AULA",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "aula-f99-nonpro",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "FA09",
+        "wired_pid": ""
+      }
+    ],
+    "products": [],
+    "keywords": "AULA F99 非 Pro 狼蛛 键盘 0x00A4 164",
+    "model_code": 164,
+    "id": "aula-f99-nonpro"
+  },
+  "melgeek-made90-pw": {
+    "label": "蜜氪 MelGeek MADE90 PW 键盘",
+    "vendor": "蜜氪 MelGeek",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "melgeek-made90-pw",
+    "known_ids": [
+      {
+        "vid": "3854",
+        "pid": "0303",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "made90 pw",
+      "made90"
+    ],
+    "keywords": "蜜氪 MelGeek MADE90 PW 3854 0303 键盘",
+    "id": "melgeek-made90-pw"
+  },
+  "gamepower-ultima": {
+    "label": "GamePower ULTIMA 耳机",
+    "vendor": "GamePower",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "gamepower-ultima",
+    "known_ids": [
+      {
+        "vid": "0600",
+        "pid": "036C",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "ultima"
+    ],
+    "keywords": "GamePower ULTIMA 0600 036C 耳机",
+    "id": "gamepower-ultima"
+  },
+  "g-wolves-fenrir-pro-8k-wired": {
+    "label": "游狼 G-Wolves Fenrir Pro 8K Wireless Mouse-RS 鼠标（有线）",
+    "vendor": "游狼 G-Wolves",
+    "icon": "mouse",
+    "link": "USB",
+    "profile": "g-wolves-3619-wired",
+    "known_ids": [
+      {
+        "vid": "33E4",
+        "pid": "3619",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "fenrir pro 8k",
+      "fenrir pro"
+    ],
+    "keywords": "G-Wolves 游狼 Fenrir Pro 8K 3619 有线 鼠标",
+    "id": "g-wolves-fenrir-pro-8k-wired"
+  },
+  "betop-kp20-eb": {
+    "label": "北通 BETOP 鲲鹏 20 EB 手柄",
+    "vendor": "北通 BETOP",
+    "icon": "gamepad",
+    "link": "2.4G",
+    "profile": "betop-kp20-eb",
+    "known_ids": [
+      {
+        "vid": "20BC",
+        "pid": "5191",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "kp20 eb",
+      "kp20eb"
+    ],
+    "keywords": "BETOP 北通 鲲鹏 20 EB KP20EB 5191 手柄",
+    "id": "betop-kp20-eb"
+  },
+  "lunafury-type33evo": {
+    "label": "Lunafury TYPE33EVO 鼠标",
+    "vendor": "Lunafury",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "lunafury-type33evo",
+    "known_ids": [
+      {
+        "vid": "373E",
+        "pid": "0054",
+        "wired_pid": ""
+      },
+      {
+        "vid": "373E",
+        "pid": "0084",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "type33",
+      "lunafury"
+    ],
+    "keywords": "Lunafury TYPE33EVO TYPE33 373E 0054 0084 鼠标",
+    "id": "lunafury-type33evo"
+  },
+  "pwnage-stormbreaker-v2": {
+    "label": "PWNage StormBreaker V2 鼠标",
+    "vendor": "PWNage",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "feature-0x83-generic",
+    "known_ids": [
+      {
+        "vid": "3662",
+        "pid": "2001",
+        "wired_pid": "2002"
+      }
+    ],
+    "products": [
+      "stormbreaker v2"
+    ],
+    "keywords": "PWNage StormBreaker V2 鼠标 3662 2001 2002",
+    "id": "pwnage-stormbreaker-v2"
+  },
+  "pwnage-stormbreaker-v3": {
+    "label": "PWNage StormBreaker V3 鼠标",
+    "vendor": "PWNage",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "feature-0x83-generic",
+    "known_ids": [
+      {
+        "vid": "3662",
+        "pid": "2007",
+        "wired_pid": "2008"
+      }
+    ],
+    "products": [
+      "stormbreaker v3"
+    ],
+    "keywords": "PWNage StormBreaker V3 鼠标 3662 2007 2008",
+    "id": "pwnage-stormbreaker-v3"
+  },
+  "pwnage-vanta": {
+    "label": "PWNage Vanta 鼠标",
+    "vendor": "PWNage",
+    "icon": "mouse",
+    "link": "2.4G",
+    "profile": "feature-0x83-generic",
+    "known_ids": [
+      {
+        "vid": "3662",
+        "pid": "200A",
+        "wired_pid": "200B"
+      }
+    ],
+    "products": [
+      "vanta"
+    ],
+    "keywords": "PWNage Vanta 鼠标 3662 200A 200B",
+    "id": "pwnage-vanta"
+  },
+  "skullcandy-crusher-plyr-720x": {
+    "label": "骷髅头 Skullcandy Crusher PLYR 720X 耳机",
+    "vendor": "骷髅头 Skullcandy",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "audeze-maxwell",
+    "known_ids": [
+      {
+        "vid": "34F0",
+        "pid": "5320",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "720x",
+      "crusher"
+    ],
+    "keywords": "Skullcandy Crusher PLYR 720X 5320 骷髅头",
+    "id": "skullcandy-crusher-plyr-720x"
+  },
+  "skullcandy-slyr-xbox": {
+    "label": "骷髅头 Skullcandy SLYR Xbox 耳机",
+    "vendor": "骷髅头 Skullcandy",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "audeze-maxwell",
+    "known_ids": [
+      {
+        "vid": "34F0",
+        "pid": "3221",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "slyr"
+    ],
+    "keywords": "Skullcandy SLYR Xbox 3221 骷髅头",
+    "id": "skullcandy-slyr-xbox"
+  },
+  "skullcandy-slyr-ps": {
+    "label": "骷髅头 Skullcandy SLYR PS 耳机",
+    "vendor": "骷髅头 Skullcandy",
+    "icon": "headset",
+    "link": "2.4G",
+    "profile": "audeze-maxwell",
+    "known_ids": [
+      {
+        "vid": "34F0",
+        "pid": "3223",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "slyr"
+    ],
+    "keywords": "Skullcandy SLYR PS 3223 骷髅头",
+    "id": "skullcandy-slyr-ps"
+  },
+  "vxe-v87": {
+    "label": "威界 VXE V87 2.4G 键盘",
+    "vendor": "威界 VXE",
+    "icon": "keyboard",
+    "link": "2.4G",
+    "profile": "mchose-kb",
+    "known_ids": [
+      {
+        "vid": "3554",
+        "pid": "FA09",
+        "wired_pid": ""
+      }
+    ],
+    "products": [
+      "vxe v87 2.4g dongle",
+      "vxe v87"
+    ],
+    "keywords": "威界 VXE V87 2.4G dongle 3554 FA09 键盘",
+    "id": "vxe-v87"
   }
 }
 "#;
@@ -34931,6 +35255,66 @@ mod tests {
     }
 
     #[test]
+    fn issue27_mchose_k99_05ac_024f_resolves_by_code_and_keeps_read_filter() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let profile = &profiles["mchose-kb"];
+        assert!(profile.request.read_matching, "保留回包过滤");
+        assert!(
+            profile
+                .known_ids
+                .iter()
+                .any(|id| id.vid == "05AC" && id.pid == "024F")
+        );
+        let k99 = models.get("mchose-k99").expect("缺少 K99 型号");
+        assert_eq!(k99.model_code, Some(0x0077));
+        assert!(
+            k99.known_ids
+                .iter()
+                .any(|id| id.vid == "05AC" && id.pid == "024F")
+        );
+        let picked = pick(
+            "05AC",
+            "024F",
+            "",
+            Some(0x0077),
+            "2.4G Wireless Receiver",
+            &models,
+        );
+        assert_eq!(
+            picked.selected.map(|model| model.id.as_str()),
+            Some("mchose-k99")
+        );
+        // 共享 PID 的自动协议归属不变，AULA/GANSS/Lofree/SONiX 不受影响。
+        assert_eq!(
+            crate::battery::profiles::for_ids("05AC", "024F", "", &profiles)
+                .map(|profile| profile.id.as_str()),
+            Some("aula-f108")
+        );
+    }
+
+    #[test]
+    fn dailing_g4_model_resolves_its_profile() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+        let g4 = models.get("dailing-g4").expect("缺少戴灵 G4 型号");
+        assert_eq!(g4.label, "戴灵 DaiLing G4 耳机");
+        assert_eq!(g4.profile, "dailing-g4");
+        assert!(
+            g4.known_ids
+                .iter()
+                .any(|id| id.vid == "3654" && id.pid == "4255")
+        );
+        let picked = pick("3654", "4255", "", None, "DaiLing G4", &models);
+        assert_eq!(
+            picked.selected.map(|model| model.id.as_str()),
+            Some("dailing-g4")
+        );
+    }
+
+    #[test]
     fn issue23_devices_have_models_and_candidates() {
         let (profiles, errors) = crate::battery::profiles::load(&[]);
         assert!(errors.is_empty(), "{errors:?}");
@@ -35140,7 +35524,7 @@ mod tests {
                 pairs += 1;
             }
         }
-        assert_eq!(pairs, 190);
+        assert_eq!(pairs, 192, "astro-a30-f2 增加 0050/004F 两个 VID:PID 对");
         // 产品串挑选：单候选直接选定，多候选按产品名分流。
         let picked = pick("36BC", "0001", "", None, "Fractal Design Scape", &models);
         assert_eq!(
@@ -37548,5 +37932,131 @@ mod tests {
                 "{vid}:{pid} -> {expected_model}/{expected_profile}"
             );
         }
+    }
+
+    #[test]
+    fn plan19_new_devices_select_expected_models() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+
+        // 设备列表显示名：中英文品牌 + 中文品类；VXE 归并到既有「威界 VXE」。
+        for (id, label, vendor) in [
+            ("aula-f99-nonpro", "狼蛛 AULA F99 普通版 键盘", "狼蛛 AULA"),
+            ("melgeek-made90-pw", "蜜氪 MelGeek MADE90 PW 键盘", "蜜氪 MelGeek"),
+            ("gamepower-ultima", "GamePower ULTIMA 耳机", "GamePower"),
+            (
+                "g-wolves-fenrir-pro-8k-wired",
+                "游狼 G-Wolves Fenrir Pro 8K Wireless Mouse-RS 鼠标（有线）",
+                "游狼 G-Wolves",
+            ),
+            ("betop-kp20-eb", "北通 BETOP 鲲鹏 20 EB 手柄", "北通 BETOP"),
+            ("lunafury-type33evo", "Lunafury TYPE33EVO 鼠标", "Lunafury"),
+            ("pwnage-stormbreaker-v2", "PWNage StormBreaker V2 鼠标", "PWNage"),
+            ("pwnage-stormbreaker-v3", "PWNage StormBreaker V3 鼠标", "PWNage"),
+            ("pwnage-vanta", "PWNage Vanta 鼠标", "PWNage"),
+            (
+                "skullcandy-crusher-plyr-720x",
+                "骷髅头 Skullcandy Crusher PLYR 720X 耳机",
+                "骷髅头 Skullcandy",
+            ),
+            (
+                "skullcandy-slyr-xbox",
+                "骷髅头 Skullcandy SLYR Xbox 耳机",
+                "骷髅头 Skullcandy",
+            ),
+            (
+                "skullcandy-slyr-ps",
+                "骷髅头 Skullcandy SLYR PS 耳机",
+                "骷髅头 Skullcandy",
+            ),
+            ("vxe-v87", "威界 VXE V87 2.4G 键盘", "威界 VXE"),
+        ] {
+            assert_eq!(models[id].label, label, "{id} 显示名");
+            assert_eq!(models[id].vendor, vendor, "{id} 品牌");
+        }
+
+        // AULA F99 非 Pro / Pro 按型号码 164 / 344 分流。
+        let nonpro = pick("3554", "FA09", "", Some(164), "", &models);
+        assert_eq!(
+            nonpro.selected.map(|model| model.id.as_str()),
+            Some("aula-f99-nonpro")
+        );
+        assert_eq!(models["aula-f99-nonpro"].profile, "aula-f99-nonpro");
+        assert_eq!(models["aula-f99-nonpro"].model_code, Some(164));
+        let pro = pick("3554", "FA09", "", Some(344), "", &models);
+        assert_eq!(pro.selected.map(|model| model.id.as_str()), Some("aula-f99"));
+
+        // VXE V87 2.4G dongle 按产品串严格匹配，不扩大到所有 FA09。
+        let vxe = pick("3554", "FA09", "", None, "VXE V87 2.4G dongle", &models);
+        assert_eq!(vxe.selected.map(|model| model.id.as_str()), Some("vxe-v87"));
+        assert_eq!(models["vxe-v87"].profile, "mchose-kb");
+        let other = pick("3554", "FA09", "", None, "2.4G Wireless Receiver", &models);
+        assert_ne!(other.selected.map(|model| model.id.as_str()), Some("vxe-v87"));
+
+        for (vid, pid, expected_model, expected_profile) in [
+            ("1B1C", "0A73", "corsair-hs80-rgb-wireless", "corsair-bragi"),
+            ("9886", "0050", "astro-a30", "astro-a30-f2"),
+            ("9886", "004F", "astro-a30", "astro-a30-f2"),
+            ("34F0", "5320", "skullcandy-crusher-plyr-720x", "audeze-maxwell"),
+            ("34F0", "3311", "skullcandy-plyr", "audeze-maxwell"),
+            ("34F0", "3221", "skullcandy-slyr-xbox", "audeze-maxwell"),
+            ("34F0", "3223", "skullcandy-slyr-ps", "audeze-maxwell"),
+            ("3662", "2001", "pwnage-stormbreaker-v2", "feature-0x83-generic"),
+            ("3662", "2002", "pwnage-stormbreaker-v2", "feature-0x83-generic"),
+            ("3662", "2003", "p12b-feature-0x83-generic-3662-2004", "feature-0x83-generic"),
+            ("3662", "2004", "p12b-feature-0x83-generic-3662-2004", "feature-0x83-generic"),
+            ("3662", "2005", "p12b-feature-0x83-generic-3662-2006", "feature-0x83-generic"),
+            ("3662", "2006", "p12b-feature-0x83-generic-3662-2006", "feature-0x83-generic"),
+            ("3662", "2007", "pwnage-stormbreaker-v3", "feature-0x83-generic"),
+            ("3662", "2008", "pwnage-stormbreaker-v3", "feature-0x83-generic"),
+            ("3662", "200A", "pwnage-vanta", "feature-0x83-generic"),
+            ("3662", "200B", "pwnage-vanta", "feature-0x83-generic"),
+            ("3662", "2011", "pwnage-symm-3", "compx-report8"),
+            ("3662", "2012", "pwnage-symm-3", "compx-report8"),
+            ("33E4", "3619", "g-wolves-fenrir-pro-8k-wired", "g-wolves-3619-wired"),
+            ("20BC", "5191", "betop-kp20-eb", "betop-kp20-eb"),
+            ("3854", "0303", "melgeek-made90-pw", "melgeek-made90-pw"),
+            ("0600", "036C", "gamepower-ultima", "gamepower-ultima"),
+            ("373E", "0054", "lunafury-type33evo", "lunafury-type33evo"),
+            ("373E", "0084", "lunafury-type33evo", "lunafury-type33evo"),
+        ] {
+            let picked = pick(vid, pid, "", None, "", &models);
+            assert_eq!(
+                picked.selected.map(|model| model.id.as_str()),
+                Some(expected_model),
+                "{vid}:{pid}"
+            );
+            assert_eq!(
+                models[expected_model].profile, expected_profile,
+                "{vid}:{pid}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_pid_keyboard_models_match_receiver_product_strings() {
+        let (profiles, errors) = crate::battery::profiles::load(&[]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let models = load(&profiles);
+
+        let akko = pick("25A7", "2420", "", None, "2.4G Wireless Device", &models);
+        assert_eq!(
+            akko.selected.map(|model| model.id.as_str()),
+            Some("akko-royalaxe-2g4-kb")
+        );
+        assert_eq!(akko.candidates.len(), 4);
+
+        let specific = pick("25A7", "2420", "", None, "ROYALAXE Y98", &models);
+        assert_eq!(
+            specific.selected.map(|model| model.id.as_str()),
+            Some("royalaxe-y98")
+        );
+
+        let monsgeek = pick("3151", "5038", "", None, "2.4G Wireless Keyboard", &models);
+        assert_eq!(
+            monsgeek.selected.map(|model| model.id.as_str()),
+            Some("akko-monsgeek-2g4-kb")
+        );
     }
 }

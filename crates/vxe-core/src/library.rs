@@ -309,6 +309,8 @@ pub fn normalize_brand(vendor: &str) -> String {
         "PMO" => "WOB / PMO",
         "VGN / Fantech" => "VGN",
         "Royal Kludge" => "Royal Kludge / Bytech",
+        "MelGeek" => "蜜氪 MelGeek",
+        "VXE" => "威界 VXE",
         _ => trimmed,
     };
     if mapped.is_empty() {
@@ -1026,8 +1028,51 @@ mod tests {
         assert_eq!(normalize_brand("京东京造"), "京东京造 J.ZAO");
         assert_eq!(normalize_brand("多彩 / 英菲克"), "多彩 DELUX / 英菲克 Inphic");
         assert_eq!(normalize_brand("EPOS"), "音珀 EPOS");
+        assert_eq!(normalize_brand("MelGeek"), "蜜氪 MelGeek");
+        assert_eq!(normalize_brand("VXE"), "威界 VXE");
         assert_eq!(normalize_brand("  艾酷 Akko "), "艾酷 Akko");
         assert_eq!(normalize_brand(""), "其他");
+    }
+
+    #[test]
+    fn plan19_new_models_have_bilingual_names_and_search() {
+        let profiles = builtin_profiles();
+        let catalog = collect(&profiles, &[]);
+        let find = |label: &str| {
+            catalog
+                .entries
+                .iter()
+                .find(|entry| entry.label == label)
+                .unwrap_or_else(|| panic!("缺少型号 {label}"))
+        };
+        let melgeek = find("蜜氪 MelGeek MADE90 PW 键盘");
+        assert_eq!(melgeek.brand, "蜜氪 MelGeek");
+        for query in ["蜜氪", "MelGeek", "MADE90", "3854:0303"] {
+            assert!(
+                melgeek.matches(&parse_tokens(query)),
+                "蜜氪键盘应能按 {query} 搜索"
+            );
+        }
+        let vxe = find("威界 VXE V87 2.4G 键盘");
+        assert_eq!(vxe.brand, "威界 VXE");
+        for query in ["威界", "VXE", "V87", "3554:FA09"] {
+            assert!(
+                vxe.matches(&parse_tokens(query)),
+                "VXE V87 应能按 {query} 搜索"
+            );
+        }
+        assert!(
+            !catalog
+                .brands
+                .iter()
+                .any(|brand| brand == "VXE" || brand == "MelGeek"),
+            "中英文统一后不应出现拆分的 VXE / MelGeek 品牌分组"
+        );
+        // 没有通用中文名的品牌保留英文品牌 + 中文品类。
+        for label in ["GamePower ULTIMA 耳机", "Lunafury TYPE33EVO 鼠标"] {
+            let entry = find(label);
+            assert!(entry.brand.is_ascii());
+        }
     }
 
     #[test]

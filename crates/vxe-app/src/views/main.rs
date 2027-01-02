@@ -22,6 +22,7 @@
 
 mod gallery;
 mod minimal;
+mod update_panel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -284,6 +285,8 @@ pub struct MainView {
     settings_scroll: gpui::ScrollHandle,
     settings_scroll_offset: Pixels,
     settings_reset_seen: u64,
+    /// 最近一次已处理的「跳到设置页关于」请求序号。
+    settings_about_seen: u64,
     /// Pending `ui_scale` value (saved by the green filter pill).
     pending_ui_scale: Option<f32>,
     sound_names: Rc<[String]>,
@@ -299,6 +302,8 @@ pub struct MainView {
     hotkey_recording: bool,
     /// Two-click confirmation for `恢复默认设置`.
     reset_confirm: Rc<Cell<bool>>,
+    /// Two-click confirmation for `删除所有设备`.
+    delete_all_confirm: Rc<Cell<bool>>,
     /// Focus target of the settings page (hotkey recording key capture).
     settings_focus: gpui::FocusHandle,
     gallery: gallery::Gallery,
@@ -362,6 +367,10 @@ pub struct MainView {
     anim_page_orbs: bool,
     /// The 1330 ms header refresh spin is still playing.
     anim_spin: bool,
+    /// 更新面板的旋转图标 / 骨架微光正在播放（检查中、下载中、校验中、替换中、重启中）。
+    anim_update_busy: bool,
+    /// 上次渲染的更新阶段分组键；设置页内阶段切换（含首次显示/成功面板）时滚到底部。
+    last_update_scroll_key: u8,
     /// Reversible icon animation players (menu / trash) keyed by element id.
     icon_lotties: HashMap<String, LottiePlay>,
     /// Post-drop FLIP offsets (design px) keyed by device id.
@@ -387,6 +396,7 @@ impl MainView {
         expected_viewport: Rc<Cell<(f32, f32)>>,
     ) -> Self {
         let state_reset_revision = state.read(cx).settings_reset_revision;
+        let settings_about_seen = state.read(cx).settings_about_request;
         let snap = snapshot(state.read(cx));
         let observation = cx.observe(&state, |_view, _state, cx| cx.notify());
         let visible_view = cx.weak_entity();
@@ -624,6 +634,7 @@ impl MainView {
             settings_scroll: gpui::ScrollHandle::new(),
             settings_scroll_offset: px(0.0),
             settings_reset_seen: state_reset_revision,
+            settings_about_seen,
             pending_ui_scale: None,
             sound_names: vxe_win::sound::sound_names(&crate::shell::alert_sound_dirs()).into(),
             settings_fields: SettingsFields {
@@ -638,6 +649,7 @@ impl MainView {
             hotkey_rebind_error: None,
             hotkey_recording: false,
             reset_confirm: Rc::new(Cell::new(false)),
+            delete_all_confirm: Rc::new(Cell::new(false)),
             settings_focus: cx.focus_handle(),
             gallery: gallery::Gallery::default(),
             device_scroll: ScrollViewState::default(),
@@ -674,6 +686,8 @@ impl MainView {
             anim_ticker: false,
             anim_page_orbs: false,
             anim_spin: false,
+            anim_update_busy: false,
+            last_update_scroll_key: 0,
             icon_lotties: HashMap::new(),
             flip_settles: HashMap::new(),
             rail_pillar: None,
@@ -1259,7 +1273,7 @@ impl MainView {
 
     /// Whether the view needs 60 fps frames (orb ripples / header spin / refresh ripple).
     fn anim_wanted(&self) -> bool {
-        self.anim_page_orbs || self.anim_spin || self.anim_refresh
+        self.anim_page_orbs || self.anim_spin || self.anim_refresh || self.anim_update_busy
     }
 
     fn schedule_scroll_hide(&mut self, cx: &mut Context<Self>) {
@@ -1377,6 +1391,7 @@ impl MainView {
         state: &Entity<AppState>,
         entity: &Entity<MainView>,
         now: f64,
+        update: &crate::services::update::UpdatePhase,
     ) -> AnyElement {
         match snap.page {
             MainPage::Summary if snap.ui_style == "gallery" => {
@@ -1466,7 +1481,10 @@ impl MainView {
                     tray_expand_progress,
                     taskbar_expand_progress,
                     self.reset_confirm.clone(),
+                    self.delete_all_confirm.clone(),
                     &self.sound_names,
+                    update,
+                    now,
                 )
                 .into_any_element()
             }
@@ -2119,6 +2137,26 @@ impl Render for MainView {
             .map(vxe_ui::motion::refresh_spin_rotation)
             .unwrap_or(0.0);
         self.anim_spin = spin_active;
+        let update_phase = self.state.read(cx).update.phase.clone();
+        let update_toast = self
+            .state
+            .read(cx)
+            .update
+            .visible_toast()
+            .map(str::to_owned);
+        self.anim_update_busy = update_phase.is_busy();
+        let update_scroll_key = update_panel::update_scroll_key(&update_phase);
+        if snap.page == MainPage::Settings {
+            let about_request = self.state.read(cx).settings_about_request;
+            if about_request != self.settings_about_seen {
+                self.settings_about_seen = about_request;
+                self.settings_scroll.scroll_to_bottom();
+            }
+            if update_scroll_key != 0 && update_scroll_key != self.last_update_scroll_key {
+                self.settings_scroll.scroll_to_bottom();
+            }
+            self.last_update_scroll_key = update_scroll_key;
+        }
         if !self.anim_ticker && self.anim_wanted() && window.is_visible() {
             self.anim_ticker = true;
             cx.spawn_in(window, async move |weak, cx| {
@@ -2369,6 +2407,8 @@ impl Render for MainView {
             tokens,
             style,
             &entity,
+            &state,
+            &update_phase,
             &self.theme_button_bounds,
             &self.refresh_button_bounds,
             sun_amount,
@@ -2402,6 +2442,7 @@ impl Render for MainView {
                         &state,
                         &entity,
                         now,
+                        &update_phase,
                     )
                 })
                 .unwrap_or_else(|| div().into_any_element());
@@ -2471,6 +2512,16 @@ impl Render for MainView {
                 crate::state::DiagOrigin::Main,
             )
         };
+        let restart_layer = update_panel::restart_overlay(
+            snap.theme,
+            metrics,
+            tokens,
+            window.scale_factor(),
+            &update_phase,
+            now,
+        );
+        let toast_layer =
+            update_panel::toast_layer(metrics, tokens, update_toast.as_deref());
         window_motion::wrap(
             div()
                 .relative()
@@ -2531,7 +2582,9 @@ impl Render for MainView {
                             BoxShadow::new(px(0.0), px(metrics.s(1.0)), rim).inset(),
                         ]),
                 )
-                .when_some(diag_layer, |el, layer| el.child(layer)),
+                .when_some(diag_layer, |el, layer| el.child(layer))
+                .when_some(restart_layer, |el, layer| el.child(layer))
+                .when_some(toast_layer, |el, layer| el.child(layer)),
             &motion,
             metrics,
         )
@@ -2698,6 +2751,7 @@ struct SnapshotData {
     alert_scale: f32,
     alert_sound: bool,
     alert_sound_file: String,
+    update_frequency: String,
     alert_title: String,
     alert_subtitle: String,
     alert_pos: Option<(i32, i32)>,
@@ -2817,6 +2871,7 @@ fn snapshot_data(state: &AppState) -> SnapshotData {
         alert_scale: state.store.alert_scale() as f32,
         alert_sound: state.store.alert_sound(),
         alert_sound_file: state.store.alert_sound_file(),
+        update_frequency: state.store.update_frequency().to_owned(),
         alert_title: state
             .store
             .get("alert_title")
@@ -3223,6 +3278,8 @@ fn header(
     tokens: &'static Tokens,
     style: ControlStyle,
     view: &Entity<MainView>,
+    state: &Entity<AppState>,
+    update: &crate::services::update::UpdatePhase,
     theme_button_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
     refresh_button_bounds: &Rc<Cell<Option<Bounds<Pixels>>>>,
     sun_amount: f32,
@@ -3262,6 +3319,21 @@ fn header(
     let refresh_bounds_prepaint = refresh_button_bounds.clone();
     let edit_view = view.clone();
     let refresh_view = view.clone();
+    // 更新提示胶囊只出现在总览页、且仅在已发现新版本时渲染。
+    let update_hint = if snap.page == MainPage::Summary {
+        update.pending_release().map(|release| {
+            update_panel::overview_update_capsule(
+                metrics,
+                tokens,
+                state,
+                &release.version,
+                // 内容区变窄时省略版本号，给「添加设备」和页标题留出空间。
+                content_w < 700.0,
+            )
+        })
+    } else {
+        None
+    };
 
     let actions = div()
         .occlude()
@@ -3271,6 +3343,7 @@ fn header(
         .flex()
         .items_center()
         .gap(style.px(4.0))
+        .when_some(update_hint, |el, hint| el.child(hint))
         .when(show_library, move |el| {
             el.child(feedback_button(style, compact_add))
         })
@@ -7341,7 +7414,7 @@ fn about_version_pill(metrics: Metrics, accent: Hsla, light: bool) -> impl IntoE
     let line_hover = accent_rgba.opacity(if light { 0.52 } else { 0.58 });
     let ring_rest = accent_rgba.opacity(0.0);
     let ring_hover = accent_rgba.opacity(if light { 0.10 } else { 0.12 });
-    let version = "v3.7.4";
+    let version = "v3.7.5";
     hover_fade("settings-about-version", 180.0, move |progress| {
         let bg: Hsla = lerp_color(bg_rest, bg_hover, progress).into();
         let line: Hsla = lerp_color(line_rest, line_hover, progress).into();
@@ -7489,6 +7562,7 @@ fn about_action_buttons(metrics: Metrics) -> impl IntoElement {
     div()
         .flex()
         .items_center()
+        .justify_end()
         .gap(px(metrics.s(32.0)))
         .child(about_qq_button(metrics))
         .child(about_github_button(metrics))
@@ -7500,11 +7574,17 @@ fn settings_about_card(
     tokens: &'static Tokens,
     textures: &GlassTextures,
     window_size: (f32, f32),
+    state: &Entity<AppState>,
+    update: &crate::services::update::UpdatePhase,
+    frequency: &str,
+    now: f64,
 ) -> impl IntoElement {
+    let style = ControlStyle::new(*theme, metrics);
     let ink: Hsla = tokens.ink().into();
     let ink3: Hsla = tokens.ink3().into();
     let accent: Hsla = tokens.accent().into();
     let light = tokens.theme().is_light();
+    let show_update = !matches!(update, crate::services::update::UpdatePhase::Idle);
     glass_card(
         theme,
         metrics,
@@ -7514,43 +7594,63 @@ fn settings_about_card(
         div()
             .w_full()
             .min_h(px(metrics.s(96.0)))
+            .pt(px(metrics.s(18.0)))
             .px(px(metrics.s(24.0)))
-            .py(px(metrics.s(18.0)))
+            .pb(px(metrics.s(20.0)))
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(metrics.s(16.0)))
+            .flex_col()
+            .items_stretch()
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(0.0))
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .gap(px(metrics.s(8.0)))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(metrics.s(16.0)))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w(px(0.0))
                             .flex()
-                            .items_center()
-                            .gap(px(metrics.s(10.0)))
-                            .child(tracked_text(
-                                "VXE",
-                                TextSpec::new(FONT_BODY, 20.0, FontWeight::BOLD).scaled(metrics),
-                                0.02,
-                                ink,
-                            ))
-                            .child(about_version_pill(metrics, accent, light)),
+                            .flex_col()
+                            .gap(px(metrics.s(8.0)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(px(metrics.s(8.0)))
+                                    .child(tracked_text(
+                                        "VXE",
+                                        TextSpec::new(FONT_BODY, 20.0, FontWeight::BOLD)
+                                            .scaled(metrics),
+                                        0.02,
+                                        ink,
+                                    ))
+                                    .child(about_version_pill(metrics, accent, light))
+                                    .when(update.is_success(), |el| {
+                                        el.child(update_panel::updated_tag(metrics, tokens))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_BODY)
+                                    .text_size(px(metrics.font(14.0)))
+                                    .line_height(px(metrics.s(21.0)))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(ink3)
+                                    .child(ABOUT_DESCRIPTION),
+                            ),
                     )
-                    .child(
-                        div()
-                            .font_family(FONT_BODY)
-                            .text_size(px(metrics.font(14.0)))
-                            .line_height(px(metrics.s(21.0)))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(ink3)
-                            .child(ABOUT_DESCRIPTION),
-                    ),
+                    .child(about_action_buttons(metrics)),
             )
-            .child(about_action_buttons(metrics)),
+            .when(show_update, |el| {
+                el.child(update_panel::divider(metrics, tokens))
+                    .child(update_panel::update_area(metrics, tokens, state, update, now))
+            })
+            .child(update_panel::about_footer(
+                metrics, tokens, state, update, frequency, now, style,
+            )),
     )
 }
 
@@ -8116,7 +8216,10 @@ fn settings_page(
     tray_expand_progress: f32,
     taskbar_expand_progress: f32,
     reset_confirm: Rc<Cell<bool>>,
+    delete_all_confirm: Rc<Cell<bool>>,
     sound_names: &Rc<[String]>,
+    update: &crate::services::update::UpdatePhase,
+    now: f64,
 ) -> Div {
     let ink: Hsla = tokens.ink().into();
     let ink3: Hsla = tokens.ink3().into();
@@ -9718,7 +9821,8 @@ fn settings_page(
         16.0,
         div()
             .w_full()
-            .h(px(metrics.s(SETTINGS_CONFIG_H)))
+            .min_h(px(metrics.s(SETTINGS_CONFIG_H)))
+            .py(px(metrics.s(14.0)))
             .pr(px(metrics.s(18.0)))
             .pl(px(metrics.s(24.0)))
             .flex()
@@ -9727,6 +9831,7 @@ fn settings_page(
             .gap(px(metrics.s(12.0)))
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .flex_col()
                     .gap(px(metrics.s(8.0)))
@@ -9744,32 +9849,67 @@ fn settings_page(
                             .max_w(px(metrics.s(520.0)))
                             .truncate()
                             .pb(px(metrics.s(2.0)))
-                            .child(div()
-                                .font_family(FONT_BODY)
-                                .text_size(px(metrics.font(13.0)))
-                                .line_height(px(metrics.font(13.0) * 1.45))
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(ink3)
-                                .child(display_path)),
+                            .child(
+                                div()
+                                    .font_family(FONT_BODY)
+                                    .text_size(px(metrics.font(13.0)))
+                                    .line_height(px(metrics.font(13.0) * 1.45))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(ink3)
+                                    .child(display_path),
+                            ),
                     ),
             )
             .child({
                 let reset_view = view.clone();
+                let delete_view = view.clone();
+                let open_view = view.clone();
+                let reset_for_reset = reset_confirm.clone();
+                let delete_for_reset = delete_all_confirm.clone();
+                let delete_for_delete = delete_all_confirm.clone();
+                let reset_for_delete = reset_confirm.clone();
+                let reset_for_open = reset_confirm.clone();
+                let delete_for_open = delete_all_confirm.clone();
+                let has_devices = snap.devices > 0;
+                let reset_label = reset_confirm_label(reset_confirm.get());
+                let delete_label =
+                    delete_all_confirm_label(delete_all_confirm.get() && has_devices);
                 div()
                     .flex()
                     .items_center()
+                    .justify_end()
+                    .flex_wrap()
                     .gap(px(metrics.s(10.0)))
                     .child(settings_pill(
                         "settings-reset",
-                        reset_confirm_label(reset_confirm.get()),
+                        reset_label,
                         false,
                         move |_, _, cx| {
-                            if !reset_confirm.get() {
-                                reset_confirm.set(true);
+                            if !reset_for_reset.get() {
+                                reset_for_reset.set(true);
+                                delete_for_reset.set(false);
                                 cx.notify(reset_view.entity_id());
                             } else {
-                                reset_confirm.set(false);
+                                reset_for_reset.set(false);
+                                cx.notify(reset_view.entity_id());
                                 crate::state::send_global_action(AppAction::ResetSettings);
+                            }
+                        },
+                        style,
+                    ))
+                    .child(settings_pill(
+                        "settings-delete-all-devices",
+                        delete_label,
+                        !has_devices,
+                        move |_, _, cx| {
+                            if !delete_for_delete.get() {
+                                delete_for_delete.set(true);
+                                reset_for_delete.set(false);
+                                cx.notify(delete_view.entity_id());
+                            } else {
+                                delete_for_delete.set(false);
+                                cx.notify(delete_view.entity_id());
+                                crate::state::send_global_action(AppAction::DeleteAllDevices);
                             }
                         },
                         style,
@@ -9778,7 +9918,12 @@ fn settings_page(
                         "settings-open-config",
                         "打开目录",
                         false,
-                        |_, _, _| crate::state::send_global_action(AppAction::OpenConfigDir),
+                        move |_, _, cx| {
+                            reset_for_open.set(false);
+                            delete_for_open.set(false);
+                            cx.notify(open_view.entity_id());
+                            crate::state::send_global_action(AppAction::OpenConfigDir);
+                        },
                         style,
                     ))
             }),
@@ -9885,7 +10030,17 @@ fn settings_page(
         style,
     );
     let card_hotkey = settings_card(theme, metrics, textures, window_size, hotkey_row);
-    let card_about = settings_about_card(theme, metrics, tokens, textures, window_size);
+    let card_about = settings_about_card(
+        theme,
+        metrics,
+        tokens,
+        textures,
+        window_size,
+        state,
+        update,
+        &snap.update_frequency,
+        now,
+    );
 
     // ---- Scrollable column ------------------------------------------------
     let content = div()
@@ -10259,6 +10414,14 @@ fn reset_confirm_label(confirmed: bool) -> &'static str {
     }
 }
 
+fn delete_all_confirm_label(confirmed: bool) -> &'static str {
+    if confirmed {
+        "再次点击确认"
+    } else {
+        "删除所有设备"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10267,6 +10430,12 @@ mod tests {
     fn reset_button_requires_a_second_click() {
         assert_eq!(reset_confirm_label(false), "恢复默认设置");
         assert_eq!(reset_confirm_label(true), "再次点击确认");
+    }
+
+    #[test]
+    fn delete_all_button_requires_a_second_click() {
+        assert_eq!(delete_all_confirm_label(false), "删除所有设备");
+        assert_eq!(delete_all_confirm_label(true), "再次点击确认");
     }
 
     #[test]
@@ -11093,6 +11262,10 @@ mod tests {
         assert_eq!(VXE_GITHUB_URL, "https://github.com/xuexinxs/VXE");
         assert_eq!(VXE_QQ_GROUP_URL, "https://qm.qq.com/q/IizqHLKTuY");
         assert_eq!(VXE_RELEASES_URL, "https://github.com/xuexinxs/VXE/releases");
+        assert_eq!(
+            crate::services::update::CURRENT_VERSION,
+            env!("VXE_VERSION")
+        );
         assert!(env!("VXE_VERSION").starts_with('v'));
         assert!(!ABOUT_DESCRIPTION.is_empty());
         assert!(GITHUB_MARK_PATH.starts_with("M165.9"));

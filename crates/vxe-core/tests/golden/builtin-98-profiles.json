@@ -7948,7 +7948,7 @@
   "schema_version": 1,
   "source": "builtin-snapshot",
   "enabled": true,
-  "notes": "同族接收器共用帧：回包 13 4A 01 00 02…，电量 offset 5、offset 6=16 充电；会话 ACK 型号码分流（K98=0x0212、F99=0x0158），读协议相同。",
+  "notes": "同族接收器共用帧：回包 13 4A 01 00 02…，电量 offset 5、offset 6=16 充电；会话 ACK 型号码分流（K98=0x0212、F99=0x0158），读协议相同。05AC:024F 是 K99 2.4G 接收器（型号码 0x0077）：read_matching 下 PID 必须在 known_ids 里才会被读取，故列入；自动归属仍按 for_ids 字典序取 aula-f108，不影响其它 05AC:024F 品牌。",
   "known_ids": [
     {
       "vid": "3554",
@@ -7963,6 +7963,11 @@
     {
       "vid": "3837",
       "pid": "201B",
+      "wired_pid": ""
+    },
+    {
+      "vid": "05AC",
+      "pid": "024F",
       "wired_pid": ""
     }
   ],

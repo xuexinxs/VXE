@@ -1,7 +1,7 @@
 <h1 align="center"><img src="VXES/app_tray_gray.png" width="56" alt="VXE 图标" align="absmiddle" /> VXE</h1>
 <p align="center">
   查看 Windows 已连接设备电量的托盘工具，支持无线鼠标、键盘、耳机与手柄。<br />
-  可在托盘图标或任务栏系统托盘旁显示电量；通过 HID 2.4G、蓝牙系统属性与 XInput 读取，所有解析在本机完成，不联网、无遥测。
+  可在托盘图标或任务栏系统托盘旁显示电量；通过 HID 2.4G、蓝牙系统属性与 XInput 读取，所有解析在本机完成。无遥测；默认每次启动及按「更新频率」自动检查更新（可设为「从不」关闭），仅检查更新或下载更新时访问 GitHub Releases。
 </p>
 
 <p align="center">
@@ -69,7 +69,7 @@
 2. **测试反馈**：选中设备后点「试读」验证；未识别或读数异常时点状态行右侧「测试反馈」，选择普通测试（≤ 3 秒）或全量测试（≤ 30 秒），只读当前设备、不写配置。
 3. **日志与反馈**：测试完成后日志写入 exe 同目录（`diag-normal-设备名.txt` / `diag-full-设备名.txt`，上限 1 MB），可点击日志位置打开目录，或一键打开反馈收集表；不自动上传日志。
 
-设备页卡片右上角「诊断并反馈」复用同一套弹层与测试窗口；设备页右上角「问题反馈」与设置页「关于」可直接打开反馈收集表 / 查看版本与 GitHub。
+设备页卡片右上角「诊断并反馈」复用同一套弹层与测试窗口；设备页右上角「问题反馈」与设置页「关于」可直接打开反馈收集表 / 查看版本、检查更新与 GitHub。
 
 ## 柔光波纹刷新
 
@@ -280,7 +280,7 @@
 | 旋刚 Sharkoon | 旋刚 Sharkoon SGM50W 鼠标 | HID 写读 |
 | Lunacy | Lunacy Louder 耳机<br>Lunacy One 鼠标 | HID 写读 |
 | MAMBASNAKE | MAMBASNAKE M3 鼠标 | 被动监听 |
-| 戴灵 DaiLing | 戴灵 DaiLing G3 耳机 | HID 写读 |
+| 戴灵 DaiLing | 戴灵 DaiLing G3 耳机<br>戴灵 DaiLing G4 耳机 | HID 写读 |
 | 贱驴 JamesDonkey | 贱驴 JamesDonkey A3 HE 键盘 | HID 写读 |
 | CIDOO | CIDOO QK104 Pro 键盘<br>CIDOO QK61 键盘<br>CIDOO QK75 键盘 | HID 写读 |
 | EPOMAKER | EPOMAKER P75 键盘<br>EPOMAKER Galaxy100 键盘<br>EPOMAKER TIDE 75 键盘 | HID 写读 |
@@ -299,6 +299,23 @@
 部分键盘与鼠标共用公版接收器 VID/PID，软件会先读取会话 ACK 型号码，再选择对应协议；也可以在添加设备窗口的型号选择器中手动指定型号，或点击「测试反馈」生成日志排查识别问题。需要新增或覆盖协议时，可将外置协议 JSON 放入 `device_profiles` 目录（`schema_version = 1`）。
 
 </details>
+
+## 检查更新与发布清单
+
+设置页「关于」卡片提供「检查更新」胶囊：每次启动自动检查一次，仅「更新频率」设为「从不」时跳过，不受所选时间间隔影响；运行中再按「更新频率」（每6小时 / 每12小时 / 每天）定期检查，也可随时手动检查。发现新版本后，总览页「添加设备」左侧会出现更新提示胶囊（仅发现更新后出现），点击跳到设置页最下方的「关于」条目；托盘图标存在且可见时闪烁提示一次（沿用托盘的闪烁样式与时长设置）。检查优先读取 `https://github.com/xuexinxs/VXE/releases/latest/download/latest.json`，静态清单 404 / 不可用时回退 GitHub API `/repos/xuexinxs/VXE/releases/latest`。检查与下载走 WinHTTP（尝试跟随系统代理），只允许 HTTPS 与固定主机白名单（`github.com`、`api.github.com`、`objects.githubusercontent.com`、`release-assets.githubusercontent.com`），最多 5 次重定向、下载上限 64 MB，User-Agent 为 `VXE/<版本>`，不发送设备信息或遥测。
+
+发现新版本后，下载到 exe 同目录的 `VXE.update.exe`，核对大小与 SHA-256（来自 `latest.json`、API 资产 `digest` 或 `SHA256SUMS.txt`；拿不到可验证 SHA-256 时不会下载安装，并提示前往发布页）。校验通过后按「旧 `VXE.exe` → `VXE.exe.old` → 写入新版 `VXE.exe` → 启动新版 → 旧进程退出」替换，任意一步失败自动回滚并提示；下次启动会清理遗留的 `VXE.exe.old` / `VXE.update.exe`。重启后新版首次打开设置页会显示「已更新」面板与本次更新说明。更新状态单独保存在 exe 同目录的 `update-state.json`（跳过版本、上次检查信息、待确认的成功记录），不写入设备配置。`target/debug`、`target/release` 或调试构建不提供应用内下载替换，只保留「前往发布页」。
+
+发布每个 GitHub Release 时需同时上传三个文件：`VXE.exe`、`latest.json`、`SHA256SUMS.txt`。Release 编译完成后生成清单：
+
+```powershell
+# 把新编译的 target/release/VXE.exe 复制为 release/VXE.exe 后执行
+powershell -File scripts/release-manifest.ps1 -Version v3.7.5 -Notes "新增 X 系列鼠标支持"
+# 多条更新说明（每行一条）：
+powershell -File scripts/release-manifest.ps1 -Version v3.7.5 -NotesPath notes.txt
+```
+
+脚本会从 `release/VXE.exe` 计算大小与 SHA-256，写出 `release/latest.json`（`version` / `url` / `size` / `sha256` / `notes`，可选 `published_at`）与 `release/SHA256SUMS.txt`。多个更新说明可写成多行文本传给 `-NotesPath notes.txt`。
 
 ## 项目参考
 

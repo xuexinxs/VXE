@@ -38,6 +38,7 @@ pub mod sound;
 pub mod stdhid;
 pub mod taskbar;
 pub mod tray;
+pub mod update_http;
 mod util;
 pub mod wgi;
 pub mod window_icon;

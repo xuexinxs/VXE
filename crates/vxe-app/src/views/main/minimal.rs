@@ -133,6 +133,60 @@ fn primary_button(
         .into_any_element()
 }
 
+/// 极简总览页页头的更新提示胶囊：仅在已发现新版本时由调用方渲染。
+fn update_hint_button(
+    pal: Pal,
+    metrics: Metrics,
+    state: &Entity<AppState>,
+    version: &str,
+    compact: bool,
+) -> AnyElement {
+    let version = version.to_owned();
+    let st = state.clone();
+    let mut inner = div().flex().items_center().gap(px(metrics.s(6.0)));
+    inner = inner.child(
+        svg()
+            .data(update_panel::ICON_CLOUD_DOWNLOAD.as_bytes())
+            .flex_none()
+            .size(px(metrics.s(14.0)))
+            .text_color(pal.accent),
+    );
+    inner = inner.child(txt(
+        "发现新版本",
+        12.5,
+        FontWeight::SEMIBOLD,
+        pal.accent,
+        metrics,
+    ));
+    if !compact {
+        inner = inner.child(num(version, 12.5, FontWeight::BOLD, pal.accent, metrics));
+    }
+    div()
+        .id("min-update-pill")
+        .flex_none()
+        .h(px(metrics.s(34.0)))
+        .px(px(metrics.s(11.0)))
+        .rounded_full()
+        .border_1()
+        .border_color(pal.accent.opacity(0.32))
+        .bg(pal.accent_soft)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| s.bg(pal.accent.opacity(0.20)))
+        .on_click(move |_, _, cx| {
+            let st = st.clone();
+            st.update(cx, |app, cx| {
+                app.open_settings_about();
+                cx.notify();
+                println!("[main] page -> {}", MainPage::Settings.label());
+            });
+        })
+        .child(inner)
+        .into_any_element()
+}
+
 fn ghost_button(
     id: String,
     label: impl Into<SharedString>,
@@ -1132,6 +1186,15 @@ impl MainView {
                 .update(cx, |field, cx| field.set_disabled(!enabled, cx));
         }
         let pal = pal(snap.theme);
+        let update_phase = state.read(cx).update.phase.clone();
+        let update_busy = update_phase.is_busy();
+        self.anim_update_busy = update_busy;
+        let about_request = self.state.read(cx).settings_about_request;
+        if page == MainPage::Settings && about_request != self.settings_about_seen {
+            self.settings_about_seen = about_request;
+            self.settings_scroll.scroll_to_bottom();
+        }
+        let update_now = now_ms();
         let fade = self.style_fade_opacity("minimal", cx);
         let motion = window_motion::frame(self.state.read(cx), SurfaceId::Main);
         let refresh_started = state.read(cx).refresh_started;
@@ -1241,6 +1304,20 @@ impl MainView {
 
         let mut actions = div().flex().items_center().gap(px(metrics.s(4.0)));
         if !is_settings {
+            if let Some(version) = update_phase
+                .pending_release()
+                .map(|release| release.version.clone())
+            {
+                // 窄窗口省略版本号，避免与左侧标题/「添加设备」按钮重叠。
+                let compact_update = width / metrics.zoom < 680.0;
+                actions = actions.child(update_hint_button(
+                    pal,
+                    metrics,
+                    &state,
+                    &version,
+                    compact_update,
+                ));
+            }
             actions = actions.child(Triggers::wrap(
                 "header-add",
                 primary_button(
@@ -1356,7 +1433,15 @@ impl MainView {
             .child(actions);
 
         let content = if is_settings {
-            self.minimal_settings_page(&snap, pal, metrics, &state, &view)
+            self.minimal_settings_page(
+                &snap,
+                pal,
+                metrics,
+                &state,
+                &view,
+                &update_phase,
+                update_now,
+            )
         } else {
             self.minimal_summary_page(&snap, pal, metrics, width, height)
         };
@@ -1389,7 +1474,7 @@ impl MainView {
 
         // Drive the refresh spin from the compositor's frame clock instead of a
         // 16 ms timer, matching the glass styles' smooth cadence.
-        if self.anim_spin {
+        if self.anim_spin || update_busy {
             window.request_animation_frame();
         }
         window_motion::wrap(root, &motion, metrics)
@@ -1637,6 +1722,7 @@ impl MainView {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn minimal_settings_page(
         &self,
         snap: &Snapshot,
@@ -1644,6 +1730,8 @@ impl MainView {
         metrics: Metrics,
         state: &Entity<AppState>,
         view: &Entity<MainView>,
+        update: &crate::services::update::UpdatePhase,
+        now: f64,
     ) -> AnyElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         let fold_display = self.fold_display;
@@ -2709,22 +2797,52 @@ impl MainView {
         {
             let path = vxe_core::config::config_path().display().to_string();
             let reset_confirm = self.reset_confirm.clone();
+            let delete_confirm = self.delete_all_confirm.clone();
             let reset_view = view.clone();
+            let delete_view = view.clone();
+            let open_view = view.clone();
+            let delete_for_reset = delete_confirm.clone();
+            let reset_for_delete = reset_confirm.clone();
+            let reset_for_open = reset_confirm.clone();
+            let delete_for_open = delete_confirm.clone();
+            let has_devices = snap.devices > 0;
+            let reset_label = reset_confirm_label(reset_confirm.get());
+            let delete_label = delete_all_confirm_label(delete_confirm.get() && has_devices);
             let mut ctrl = div().flex().items_center().gap(px(metrics.s(8.0)));
             ctrl = ctrl.child(ghost_button(
                 "min-reset".to_owned(),
-                reset_confirm_label(reset_confirm.get()),
+                reset_label,
                 true,
                 pal,
                 metrics,
                 move |_, _, cx| {
                     if !reset_confirm.get() {
                         reset_confirm.set(true);
+                        delete_for_reset.set(false);
                         cx.notify(reset_view.entity_id());
                     } else {
                         reset_confirm.set(false);
                         cx.notify(reset_view.entity_id());
                         crate::state::send_global_action(AppAction::ResetSettings);
+                    }
+                },
+            ));
+            ctrl = ctrl.child(ghost_button_state(
+                "min-delete-all-devices".to_owned(),
+                delete_label,
+                true,
+                !has_devices,
+                pal,
+                metrics,
+                move |_, _, cx| {
+                    if !delete_confirm.get() {
+                        delete_confirm.set(true);
+                        reset_for_delete.set(false);
+                        cx.notify(delete_view.entity_id());
+                    } else {
+                        delete_confirm.set(false);
+                        cx.notify(delete_view.entity_id());
+                        crate::state::send_global_action(AppAction::DeleteAllDevices);
                     }
                 },
             ));
@@ -2734,7 +2852,12 @@ impl MainView {
                 false,
                 pal,
                 metrics,
-                |_, _, _| crate::state::send_global_action(AppAction::OpenConfigDir),
+                move |_, _, cx| {
+                    reset_for_open.set(false);
+                    delete_for_open.set(false);
+                    cx.notify(open_view.entity_id());
+                    crate::state::send_global_action(AppAction::OpenConfigDir);
+                },
             ));
             rows.push(row(
                 "min-config-row",
@@ -2835,37 +2958,57 @@ impl MainView {
                 .min_h(px(metrics.s(56.0)))
                 .py(px(metrics.s(8.0)))
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(metrics.s(24.0)))
+                .flex_col()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w(px(0.0))
+                        .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(metrics.s(6.0)))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(metrics.s(24.0)))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w(px(0.0))
                                 .flex()
-                                .items_center()
-                                .gap(px(metrics.s(8.0)))
-                                .child(txt("VXE", 14.0, FontWeight::SEMIBOLD, pal.ink, metrics))
-                                .child(about_version_pill(
+                                .flex_col()
+                                .gap(px(metrics.s(6.0)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(metrics.s(8.0)))
+                                        .child(txt(
+                                            "VXE",
+                                            14.0,
+                                            FontWeight::SEMIBOLD,
+                                            pal.ink,
+                                            metrics,
+                                        ))
+                                        .child(about_version_pill(
+                                            metrics,
+                                            pal.accent,
+                                            snap.theme.is_light(),
+                                        )),
+                                )
+                                .child(wrapped(
+                                    ABOUT_DESCRIPTION,
+                                    12.0,
+                                    FontWeight::NORMAL,
+                                    pal.ink3,
                                     metrics,
-                                    pal.accent,
-                                    snap.theme.is_light(),
                                 )),
                         )
-                        .child(wrapped(
-                            ABOUT_DESCRIPTION,
-                            12.0,
-                            FontWeight::NORMAL,
-                            pal.ink3,
-                            metrics,
-                        )),
+                        .child(about_action_buttons(metrics)),
                 )
-                .child(about_action_buttons(metrics))
+                .child(update_panel::about_footer_minimal(
+                    metrics,
+                    pal,
+                    state,
+                    update,
+                    &snap.update_frequency,
+                    now,
+                ))
                 .into_any_element(),
         );
 

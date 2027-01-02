@@ -3063,7 +3063,8 @@ mod tests {
         assert_eq!(table["mchose-v9-headset"].label, "迈从 MCHOSE G9/S9/V9 耳机");
 
         let kb = models::pick("3554", "FA09", "", None, "", &model_table);
-        assert_eq!(kb.candidates.len(), 12);
+        // 12 个既有型号 + aula-f99-nonpro + vxe-v87。
+        assert_eq!(kb.candidates.len(), 14);
         assert!(unresolved_model_pick(&kb));
         assert_eq!(
             neutral_family_label("3554", "FA09", "2.4G", &kb.candidates),

@@ -12,5 +12,6 @@ pub mod diagnose;
 pub mod images;
 pub mod refresh;
 pub mod theme_reveal;
+pub mod update;
 pub mod vertical_text;
 pub mod window_motion;

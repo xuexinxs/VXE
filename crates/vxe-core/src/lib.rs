@@ -19,6 +19,7 @@ pub mod taskbar_icon;
 pub mod theme_schedule;
 pub mod tray_icon;
 pub mod ui_logic;
+pub mod update;
 
 #[cfg(test)]
 pub fn crate_name() -> &'static str {

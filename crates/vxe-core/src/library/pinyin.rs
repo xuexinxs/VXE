@@ -27,6 +27,8 @@ pub(super) fn pinyin(c: char) -> Option<&'static str> {
         '位' => Some("wei4"),
         '体' => Some("ti3"),
         '俗' => Some("su2"),
+        '蜜' => Some("mi4"),
+        '氪' => Some("ke4"),
         '克' => Some("ke4"),
         '入' => Some("ru4"),
         '八' => Some("ba1"),

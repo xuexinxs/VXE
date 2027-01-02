@@ -60,6 +60,7 @@ pub static DEFAULTS: LazyLock<Map<String, Value>> = LazyLock::new(|| {
         "notify_low": true,
         "notify_level": 20,
         "notify_interval_minutes": 0,
+        "update_frequency": "daily",
         "alert_mode": "both",
         "tray_blink_seconds": 10,
         "tray_level_mode": "average",
@@ -546,6 +547,16 @@ impl Store {
         clamp_i(self.int_or("refresh_seconds", 120), 15, 600) as u64
     }
 
+    /// 更新检查频率：`6h` / `12h` / `daily` / `never`，脏值回落 `daily`。
+    pub fn update_frequency(&self) -> &'static str {
+        match self.get("update_frequency").and_then(Value::as_str) {
+            Some("6h") => "6h",
+            Some("12h") => "12h",
+            Some("never") => "never",
+            _ => "daily",
+        }
+    }
+
     /// 悬停展开延时（秒）。
     pub fn hover_delay(&self) -> f64 {
         clamp_f(self.num_or("hover_delay", 0.3), 0.0, 2.0)
@@ -795,6 +806,44 @@ impl Store {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// 清空全部设备，同时清理电量缓存、托盘指定设备与任务栏自选，
+    /// 并把每台设备的硬件键记入墓碑（与逐台删除一致，只保留最近 256 条）。
+    pub fn clear_devices(&mut self) -> Result<usize, StoreError> {
+        let devices = self.devices().to_vec();
+        if devices.is_empty() {
+            return Ok(0);
+        }
+        let previous = self.data.clone();
+        let mut removed = self.removed_devices();
+        for dev in &devices {
+            let key = hardware_key_of(dev);
+            if !removed.iter().any(|item| item == &key) {
+                removed.push(key);
+            }
+        }
+        if removed.len() > 256 {
+            let overflow = removed.len() - 256;
+            removed.drain(..overflow);
+        }
+        self.data
+            .insert("devices".to_owned(), Value::Array(Vec::new()));
+        self.data
+            .insert("removed_devices".to_owned(), Value::from(removed));
+        self.data.insert(
+            "tray_level_device".to_owned(),
+            Value::String(String::new()),
+        );
+        self.data
+            .insert("last_levels".to_owned(), Value::Object(Map::new()));
+        self.data
+            .insert("taskbar_selected".to_owned(), Value::Array(Vec::new()));
+        if let Err(error) = self.save() {
+            self.data = previous;
+            return Err(error);
+        }
+        Ok(devices.len())
     }
 
     /// 用户删过的设备硬件键（`hardware_key_of` 格式）。
@@ -1331,12 +1380,35 @@ mod tests {
         assert_eq!(store.get("display_summary"), Some(&json!("all")));
         assert_eq!(store.get("display_devices"), Some(&json!("all")));
         assert_eq!(store.alert_mode(), "both");
+        assert_eq!(store.update_frequency(), "daily");
         assert_eq!(store.get("summary_gallery"), Some(&json!(true)));
         assert_eq!(store.get("ui_style"), Some(&json!("gallery")));
         assert_eq!(store.get("devices"), Some(&json!([])));
 
         let saved: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(&saved, store.data());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn update_frequency_defaults_persists_falls_back_and_resets() {
+        let path = temp_config("update-frequency");
+        let mut store = Store::load_at(&path);
+        assert_eq!(store.get("update_frequency"), Some(&json!("daily")));
+        assert_eq!(store.update_frequency(), "daily");
+
+        for value in ["6h", "12h", "never", "daily"] {
+            store.set("update_frequency", json!(value)).unwrap();
+            assert_eq!(Store::load_at(&path).update_frequency(), value);
+        }
+
+        store.set("update_frequency", json!("bogus")).unwrap();
+        assert_eq!(Store::load_at(&path).update_frequency(), "daily");
+
+        store.set("update_frequency", json!("6h")).unwrap();
+        store.reset_keep_devices().unwrap();
+        assert_eq!(store.update_frequency(), "daily");
+        assert_eq!(Store::load_at(&path).update_frequency(), "daily");
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -1517,6 +1589,43 @@ mod tests {
         assert_eq!(store.taskbar_selected(), selected_before);
         assert!(store.removed_devices().is_empty());
         assert_eq!(store.revision(), revision_before);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn clear_devices_drops_all_and_clears_related_state() {
+        let path = temp_config("clear-devices");
+        let mut store = Store::load_at(&path);
+        store
+            .save_devices(vec![
+                json!({"id": "a", "label": "A", "vid": "1", "pid": "1"}),
+                json!({"id": "b", "label": "B", "bt_addr": "aa:bb:cc:dd:ee:ff"}),
+            ])
+            .unwrap();
+        store.set("tray_level_mode", json!("device")).unwrap();
+        store.set("tray_level_device", json!("a")).unwrap();
+        store.set("last_levels", json!({"a": 70, "b": 50})).unwrap();
+        store.set("taskbar_selected", json!(["a", "b"])).unwrap();
+
+        assert_eq!(store.clear_devices().unwrap(), 2);
+
+        assert!(store.devices().is_empty());
+        assert!(store.taskbar_selected().is_empty());
+        assert_eq!(store.tray_level_device(), "");
+        assert_eq!(store.get("last_levels"), Some(&json!({})));
+        let removed = store.removed_devices();
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&"1:1".to_owned()));
+        assert!(removed.contains(&"bt:AA:BB:CC:DD:EE:FF".to_owned()));
+        let reloaded = Store::load_at(&path);
+        assert!(reloaded.devices().is_empty());
+        assert_eq!(reloaded.removed_devices(), removed);
+
+        assert_eq!(
+            store.clear_devices().unwrap(),
+            0,
+            "already empty is a no-op"
+        );
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

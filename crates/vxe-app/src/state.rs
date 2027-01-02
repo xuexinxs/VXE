@@ -166,6 +166,8 @@ pub enum AppAction {
     SetAutostart(bool),
     /// Restore factory settings, keeping the device list.
     ResetSettings,
+    /// Remove every configured device and its associated runtime state.
+    DeleteAllDevices,
     /// Show one sample low-battery capsule (`测试弹窗`).
     TestAlert,
     /// Blink the tray icon once with the configured duration/style (`测试`).
@@ -395,6 +397,8 @@ pub struct AppState {
     card_preview: Option<(String, Map<String, Value>)>,
     pub card_revision: u64,
     pub settings_reset_revision: u64,
+    /// 请求设置页滚动到最下方「关于」条目的序号（由更新提示胶囊递增）。
+    pub settings_about_request: u64,
     pub background_revision: u64,
     pub background_preview: Option<(Arc<image::RgbaImage>, vxe_ui::glass::BackgroundParams)>,
     saved_background_cache: std::cell::RefCell<Option<SavedBackground>>,
@@ -409,6 +413,8 @@ pub struct AppState {
     action_rx: Receiver<AppAction>,
     /// Device diagnostics: per-card mode popover, active test session and log result.
     pub diag: DiagState,
+    /// 关于页在线更新：检查/下载/校验/替换状态机与状态文件。
+    pub update: crate::services::update::UpdateRuntime,
 }
 
 impl AppState {
@@ -469,6 +475,7 @@ impl AppState {
     /// function never touches the environment itself.
     pub fn load(cx: &mut App) -> Entity<Self> {
         let store = Store::load();
+        crate::services::update::cleanup_leftovers_async(&vxe_core::config::program_dir());
         cx.new(|_| Self::from_store(store))
     }
 
@@ -485,6 +492,27 @@ impl AppState {
         self.background_preview = None;
         self.background_revision = self.background_revision.wrapping_add(1);
         Ok(())
+    }
+
+    /// 删除配置中的全部设备，并同步清理关联的运行状态与自定义卡片图片。
+    pub fn delete_all_devices(&mut self) -> Result<usize, vxe_core::config::StoreError> {
+        let ids: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|device| device.get("card_img").and_then(Value::as_str) == Some("custom"))
+            .filter_map(|device| device.get("id").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        let removed = self.store.clear_devices()?;
+        for id in &ids {
+            if let Err(error) = crate::services::images::clear_card_image(id) {
+                eprintln!("[state] clear card image {id} failed: {error}");
+            }
+        }
+        self.inspector_target = None;
+        self.card_preview = None;
+        self.low_notify.clear();
+        self.reload_devices();
+        Ok(removed)
     }
 
     pub fn select_inspector(&mut self, id: &str, cx: &mut gpui::Context<Self>) -> bool {
@@ -704,6 +732,7 @@ impl AppState {
             card_preview: None,
             card_revision: 0,
             settings_reset_revision: 0,
+            settings_about_request: 0,
             background_revision: 0,
             background_preview: None,
             saved_background_cache: Default::default(),
@@ -714,6 +743,7 @@ impl AppState {
             action_tx,
             action_rx,
             diag: DiagState::default(),
+            update: crate::services::update::UpdateRuntime::load(),
         }
     }
 
@@ -1022,6 +1052,12 @@ impl AppState {
         }
         self.page = page;
         true
+    }
+
+    /// 跳到设置页并请求滚动到最下方「关于」条目（更新提示胶囊点击）。
+    pub fn open_settings_about(&mut self) {
+        self.page = MainPage::Settings;
+        self.settings_about_request = self.settings_about_request.wrapping_add(1);
     }
 
     /// Toggle the sidebar and persist `sidebar_collapsed`.
@@ -2161,6 +2197,12 @@ mod tests {
 
         assert!(state.set_page(MainPage::Devices));
         assert!(!state.set_page(MainPage::Devices));
+        assert_eq!(state.settings_about_request, 0);
+        state.open_settings_about();
+        assert_eq!(state.page, MainPage::Settings);
+        assert_eq!(state.settings_about_request, 1);
+        state.open_settings_about();
+        assert_eq!(state.settings_about_request, 2);
 
         assert!(state.sidebar_collapsed);
         assert!(state.toggle_sidebar());
@@ -2977,6 +3019,39 @@ mod tests {
         state.reset_settings().unwrap();
 
         assert!(state.low_notify.is_empty(), "reset re-arms every device");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn delete_all_devices_clears_snapshot_and_runtime_state() {
+        let path = temp_config("delete-all-devices");
+        std::fs::write(
+            &path,
+            r#"{"devices":[{"id":"a","label":"A","vid":"1","pid":"2"},{"id":"b","label":"B","vid":"3","pid":"4"}],"last_levels":{"a":70}}"#,
+        )
+        .unwrap();
+        let mut state = state_at(&path);
+        state.inspector_target = Some("a".into());
+        state.store.set("notify_low", json!(true)).unwrap();
+        state.store.set("notify_level", json!(20)).unwrap();
+        assert!(state.apply_refresh(vec![status("a", BatteryState::Ok, Some(10), None)]));
+        assert!(!state.low_notify.is_empty());
+        let devices_revision = state.devices_revision;
+        let statuses_revision = state.statuses_revision;
+        let card_revision = state.card_revision;
+
+        assert_eq!(state.delete_all_devices().unwrap(), 2);
+
+        assert!(state.devices.is_empty());
+        assert!(state.statuses.is_empty());
+        assert_eq!(state.inspector_target, None);
+        assert!(state.low_notify.is_empty());
+        assert!(state.devices_revision > devices_revision);
+        assert!(state.statuses_revision > statuses_revision);
+        assert!(state.card_revision > card_revision);
+        let saved = Store::load_at(&path);
+        assert!(saved.devices().is_empty());
+        assert_eq!(saved.removed_devices().len(), 2);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }

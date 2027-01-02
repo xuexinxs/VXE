@@ -345,6 +345,7 @@ fn main() {
     let shell: SharedShell = Rc::new(RefCell::new(None));
     let shell_for_run = shell.clone();
     let instance_for_run = instance.clone();
+    let instance_name_for_run = instance_name.clone();
 
     let startup_windowing = if start_windowed {
         WindowingRequest::Windowed(GraphicalEnvironment::detect())
@@ -787,10 +788,18 @@ fn main() {
                 let mut pending_followup_rescan: Option<Instant> = None;
                 let mut scheduled_interval =
                     cx.update(|cx| refresh_state.read(cx).store.refresh_seconds());
+                let mut pending_update_quit: Option<Instant> = None;
                 'main_loop: loop {
                     cx.background_executor()
                         .timer(Duration::from_millis(50))
                         .await;
+
+                    if let Some(deadline) = pending_update_quit
+                        && Instant::now() >= deadline
+                    {
+                        pending_update_quit = None;
+                        state::send_global_action(state::AppAction::Quit);
+                    }
 
                     // Drain every queued action per tick; one action per 50 ms
                     // queued up fast clicks and held arrow keys.
@@ -1102,6 +1111,52 @@ fn main() {
                                     }
                                     Err(error) => {
                                         eprintln!("[main] settings reset failed: {error}")
+                                    }
+                                }
+                            }
+                            state::AppAction::DeleteAllDevices => {
+                                let removed = cx.update(|cx| {
+                                    let result = refresh_state.update(cx, |app, cx| {
+                                        let result = app.delete_all_devices();
+                                        match &result {
+                                            Ok(count) => {
+                                                println!("[main] all devices deleted ({count})")
+                                            }
+                                            Err(error) => {
+                                                eprintln!(
+                                                    "[main] delete all devices failed: {error}"
+                                                )
+                                            }
+                                        }
+                                        cx.notify();
+                                        result
+                                    });
+                                    if result.is_ok()
+                                        && let Some(shell) = shell.borrow_mut().as_mut()
+                                    {
+                                        let app = refresh_state.read(cx);
+                                        let rows =
+                                            (app.statuses.len().clamp(1, 4), tooltip_rows(app));
+                                        shell.refresh_tray_card_sizes(cx, rows.0, rows.1);
+                                    }
+                                    result
+                                });
+                                if let Ok(count) = removed
+                                    && count > 0
+                                {
+                                    let inspector_open = shell
+                                        .borrow()
+                                        .as_ref()
+                                        .is_some_and(|shell| {
+                                            shell.surface_visible(SurfaceId::Inspector)
+                                        });
+                                    if inspector_open {
+                                        hide_with_motion(
+                                            cx,
+                                            &shell,
+                                            &refresh_state,
+                                            SurfaceId::Inspector,
+                                        );
                                     }
                                 }
                             }
@@ -1758,8 +1813,8 @@ fn main() {
                     // (style, good/warn tiers, level source) land in 50 ms;
                     // `Shell::refresh_tray` skips unchanged keys. The same beat
                     // advances the Step 7C alert queue (5850 ms per capsule).
-                    let ticks = cx.update(|cx| {
-                        let (refreshed, ticks) = refresh_state.update(cx, |app, cx| {
+                    let (ticks, update_poll) = cx.update(|cx| {
+                        let (refreshed, ticks, update_poll) = refresh_state.update(cx, |app, cx| {
                             let refreshed = app.poll_refresh();
                             let diag = app.poll_diag(Instant::now());
                             // The capsule's 5850 ms timer starts only after its
@@ -1778,11 +1833,13 @@ fn main() {
                                     Some(false) => {}
                                 }
                             }
+                            let update_frequency = app.store.update_frequency();
+                            let update_poll = app.update.poll(Instant::now(), update_frequency);
                             let ticks = app.poll_alert_tick(Instant::now());
-                            if refreshed || diag || !ticks.is_empty() {
+                            if refreshed || diag || !ticks.is_empty() || update_poll.changed {
                                 cx.notify();
                             }
-                            (refreshed, ticks)
+                            (refreshed, ticks, update_poll)
                         });
                         if let Some(shell) = shell.borrow_mut().as_mut() {
                             let app = refresh_state.read(cx);
@@ -1796,8 +1853,64 @@ fn main() {
                         if refreshed {
                             last_periodic = Instant::now();
                         }
-                        ticks
+                        (ticks, update_poll)
                     });
+                    if update_poll.found_update {
+                        // 发现可用新版本：沿用现有托盘闪烁样式/时长，图标不可见时不闪。
+                        let (seconds, style) = cx.update(|cx| {
+                            let app = refresh_state.read(cx);
+                            (
+                                app.store.tray_blink_seconds() as u32,
+                                IconStyle::parse(app.store.tray_icon_style()),
+                            )
+                        });
+                        let blinked = cx.update(|_| {
+                            shell
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|shell| shell.blink_tray(seconds, style))
+                        });
+                        println!(
+                            "[update] new version found; tray blink {seconds}s style={} ok={blinked}",
+                            style.as_str()
+                        );
+                    }
+                    if let Some(exe_path) = update_poll.launch {
+                        // 先释放单实例互斥体，新进程才能作为首个实例启动。
+                        let released = instance.borrow_mut().take();
+                        drop(released);
+                        let spawn_result = std::process::Command::new(&exe_path)
+                            .args(["--surface", "main", "--page", "settings"])
+                            .current_dir(
+                                exe_path
+                                    .parent()
+                                    .unwrap_or_else(|| std::path::Path::new(".")),
+                            )
+                            .spawn();
+                        match spawn_result {
+                            Ok(_) => {
+                                println!("[update] launched {}", exe_path.display());
+                                pending_update_quit =
+                                    Some(Instant::now() + Duration::from_millis(320));
+                            }
+                            Err(error) => {
+                                println!("[update] launch failed: {error}");
+                                cx.update(|cx| {
+                                    refresh_state.update(cx, |app, cx| {
+                                        app.update
+                                            .launch_failed(&exe_path, &error.to_string());
+                                        cx.notify();
+                                    });
+                                });
+                                if instance.borrow().is_none()
+                                    && let Ok(Acquire::First(guard)) =
+                                        acquire(&instance_name_for_run)
+                                {
+                                    *instance.borrow_mut() = Some(guard);
+                                }
+                            }
+                        }
+                    }
 
                     // Window / tray / sound effects for the alert timeline. The
                     // `alert_mode` mapping is applied on every shown capsule:

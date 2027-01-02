@@ -120,11 +120,9 @@ pub fn read_all() -> Vec<BtDevice> {
             continue;
         };
         let label = pick_name_with_preferred(&group.instances, Some(&group.node));
-        let conn_says_connected = conn
-            .as_ref()
-            .is_none_or(|map| map.get(&addr) != Some(&false));
+        let conn_says_connected = link_connected(conn.as_ref(), &addr);
         // 部分适配器上 Win32 的 fConnected 可能是过期的/误报 false；
-        // 如果系统中该耳机有处于 ACTIVE 状态的音频端点，也按已连接处理。
+        // 只有蓝牙栈（BTH*）的 ACTIVE 音频端点才算佐证，2.4G/USB 接收器同名端点不算。
         if !conn_says_connected && !audio_endpoint_active(&label, &active_audio) {
             continue;
         }
@@ -141,7 +139,7 @@ pub fn read_all() -> Vec<BtDevice> {
     out
 }
 
-/// 当前处于 ACTIVE 状态的音频端点友好名（小写）。
+/// 当前处于 ACTIVE 状态、且属于蓝牙栈的音频端点友好名（小写）。
 fn active_audio_names() -> Vec<String> {
     let mut out = Vec::new();
     for root in [
@@ -164,6 +162,12 @@ fn active_audio_names() -> Vec<String> {
             let Ok(props) = endpoint.open_subkey_with_flags("Properties", KEY_QUERY_VALUE) else {
                 continue;
             };
+            let path = props
+                .get_value::<String, _>("{b3f8fa53-0004-438e-9003-51a46e139bfc},2")
+                .unwrap_or_default();
+            if !is_bluetooth_endpoint(&path) {
+                continue;
+            }
             if let Ok(name) =
                 props.get_value::<String, _>("{b3f8fa53-0004-438e-9003-51a46e139bfc},6")
             {
@@ -172,6 +176,33 @@ fn active_audio_names() -> Vec<String> {
         }
     }
     out
+}
+
+/// 音频端点设备路径是否来自蓝牙栈（BTHENUM / BTHHFENUM / BTHLE*）。
+///
+/// 2.4G/USB 接收器会枚举出与蓝牙耳机同名的音频端点；只按名字匹配会把已断开的
+/// 蓝牙设备误判为仍连着，继续展示节点上缓存的旧电量。
+fn is_bluetooth_endpoint(path: &str) -> bool {
+    let low = path.trim().to_ascii_lowercase();
+    let tail = low
+        .split_once('}')
+        .map_or(low.as_str(), |(_, tail)| tail)
+        .trim_start_matches('.');
+    ["bthenum\\", "bthhfenum\\", "bthle\\", "bthledevice\\"]
+        .iter()
+        .any(|prefix| tail.starts_with(prefix))
+}
+
+/// 蓝牙栈是否报告该地址已连接。
+///
+/// 枚举失败（None，例如蓝牙已关闭）或枚举结果为空表时按未连接处理，避免继续展示
+/// 设备节点上残留的旧电量；表里已有其它设备但缺该地址时保持宽松（部分 BLE 设备
+/// 不在经典枚举里）。
+fn link_connected(conn: Option<&HashMap<String, bool>>, addr: &str) -> bool {
+    conn.is_some_and(|map| match map.get(addr) {
+        Some(connected) => *connected,
+        None => !map.is_empty(),
+    })
 }
 
 fn audio_endpoint_active(label: &str, active: &[String]) -> bool {
@@ -717,5 +748,38 @@ mod tests {
         assert!(!audio_endpoint_active("AB", &active));
         assert!(!audio_endpoint_active("Other Headset", &active));
         assert!(!audio_endpoint_active("EDIFIER", &[]));
+    }
+
+    #[test]
+    fn bluetooth_endpoint_paths_exclude_usb_receivers() {
+        assert!(is_bluetooth_endpoint(
+            "{1}.BTHENUM\\{0000110B-0000-1000-8000-00805F9B34FB}_VID&00010642_PID&0220\\7&152DC2BD&0&12118C6F3782_C00000000"
+        ));
+        assert!(is_bluetooth_endpoint(
+            "{1}.BTHHFENUM\\BTHHFPAUDIO\\8&2E16E86F&0&97"
+        ));
+        assert!(is_bluetooth_endpoint(
+            "{1}.BTHLEDevice\\{00001101-0000-1000-8000-00805f9b34fb}_Dev_12118c6f3782"
+        ));
+        assert!(!is_bluetooth_endpoint(
+            "{1}.USB\\VID_3654&PID_5055&MI_00\\6&1234&0&0000"
+        ));
+        assert!(!is_bluetooth_endpoint(
+            "{1}.HDAUDIO\\FUNC_01&VEN_10EC&DEV_0257\\4&1F7B79AA&0&0001"
+        ));
+        assert!(!is_bluetooth_endpoint(""));
+    }
+
+    #[test]
+    fn connection_map_none_or_empty_is_not_connected() {
+        let mut map = HashMap::new();
+        map.insert("AABBCCDDEEFF".to_string(), false);
+        map.insert("112233445566".to_string(), true);
+        assert!(!link_connected(None, "AABBCCDDEEFF"));
+        assert!(!link_connected(Some(&map), "AABBCCDDEEFF"));
+        assert!(link_connected(Some(&map), "112233445566"));
+        assert!(link_connected(Some(&map), "MISSINGADDR00"));
+        let empty = HashMap::new();
+        assert!(!link_connected(Some(&empty), "AABBCCDDEEFF"));
     }
 }

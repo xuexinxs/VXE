@@ -102,11 +102,18 @@ pub fn read_all() -> Vec<PadDevice> {
 }
 
 /// 是否有任意 XInput 槽位在线（接收器空插、手柄关机时返回 false）。
-fn any_online() -> bool {
-    (0..4u32).any(|index| unsafe {
+pub fn any_online() -> bool {
+    active_slots() > 0
+}
+
+/// 当前在线的 XInput 槽位数量（0..=4）。
+pub fn active_slots() -> usize {
+    (0..4u32)
+        .filter(|&index| unsafe {
         let mut state = XINPUT_STATE::default();
         XInputGetState(index, &mut state) == 0
     })
+        .count()
 }
 
 /// 手柄当前的连接方式由设备配置决定：手柄离线时按无线处理；
